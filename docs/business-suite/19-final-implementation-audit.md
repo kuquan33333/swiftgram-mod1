@@ -1,0 +1,35 @@
+# Audit lần 3 — sửa P0 và tích hợp (2026-12-14)
+
+HEAD trước audit: xem git log; main `ba70f1b1` nguyên. Test 50/50 Linux
+warnings-as-errors, UI parse OK. Chưa Actions/IPA/iPhone.
+
+## P0 đã sửa
+1. Inbox: `linkCustomer` không tạo inbound giả; `recordInbound` chỉ từ
+   sự kiện thật, dedupe messageID; regression sync CRM không mở lại done.
+2. Campaign: enqueue = item unknown chờ đối soát, không báo sent;
+   `finalizeJob` aggregate unknown>failed>succeeded; không inbox outbound giả.
+3. Authorization: `AuthorizationPolicy` từ flags/preview/consent/account;
+   chưa preview thì start bị chặn (test).
+4. Task: refresh read-only, recovery không chạy khi refresh; pause running
+   thật; resume qua startJob re-authorize.
+5. Flags: mọi side effect gate moduleEnabled; kill switch dừng campaign
+   worker, hủy AI, xóa token/key fields.
+6. Lifecycle: purge/prepareLogout có sẵn; tích hợp logout native chưa có
+   call site an toàn đã xác minh — còn lại, không giả lập.
+
+## Automation/Bot/Content
+- Coordinator foreground subscribe `account.stateManager.notificationMessages`,
+  gate flag tại event, inbox thật, rule reply enqueue, log skip/reply.
+  Giới hạn: nguồn này là notification messages, chưa chứng minh bao phủ
+  mọi tin đến; cần device QA. NSE giữ tắt.
+- Bot token Keychain theo account, webhook secret hiện cho owner, receiver
+  mẫu `cloud-bot/worker.js` verify secret + dedupe + takeover.
+- Media copy vào Application Support SGToolsMedia-v1; StoryPlanStore lưu
+  privacy/duration/media; publish nhiều destination; AI task selector 10 task.
+
+## Còn lại thật
+Logout native hook, CRM mapping UI, group admin rights/join list, album/poll
+publish, story upload native, proxy edit/delete UI, dashboard điều hướng
+tách màn hình, device QA. Workflow YAML hoàn chỉnh:
+`docs/business-suite/build-ipa-full.yml` (owner thay
+`.github/workflows/build-ipa.yml` một lần vì integration 403).

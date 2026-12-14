@@ -134,3 +134,6 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 
 ## Audit tích hợp sâu (2026-12-14)
 HEAD `3e9b7d9`, 47/47 test, parse OK, main nguyên. Chi tiết `18-deep-integration-audit.md`. Chỉ còn native-pending: Actions/IPA/iPhone, event source automation, một số UI phụ (mapping cột, admin rights, album/poll, retry) và patch workflow cần quyền workflows.
+
+## Audit lần 3 (2026-12-14)
+P0 inbox/campaign/authorization/task/flags đã sửa + regression; automation coordinator notificationMessages; bot Keychain/cloud receiver; media copy/StoryPlan/multi-publish/AI tasks. Test 50/50. Chi tiết `19-final-implementation-audit.md`, workflow đầy đủ `build-ipa-full.yml`.

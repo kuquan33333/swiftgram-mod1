@@ -41,6 +41,7 @@ final class SGBusinessToolsController: ViewController {
     private var automationEngine = AutomationEngine()
     private let aiHeading = UILabel()
     private let aiProvider = UISegmentedControl(items: ["OpenAI", "Gemini", "Claude", "DeepSeek", "API"])
+    private let aiTaskPicker = UISegmentedControl(items: ["Draft", "Rewrite", "Translate", "Caption", "Tags", "Bio", "Reply", "Label", "Plan", "Report"])
     private let aiModel = UITextField()
     private let aiBaseURL = UITextField()
     private let aiKey = UITextField()
@@ -272,6 +273,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiHeading.font = .preferredFont(forTextStyle: .headline)
         self.aiHeading.accessibilityTraits.insert(.header)
         self.aiProvider.selectedSegmentIndex = 0
+        self.aiTaskPicker.selectedSegmentIndex = 0
         self.aiProvider.addTarget(self, action: #selector(aiProviderChanged), for: .valueChanged)
         for field in [self.aiModel, self.aiBaseURL, self.aiKey] {
             field.borderStyle = .roundedRect
@@ -475,7 +477,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -1642,7 +1644,7 @@ final class SGBusinessToolsController: ViewController {
         let key = (self.aiKey.text ?? "").trimmingCharacters(in: .whitespaces)
         let input = self.aiInput.text ?? ""
         guard !key.isEmpty, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let spec = try? AIRequestBuilder.build(config: config, task: .draft, input: input, apiKey: key) else {
+              let spec = try? AIRequestBuilder.build(config: config, task: AITask.allCases[max(0, min(AITask.allCases.count - 1, self.aiTaskPicker.selectedSegmentIndex))], input: input, apiKey: key) else {
             self.aiStatus.text = self.text("AIInvalid")
             self.updateAccountTools()
             return
