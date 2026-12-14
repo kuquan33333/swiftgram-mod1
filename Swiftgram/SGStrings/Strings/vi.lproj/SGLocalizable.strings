@@ -293,3 +293,17 @@
 "BusinessTools.InboxCount" = "Hội thoại";
 "BusinessTools.InboxCycle" = "Đổi trạng thái";
 "BusinessTools.ModuleOff" = "Bật module này trong Công tắc tính năng trước.";
+"BusinessTools.GroupTitle" = "Tiêu đề nhóm hoặc kênh mới";
+"BusinessTools.GroupCreateChannel" = "Tạo kênh";
+"BusinessTools.GroupCreateGroup" = "Tạo supergroup";
+"BusinessTools.GroupInvite" = "Tạo link mời cần duyệt cho @username đã tìm";
+"BusinessTools.GroupJoin" = "Tham gia @username đã tìm";
+"BusinessTools.GroupMembers" = "Đếm thành viên @username đã tìm";
+"BusinessTools.GroupTitleNeeded" = "Nhập tiêu đề trước.";
+"BusinessTools.GroupCreated" = "Đã tạo";
+"BusinessTools.GroupCreateFailed" = "Tạo thất bại. Kiểm tra giới hạn rồi thử lại.";
+"BusinessTools.GroupInviteFailed" = "Tạo link mời thất bại. Cần quyền admin mời.";
+"BusinessTools.GroupJoined" = "Đã tham gia";
+"BusinessTools.GroupJoinFailed" = "Tham gia thất bại hoặc cần duyệt.";
+"BusinessTools.GroupMembersCount" = "Thành viên hiển thị";
+"BusinessTools.GroupMembersUnavailable" = "Không xem được thành viên của peer/quyền này.";

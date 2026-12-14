@@ -501,3 +501,17 @@
 "BusinessTools.InboxCount" = "Conversations";
 "BusinessTools.InboxCycle" = "Change status";
 "BusinessTools.ModuleOff" = "Enable this module in Feature switches first.";
+"BusinessTools.GroupTitle" = "New group or channel title";
+"BusinessTools.GroupCreateChannel" = "Create channel";
+"BusinessTools.GroupCreateGroup" = "Create supergroup";
+"BusinessTools.GroupInvite" = "Create approval invite link for searched @username";
+"BusinessTools.GroupJoin" = "Join searched @username";
+"BusinessTools.GroupMembers" = "Count members of searched @username";
+"BusinessTools.GroupTitleNeeded" = "Enter a title first.";
+"BusinessTools.GroupCreated" = "Created";
+"BusinessTools.GroupCreateFailed" = "Creation failed. Check limits and try again.";
+"BusinessTools.GroupInviteFailed" = "Invite link failed. Admin invite permission is required.";
+"BusinessTools.GroupJoined" = "Joined";
+"BusinessTools.GroupJoinFailed" = "Join failed or approval is required.";
+"BusinessTools.GroupMembersCount" = "Members shown";
+"BusinessTools.GroupMembersUnavailable" = "Member list unavailable for this peer or permission.";
