@@ -1,0 +1,25 @@
+# Manual QA only. Do not add triggering events or publishing destinations.
+workflows:
+  business-suite-test-build:
+    name: Business Suite - Test + Build IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: '27.1'
+      groups:
+        - telegram_api
+      vars:
+        BUILD_CONFIG: debug_arm64
+    scripts:
+      - name: Validate environment and prepare sources
+        script: bash ci/codemagic-business-suite.sh prepare
+      - name: Run full core preflight
+        script: bash ci/codemagic-business-suite.sh core
+      - name: Run native iOS XCTest
+        script: bash ci/codemagic-business-suite.sh native
+      - name: Build and collect QA IPA
+        script: bash ci/codemagic-business-suite.sh ipa
+    artifacts:
+      - build/artifacts/Swiftgram.ipa
+      - build/artifacts/Swiftgram.DSYMs.zip
+      - ci-logs/*.log
