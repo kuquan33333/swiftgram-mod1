@@ -144,3 +144,9 @@ public struct PollPlan: Codable, Equatable {
             && options.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0.count <= 100 }
     }
 }
+
+public enum AlbumPlan {
+    public static func isValid(mediaRefs: [String]) -> Bool {
+        (2...10).contains(mediaRefs.count) && mediaRefs.allSatisfy { !$0.isEmpty && !$0.contains("/") }
+    }
+}

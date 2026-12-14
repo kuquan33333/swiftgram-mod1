@@ -142,3 +142,10 @@ extension P0RegressionTests {
         XCTAssertFalse(PollPlan(question: "Q?", options: ["A"]).isValid)
     }
 }
+extension P0RegressionTests {
+    func testAlbumValidation() {
+        XCTAssertTrue(AlbumPlan.isValid(mediaRefs: ["a.jpg", "b.jpg"]))
+        XCTAssertFalse(AlbumPlan.isValid(mediaRefs: ["a.jpg"]))
+        XCTAssertFalse(AlbumPlan.isValid(mediaRefs: ["../a.jpg", "b.jpg"]))
+    }
+}
