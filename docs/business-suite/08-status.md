@@ -1,0 +1,36 @@
+# 08 — Sổ tiến độ và bằng chứng
+
+Baseline: `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca`. Branch: `upgrade/business-suite`. Updated 2026-12-14.
+
+| Phase | Trạng thái | Evidence |
+|---|---|---|
+| 0 | Đặc tả/audit kiến trúc | Branch tạo từ baseline; docs; đọc file ở 01; environment probes ở 07; chưa build |
+| 1–9 | Chưa triển khai | Backlog 02/06 |
+| 10 | Chưa chạy | Actions và physical-device acceptance deferred |
+
+## Decisions
+- Local-first, Tools tab (không xóa News/Calls/Contacts), feature flag default off trước nghiệm thu.
+- Scope rộng theo yêu cầu nhưng official permissions, consent, privacy; proxy không anti-ban; Session/TData research safe migration only.
+- Nền iOS không guarantee 24/7; native Business/optional Cloud Bot cho reliable service; NSE experimental, không cản thông báo.
+- Không thay main, không tag, không Actions giữa phases; một consolidated run cuối khi đủ gate; physical device separate.
+- Chưa chọn database library, XLSX parser, exact native API signatures, cloud deployment; các quyết định đó cần spike trước code.
+
+## Test ledger
+E0: GitHub fetch baseline/branch, source inspection (static; không phải test).
+E1: môi trường Linux Swift 6.2.1; Xcode/Bazel absent (probe only).
+E2: workflow triggers verified from source; không dispatch.
+T01–T16: pending, xem 07-test-release.md. Không có số test pass giả định.
+
+## Deferred register
+D01 Full source call-graph review theo phase; chưa clone/build.
+D02 Native compilation and simulator tests (T13, T15, T16).
+D03 Real push/NSE/sideload entitlements, force quit/lock (T14).
+D04 Safe backup format compatibility and account-scoped proxy (T04).
+D05 Actual Telegram API capabilities/story/schedule/rights (T06–T09).
+D06 Optional Cloud Bot provider/cost/permission verification (T12).
+D07 Existing mod/API terms & license review before distribution.
+D08 Runner/secrets/simulator + targeted test plan and dispatch capability before final Action.
+D09 No final version bump or release tag until native acceptance.
+
+## Template for future phase
+Date / phase / commit parent / changed files / requirement IDs / test command+exit+counts / static review / deferred test IDs+why / defects+resolution / main SHA verification / next gate.
