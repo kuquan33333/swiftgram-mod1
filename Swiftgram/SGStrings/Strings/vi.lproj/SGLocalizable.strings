@@ -218,3 +218,12 @@
 "BusinessTools.AccountGroup" = "Nhóm cho tài khoản hiện tại";
 "BusinessTools.SaveAccountMeta" = "Lưu nhãn và nhóm";
 "BusinessTools.TestProxy" = "Kiểm tra kết nối (độ trễ TCP)";
+"BusinessCRM.Import" = "Nhập khách hàng (CSV/TXT/vCard/XLSX)";
+"BusinessCRM.ConfirmImport" = "Xác nhận nhập";
+"BusinessCRM.ExportCSV" = "Xuất CSV";
+"BusinessCRM.ExportXLSX" = "Xuất XLSX";
+"BusinessCRM.ImportPreview" = "Sẵn sàng nhập";
+"BusinessCRM.ImportDuplicates" = "Dòng trùng bỏ qua";
+"BusinessCRM.ImportInvalid" = "Dòng lỗi";
+"BusinessCRM.ImportInvalidFile" = "File không có khách hợp lệ. Chưa nhập dữ liệu nào.";
+"BusinessCRM.ImportDone" = "Đã nhập xong. Không tự cấp quyền nhận tin.";

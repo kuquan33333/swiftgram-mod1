@@ -23,6 +23,13 @@ final class SGBusinessToolsController: ViewController {
     private let crmButton = UIButton(type: .system)
     private let crmHost = UIStackView()
     private var crmPanel: SGCRMPanel?
+    private let crmImport = UIButton(type: .system)
+    private let crmConfirmImport = UIButton(type: .system)
+    private let crmExportCSV = UIButton(type: .system)
+    private let crmExportXLSX = UIButton(type: .system)
+    private let crmStatus = UILabel()
+    private var pendingImport: [CRMCustomer] = []
+    private var crmBusy = false
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -121,6 +128,18 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.titleLabel?.adjustsFontForContentSizeCategory = true
         self.crmButton.titleLabel?.numberOfLines = 0
         self.crmButton.addTarget(self, action: #selector(toggleCRM), for: .touchUpInside)
+        self.crmImport.addTarget(self, action: #selector(pickCRMImport), for: .touchUpInside)
+        self.crmConfirmImport.addTarget(self, action: #selector(confirmCRMImport), for: .touchUpInside)
+        self.crmExportCSV.addTarget(self, action: #selector(exportCRMCSV), for: .touchUpInside)
+        self.crmExportXLSX.addTarget(self, action: #selector(exportCRMXLSX), for: .touchUpInside)
+        for button in [self.crmImport, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.crmStatus.numberOfLines = 0
+        self.crmStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.crmStatus.adjustsFontForContentSizeCategory = true
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
         for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
@@ -143,7 +162,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -214,6 +233,115 @@ final class SGBusinessToolsController: ViewController {
         panel.reload()
     }
 
+    private func crmStore() throws -> CRMStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGCRM-v1", isDirectory: true)
+        return CRMStore(directory: directory, accountID: self.accountID)
+    }
+    @objc private func pickCRMImport() {
+        guard self.toolsActive, !self.crmBusy else { return }
+        self.pendingImport = []
+        self.crmStatus.text = nil
+        self.updateAccountTools()
+        let types = ["public.comma-separated-values-text", "public.plain-text", "public.vcard", "org.openxmlformats.spreadsheetml.sheet"]
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: types, completion: { [weak self] urls in
+            guard let self, self.toolsActive, let url = urls.first else { return }
+            self.crmBusy = true
+            self.crmStatus.text = self.crmText("Loading")
+            self.updateAccountTools()
+            let accountID = self.accountID
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var result: (customers: [CRMCustomer], duplicates: Int, invalid: Int)?
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    guard let store = try self?.crmStore() else { throw CRMError.invalid }
+                    let existing = try store.customers()
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard values.isRegularFile == true, let size = values.fileSize, size <= CRMCSV.maximumBytes else { throw CRMError.tooLarge }
+                    let data = try Data(contentsOf: url)
+                    switch url.pathExtension.lowercased() {
+                    case "csv":
+                        let preview = try CRMCSV.preview(data, accountID: accountID, existing: existing)
+                        result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
+                    case "vcf":
+                        let preview = try CRMImport.previewVCard(data, accountID: accountID, existing: existing)
+                        result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
+                    case "xlsx":
+                        let preview = try CRMImport.previewXLSX(data, accountID: accountID, existing: existing)
+                        result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
+                    default:
+                        let preview = try CRMImport.previewTXT(data, accountID: accountID, existing: existing)
+                        result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
+                    }
+                } catch { result = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.crmBusy = false
+                    if let result, self.toolsActive, !result.customers.isEmpty {
+                        self.pendingImport = result.customers
+                        self.crmStatus.text = self.crmText("ImportPreview") + ": " + String(result.customers.count)
+                            + " · " + self.crmText("ImportDuplicates") + ": " + String(result.duplicates)
+                            + " · " + self.crmText("ImportInvalid") + ": " + String(result.invalid)
+                    } else {
+                        self.pendingImport = []
+                        self.crmStatus.text = self.crmText("ImportInvalidFile")
+                    }
+                    self.updateAccountTools()
+                }
+            }
+        })
+        self.present(picker, in: .window(.root))
+    }
+    @objc private func confirmCRMImport() {
+        guard self.toolsActive, !self.crmBusy, !self.pendingImport.isEmpty else { return }
+        let batch = self.pendingImport
+        self.pendingImport = []
+        self.crmBusy = true
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = (try? self?.crmStore().insertImported(batch)) != nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.crmBusy = false
+                self.crmStatus.text = self.crmText(ok ? "ImportDone" : "Error")
+                self.crmPanel?.reload()
+                self.updateAccountTools()
+            }
+        }
+    }
+    @objc private func exportCRMCSV() { self.exportCRM(xlsx: false) }
+    @objc private func exportCRMXLSX() { self.exportCRM(xlsx: true) }
+    private func exportCRM(xlsx: Bool) {
+        guard self.toolsActive, !self.crmBusy else { return }
+        self.crmBusy = true
+        self.updateAccountTools()
+        let accountID = self.accountID
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var fileURL: URL?
+            do {
+                guard let store = try self?.crmStore() else { throw CRMError.invalid }
+                let customers = try store.customers()
+                let data = xlsx ? try CRMImport.exportXLSX(customers, accountID: accountID)
+                                : try CRMCSV.export(customers, accountID: accountID)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(xlsx ? "crm-export.xlsx" : "crm-export.csv")
+                try data.write(to: url, options: .atomic)
+                fileURL = url
+            } catch { fileURL = nil }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.crmBusy = false
+                self.updateAccountTools()
+                guard self.toolsActive, let fileURL else {
+                    self.crmStatus.text = self.crmText("Error")
+                    self.updateAccountTools()
+                    return
+                }
+                let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+                self.present(share, in: .window(.root))
+            }
+        }
+    }
+
     @objc private func refreshSummary() {
         self.generation += 1
         let generation = self.generation
@@ -245,6 +373,14 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
         self.crmButton.isEnabled = self.toolsActive
+        for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.crmText(key), for: .normal)
+            button.isEnabled = self.toolsActive && !self.crmBusy
+        }
+        self.crmConfirmImport.isHidden = self.pendingImport.isEmpty
+        self.crmStatus.textColor = theme.list.itemSecondaryTextColor
+        self.crmStatus.isHidden = self.crmStatus.text == nil
         self.crmPanel?.applyColors(primary: theme.list.itemPrimaryTextColor, accent: theme.list.itemAccentColor)
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")

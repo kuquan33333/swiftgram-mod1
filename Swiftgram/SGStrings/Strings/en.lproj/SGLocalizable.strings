@@ -426,3 +426,12 @@
 "BusinessTools.AccountGroup" = "Group for current account";
 "BusinessTools.SaveAccountMeta" = "Save label and group";
 "BusinessTools.TestProxy" = "Test connection (TCP latency)";
+"BusinessCRM.Import" = "Import customers (CSV/TXT/vCard/XLSX)";
+"BusinessCRM.ConfirmImport" = "Confirm import";
+"BusinessCRM.ExportCSV" = "Export CSV";
+"BusinessCRM.ExportXLSX" = "Export XLSX";
+"BusinessCRM.ImportPreview" = "Ready to import";
+"BusinessCRM.ImportDuplicates" = "Duplicates skipped";
+"BusinessCRM.ImportInvalid" = "Invalid rows";
+"BusinessCRM.ImportInvalidFile" = "No valid customers in this file. Nothing was imported.";
+"BusinessCRM.ImportDone" = "Import complete. No consent was granted automatically.";

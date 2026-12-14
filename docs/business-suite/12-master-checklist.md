@@ -14,8 +14,8 @@ Trạng thái: `Implemented` = code xong; `Tested` = có test chạy thật ghi 
 | ACC-02 | 2 | Partial (backup Keychain native có sẵn) | Preview/dedupe/lỗi từng mục cho backup được hỗ trợ; Session/TData = Unsupported (không có migration chính thức an toàn), hướng QR/phone |
 | NET-01 | 2 | Partial/Tested (bulk TXT/CSV SOCKS5+MTProto, preview/dedupe/lỗi dòng, lưu native không kích hoạt, scope global rõ) | Sửa/xóa/nhóm trong UI, test kết nối/latency thật, credential storage native hiện hữu (chưa claim Keychain mới) |
 | CRM-01 | 3 | Partial/Tested (CRUD/search/stage/labels/notes local) | Consent UI, history, follow-up/nhắc, merge preview, sort/pagination API, mở chat đúng account, mở từ chat/peer info |
-| CRM-02 | 3 | Partial/Tested (CSV preview + insertImported atomic) | Mapping cột, TXT/vCard/XLSX, export đầy đủ CSV/XLSX, backup/restore, chống formula/traversal/bomb |
-| INB-01 | 3/7 | Chưa triển khai | Inbox đa tài khoản, trạng thái xử lý, nhãn/lọc, quick reply, CRM link, follow-up |
+| CRM-02 | 3 | Partial/Tested (CSV mapping, TXT/vCard/XLSX preview, export CSV/XLSX, backup/restore, chống formula/traversal/bomb, UI import/export) | Mapping UI tùy chọn cột, kiểm thử Files picker/share trên iOS |
+| INB-01 | 3/7 | Partial/Tested (InboxStore core: trạng thái/nhãn/follow-up/quick reply/CRM link) | UI inbox, nối event hội thoại native, mở chat đúng account |
 | GRP-01 | 4 | Chưa triển khai | Tìm công khai, kiểm tra link, danh sách quản lý, thống kê tổng hợp, admin/quyền |
 | GRP-02 | 4 | Chưa triển khai | Link mời, duyệt join request, welcome, moderation, mời người đã đồng ý |
 | CNT-01 | 5 | Chưa triển khai | Content Studio draft/template/media/preview, AI hỗ trợ |
@@ -49,8 +49,8 @@ Trạng thái: `Implemented` = code xong; `Tested` = có test chạy thật ghi 
 1. ~~`ToolsLedger.load()` không giới hạn kích thước~~ ĐÃ SỬA 2026-12-14: bound 8 MiB fail-closed + test.
 2. ~~`ToolsJob` thiếu JobItem/idempotency/receipt~~ ĐÃ SỬA 2026-12-14 (xem 08-status).
 3. ~~Retry/retention/purge/kill switch/flags core~~ ĐÃ SỬA 2026-12-14 ở core; nối kill switch vào UI native còn chờ Phase 7/8.
-4. `CRMCSV.preview` không kiểm tra độ dài notes (≤8192) nên batch có thể qua preview rồi bị `insertImported` từ chối toàn bộ — preview phải báo lỗi từng dòng.
-5. `insertImported` khóa cứng `source == "csv"` — cần contract import chung cho TXT/vCard/XLSX.
+4. ~~Preview notes~~ ĐÃ SỬA 2026-12-14: notes >8192 báo invalid từng dòng.
+5. ~~insertImported csv-only~~ ĐÃ SỬA 2026-12-14: contract chung csv/txt/vcard/xlsx.
 6. CRMStore JSON v1 single-process: chưa có migration, history, merge, backup/restore; chưa dùng cho đa process/NSE.
 7. Proxy import mới 1 endpoint, không credential/MTProto/nhóm/latency; account chưa tìm kiếm/lọc/nhóm/nhãn.
 8. SGToolsCore chưa có Bazel test target (chỉ swift_library + SwiftPM harness) — Phase 10 cần target test native hoặc chạy SwiftPM trên runner macOS.

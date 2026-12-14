@@ -15,6 +15,15 @@ public struct CRMConsent: Codable, Equatable {
         status == .granted && !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && recordedAt <= date && (expiresAt.map { date < $0 } ?? true)
     }
 }
+public struct CRMHistoryEntry: Codable, Equatable, Identifiable {
+    public let id: UUID
+    public let at: Date
+    public let kind: String
+    public let text: String
+    public init(id: UUID = UUID(), at: Date = Date(), kind: String, text: String) {
+        self.id = id; self.at = at; self.kind = kind; self.text = text
+    }
+}
 public struct CRMCustomer: Codable, Equatable, Identifiable {
     public let id: UUID
     public let accountID: Int64
@@ -28,11 +37,35 @@ public struct CRMCustomer: Codable, Equatable, Identifiable {
     public var notes = ""
     public var followUp: Date?
     public var consent: [String: CRMConsent] = [:]
+    public var history: [CRMHistoryEntry] = []
     public internal(set) var revision = 0
     public let createdAt: Date
     public internal(set) var updatedAt: Date
     public init(id: UUID = UUID(), accountID: Int64, name: String, now: Date = Date()) {
         self.id = id; self.accountID = accountID; self.name = name; self.createdAt = now; self.updatedAt = now
+    }
+    private enum CodingKeys: String, CodingKey {
+        case id, accountID, peerID, name, username, phone, source, stage, labels, notes, followUp, consent, history, revision, createdAt, updatedAt
+    }
+    /// Tolerates snapshots written before `history` existed.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        accountID = try c.decode(Int64.self, forKey: .accountID)
+        peerID = try c.decodeIfPresent(Int64.self, forKey: .peerID)
+        name = try c.decode(String.self, forKey: .name)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        phone = try c.decodeIfPresent(String.self, forKey: .phone) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "manual"
+        stage = try c.decodeIfPresent(CRMStage.self, forKey: .stage) ?? .new
+        labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        followUp = try c.decodeIfPresent(Date.self, forKey: .followUp)
+        consent = try c.decodeIfPresent([String: CRMConsent].self, forKey: .consent) ?? [:]
+        history = try c.decodeIfPresent([CRMHistoryEntry].self, forKey: .history) ?? []
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
     fileprivate func validated() throws -> CRMCustomer {
         var c = self
@@ -43,6 +76,7 @@ public struct CRMCustomer: Codable, Equatable, Identifiable {
         guard !c.name.isEmpty, c.name.utf8.count <= 512, c.username.utf8.count <= 128, c.phone.utf8.count <= 64,
               source.utf8.count <= 512, notes.utf8.count <= 8192, c.labels.count <= 32, c.labels.allSatisfy({ $0.utf8.count <= 128 }),
               consent.count <= 16, consent.allSatisfy({ entry in !entry.key.isEmpty && entry.key.utf8.count <= 64 && entry.value.evidence.utf8.count <= 512 && (entry.value.status != .granted || !entry.value.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (entry.value.expiresAt.map { $0 > entry.value.recordedAt } ?? true) }),
+              history.count <= 200, history.allSatisfy({ $0.kind.utf8.count <= 64 && $0.text.utf8.count <= 2048 }),
               revision >= 0, revision < Int.max else { throw CRMError.invalid }
         return c
     }
@@ -115,7 +149,7 @@ public final class CRMStore {
             try save(snapshot)
         }
     }
-    /// Confirm a reviewed offline CSV batch against the latest snapshot, atomically.
+    /// Confirm a reviewed offline import batch (CSV/TXT/vCard/XLSX) against the latest snapshot, atomically.
     /// A duplicate introduced after preview rejects the entire batch; never merge or grant consent.
     public func insertImported(_ customers: [CRMCustomer]) throws {
         try locked {
@@ -123,7 +157,7 @@ public final class CRMStore {
             guard customers.count <= Self.maximumCustomers - snapshot.customers.count else { throw CRMError.tooLarge }
             guard customers.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
             for customer in customers {
-                guard customer.revision == 0, customer.source == "csv", customer.peerID == nil, customer.consent.isEmpty else { throw CRMError.invalid }
+                guard customer.revision == 0, ["csv", "txt", "vcard", "xlsx"].contains(customer.source), customer.peerID == nil, customer.consent.isEmpty, customer.history.isEmpty else { throw CRMError.invalid }
                 let candidate = try customer.validated()
                 guard !snapshot.customers.contains(where: { $0.id == candidate.id || candidate.suggestsDuplicate(of: $0) }) else { throw CRMError.duplicate }
                 snapshot.customers.append(candidate)
@@ -145,6 +179,136 @@ public final class CRMStore {
             var s = try load(); guard let i = s.customers.firstIndex(where: { $0.id == id }) else { throw CRMError.missing }
             guard s.customers[i].revision == revision else { throw CRMError.stale }
             s.customers.remove(at: i); try save(s)
+        }
+    }
+}
+
+public enum CRMSort { case updatedDesc, nameAsc, followUpAsc, stageAsc }
+
+extension CRMStore {
+    public func customers(query: String = "", stage: CRMStage? = nil, label: String? = nil,
+                          sort: CRMSort, offset: Int = 0, limit: Int = 100) throws -> [CRMCustomer] {
+        var result = try customers(query: query, stage: stage, label: label)
+        switch sort {
+        case .updatedDesc: break
+        case .nameAsc: result.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .followUpAsc: result.sort { ($0.followUp ?? .distantFuture) < ($1.followUp ?? .distantFuture) }
+        case .stageAsc:
+            let rank: [CRMStage: Int] = [.new: 0, .lead: 1, .consulting: 2, .purchased: 3, .vip: 4]
+            result.sort { (rank[$0.stage] ?? 0) < (rank[$1.stage] ?? 0) }
+        }
+        let start = min(max(0, offset), result.count)
+        let end = min(start + max(0, limit), result.count)
+        return Array(result[start..<end])
+    }
+    public func allLabels() throws -> [String] {
+        try locked { Array(Set(try load().customers.flatMap(\.labels))).sorted() }
+    }
+    public func followUpDue(before date: Date) throws -> [CRMCustomer] {
+        try locked {
+            try load().customers.filter { ($0.followUp.map { $0 <= date } ?? false) }
+                .sorted { ($0.followUp ?? .distantFuture) < ($1.followUp ?? .distantFuture) }
+        }
+    }
+    @discardableResult public func appendHistory(id: UUID, revision: Int, entry: CRMHistoryEntry, now: Date = Date()) throws -> CRMCustomer {
+        try locked {
+            var s = try load()
+            guard let i = s.customers.firstIndex(where: { $0.id == id }) else { throw CRMError.missing }
+            guard s.customers[i].revision == revision else { throw CRMError.stale }
+            guard s.customers[i].history.count < 200 else { throw CRMError.tooLarge }
+            s.customers[i].history.append(entry)
+            s.customers[i].revision += 1
+            s.customers[i].updatedAt = now
+            _ = try s.customers[i].validated()
+            try save(s)
+            return s.customers[i]
+        }
+    }
+    @discardableResult public func setConsent(id: UUID, revision: Int, purpose: String, consent: CRMConsent, now: Date = Date()) throws -> CRMCustomer {
+        try locked {
+            var s = try load()
+            guard let i = s.customers.firstIndex(where: { $0.id == id }) else { throw CRMError.missing }
+            guard s.customers[i].revision == revision else { throw CRMError.stale }
+            s.customers[i].consent[purpose] = consent
+            s.customers[i].history.append(CRMHistoryEntry(at: now, kind: "consent", text: "\(purpose): \(consent.status.rawValue)"))
+            s.customers[i].revision += 1
+            s.customers[i].updatedAt = now
+            _ = try s.customers[i].validated()
+            try save(s)
+            return s.customers[i]
+        }
+    }
+    /// Preview of a merge without writing: labels union, notes/history combined,
+    /// revoked consent always wins, higher pipeline stage wins.
+    public static func mergePreview(primary: CRMCustomer, duplicate: CRMCustomer) throws -> CRMCustomer {
+        guard primary.accountID == duplicate.accountID, primary.id != duplicate.id else { throw CRMError.invalid }
+        var merged = primary
+        if merged.peerID == nil { merged.peerID = duplicate.peerID }
+        if merged.username.isEmpty { merged.username = duplicate.username }
+        if merged.phone.isEmpty { merged.phone = duplicate.phone }
+        merged.labels = Array(Set(primary.labels + duplicate.labels)).sorted()
+        let notes = [primary.notes, duplicate.notes].filter { !$0.isEmpty }
+        merged.notes = notes.joined(separator: "\n---\n")
+        let rank: [CRMStage: Int] = [.new: 0, .lead: 1, .consulting: 2, .purchased: 3, .vip: 4]
+        if (rank[duplicate.stage] ?? 0) > (rank[primary.stage] ?? 0) { merged.stage = duplicate.stage }
+        merged.followUp = [primary.followUp, duplicate.followUp].compactMap { $0 }.min()
+        for (purpose, consent) in duplicate.consent {
+            if let existing = merged.consent[purpose] {
+                if consent.status == .revoked || existing.status == .revoked {
+                    merged.consent[purpose] = consent.status == .revoked ? consent : existing
+                } else if consent.recordedAt > existing.recordedAt {
+                    merged.consent[purpose] = consent
+                }
+            } else {
+                merged.consent[purpose] = consent
+            }
+        }
+        merged.history = (primary.history + duplicate.history).sorted { $0.at < $1.at }
+        return try merged.validated()
+    }
+    @discardableResult public func merge(primaryID: UUID, duplicateID: UUID, primaryRevision: Int, duplicateRevision: Int, now: Date = Date()) throws -> CRMCustomer {
+        try locked {
+            var s = try load()
+            guard let pi = s.customers.firstIndex(where: { $0.id == primaryID }),
+                  let di = s.customers.firstIndex(where: { $0.id == duplicateID }) else { throw CRMError.missing }
+            guard s.customers[pi].revision == primaryRevision, s.customers[di].revision == duplicateRevision else { throw CRMError.stale }
+            var merged = try Self.mergePreview(primary: s.customers[pi], duplicate: s.customers[di])
+            merged.history.append(CRMHistoryEntry(at: now, kind: "merge", text: "merged \(duplicateID.uuidString)"))
+            merged.revision = s.customers[pi].revision + 1
+            merged.updatedAt = now
+            s.customers[pi] = merged
+            s.customers.remove(at: di)
+            try save(s)
+            return merged
+        }
+    }
+    private struct Backup: Codable { var version = 1; var accountID: Int64; var exportedAt: Date; var customers: [CRMCustomer] }
+    public func backupData(now: Date = Date()) throws -> Data {
+        try locked {
+            let snapshot = try load()
+            let data = try JSONEncoder().encode(Backup(accountID: accountID, exportedAt: now, customers: snapshot.customers))
+            guard data.count <= Self.maximumBytes else { throw CRMError.tooLarge }
+            return data
+        }
+    }
+    /// Restore a backup for this account only, atomically replacing current
+    /// data after full validation. A bad backup never overwrites existing data.
+    public func restoreBackup(_ data: Data) throws {
+        guard data.count <= Self.maximumBytes else { throw CRMError.tooLarge }
+        let backup = try JSONDecoder().decode(Backup.self, from: data)
+        guard backup.version == 1 else { throw CRMError.unsupportedVersion }
+        guard backup.accountID == accountID else { throw CRMError.wrongAccount }
+        try locked {
+            let snapshot = Snapshot(version: 1, accountID: accountID, customers: backup.customers)
+            try validate(snapshot)
+            try save(snapshot)
+        }
+    }
+    public func purgeAccount() throws {
+        try locked {
+            if FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
         }
     }
 }

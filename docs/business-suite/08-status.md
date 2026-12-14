@@ -72,3 +72,10 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Account meta core `ToolsAccountMetaStore`: nhãn/nhóm theo account record id, JSON bounded 256 KiB/500 entries, atomic, iOS complete file protection, search diacritic-insensitive. UI tìm kiếm/lọc/sửa nhãn và test latency/kết nối thật chưa nối — còn lại của Phase 2.
 - Session/TData giữ Unsupported; backup native Keychain giữ nguyên. Test 28/28 Linux; native typecheck/picker/proxy QA deferred T04/T13/T15/T16.
 - UI Phase 2 bổ sung: tìm kiếm/lọc tài khoản theo tên/nhãn/nhóm, sửa nhãn/nhóm tài khoản hiện tại (lưu local account-meta), nút kiểm tra kết nối proxy trong preview bằng NWConnection TCP timeout 5 giây hiển thị latency ms/thất bại (chứng minh endpoint nhận kết nối, chưa chứng minh xác thực SOCKS5/MTProto — native engine kiểm tra khi chọn). Parse syntax OK; native QA deferred.
+
+## Phase 3 tiếp tục (2026-12-14)
+- CRM core: history chăm sóc, consent set/revoke có history, merge preview + merge atomic (revoked thắng, stage cao thắng, labels/notes/history gộp), backup/restore account-scoped validate trước khi ghi, sort/pagination, allLabels, followUpDue, purgeAccount. Customer decode tương thích snapshot trước khi có history.
+- Import: sửa preview notes quá dài báo lỗi từng dòng (không hỏng cả file); mapping cột CSV; export CSV đầy đủ stage/labels/source/follow_up + chống formula; TXT, vCard, XLSX (ZIP reader chống traversal/bomb/encryption, inflate DEFLATE thuần Swift, shared strings + inline strings, đệm hàng thiếu cột), export XLSX thật. `insertImported` nhận source csv/txt/vcard/xlsx, vẫn atomic revalidate, không cấp consent, không tạo Telegram contact.
+- Inbox core `InboxStore`: entry account+peer, unanswered/inProgress/done, nhãn, follow-up, customer link, quick replies `{name}`, không sao chép lịch sử chat.
+- UI: import CRM qua Files picker theo đuôi file, preview số lượng/trùng/lỗi, xác nhận mới ghi; export CSV/XLSX qua share sheet. Consent UI, merge UI, inbox UI, mở chat/peer info còn lại.
+- Test: 33/33 Linux (5 test Phase 3 mới, gồm fixture XLSX deflate tạo bằng Python). UI parse syntax OK; native QA deferred.
