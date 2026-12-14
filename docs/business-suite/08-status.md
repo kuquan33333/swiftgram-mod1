@@ -122,3 +122,4 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 - `AccountLifecycle.prepareLogout` hủy job active, `purge` xóa mọi store Business Suite đúng account, không chạm dữ liệu Telegram; UI xóa 2 bước xác nhận.
 - Test 45/45 Linux; UI parse OK. Actions vẫn chưa chạy theo lệnh owner.
 - CRM UI tích hợp: consent grant/revoke theo purpose, follow-up mai/7 ngày/xóa, thêm/xem history, merge chọn trùng + preview + xác nhận, mở chat native theo peerID hoặc resolve username đúng account.
+- Inbox UI: đồng bộ từ khách CRM có peerID, danh sách trạng thái, đổi trạng thái, mở chat native đúng account; gate theo module flag inbox. Nguồn sự kiện tin đến native đang audit Postbox chatListView.

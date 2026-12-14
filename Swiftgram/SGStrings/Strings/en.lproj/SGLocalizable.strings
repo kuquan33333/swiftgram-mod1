@@ -495,3 +495,9 @@
 "BusinessCRM.MergePick" = "Pick a duplicate first, review preview, then tap Merge again.";
 "BusinessCRM.SelectCustomer" = "Select a customer first.";
 "BusinessCRM.NoChatLink" = "Customer has no peer ID or public username.";
+"BusinessTools.Inbox" = "Business inbox";
+"BusinessTools.InboxSync" = "Sync inbox from CRM customers";
+"BusinessTools.InboxEmpty" = "No inbox entries yet. Link customers to peer IDs in CRM.";
+"BusinessTools.InboxCount" = "Conversations";
+"BusinessTools.InboxCycle" = "Change status";
+"BusinessTools.ModuleOff" = "Enable this module in Feature switches first.";

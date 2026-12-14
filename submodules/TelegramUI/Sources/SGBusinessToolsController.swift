@@ -68,6 +68,10 @@ final class SGBusinessToolsController: ViewController {
     private let flagsStatus = UILabel()
     private var flags = ToolsFeatureFlags()
     private var purgeArmed = false
+    private let inboxHeading = UILabel()
+    private let inboxSync = UIButton(type: .system)
+    private let inboxStack = UIStackView()
+    private let inboxStatus = UILabel()
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -279,6 +283,17 @@ final class SGBusinessToolsController: ViewController {
         self.automationCreate.titleLabel?.adjustsFontForContentSizeCategory = true
         self.automationCreate.titleLabel?.numberOfLines = 0
         self.automationCreate.addTarget(self, action: #selector(createWelcomeRule), for: .touchUpInside)
+        self.inboxHeading.font = .preferredFont(forTextStyle: .headline)
+        self.inboxHeading.accessibilityTraits.insert(.header)
+        self.inboxStack.axis = .vertical
+        self.inboxStack.spacing = 6
+        self.inboxStatus.numberOfLines = 0
+        self.inboxStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.inboxStatus.adjustsFontForContentSizeCategory = true
+        self.inboxSync.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.inboxSync.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.inboxSync.titleLabel?.numberOfLines = 0
+        self.inboxSync.addTarget(self, action: #selector(syncInbox), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged] {
@@ -299,7 +314,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -495,6 +510,70 @@ final class SGBusinessToolsController: ViewController {
                 }
                 let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
                 self.present(share, in: .window(.root))
+            }
+        }
+    }
+
+    private func inboxStore() throws -> InboxStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsInbox-v1", isDirectory: true)
+        return InboxStore(directory: directory, accountID: self.accountID)
+    }
+    @objc private func syncInbox() {
+        guard self.moduleEnabled(.inbox) else {
+            self.inboxStatus.text = self.text("ModuleOff")
+            self.updateAccountTools()
+            return
+        }
+        let accountID = self.accountID
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var entries: [InboxEntry] = []
+            var names: [Int64: String] = [:]
+            do {
+                guard let self else { return }
+                let customers = try self.crmStore().customers()
+                let store = try self.inboxStore()
+                for customer in customers {
+                    if let peerID = customer.peerID {
+                        _ = try store.recordInbound(peerID: peerID, customerID: customer.id, at: customer.updatedAt)
+                        names[peerID] = customer.name
+                    }
+                }
+                entries = try store.entries()
+                _ = accountID
+            } catch { entries = [] }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.toolsActive else { return }
+                for view in self.inboxStack.arrangedSubviews { self.inboxStack.removeArrangedSubview(view); view.removeFromSuperview() }
+                if entries.isEmpty {
+                    self.inboxStatus.text = self.text("InboxEmpty")
+                } else {
+                    self.inboxStatus.text = self.text("InboxCount") + ": " + String(entries.count)
+                    for entry in entries.prefix(30) {
+                        let button = UIButton(type: .system)
+                        let title = (names[entry.peerID] ?? String(entry.peerID)) + " · " + entry.status.rawValue
+                        button.setTitle(title, for: .normal)
+                        button.contentHorizontalAlignment = .leading
+                        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                        button.titleLabel?.numberOfLines = 0
+                        button.addAction(UIAction { [weak self] _ in
+                            guard let self, self.toolsActive else { return }
+                            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: PeerId(entry.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                            self.present(chat, in: .window(.root))
+                        }, for: .touchUpInside)
+                        self.inboxStack.addArrangedSubview(button)
+                        let cycle = UIButton(type: .system)
+                        cycle.setTitle(self.text("InboxCycle"), for: .normal)
+                        cycle.contentHorizontalAlignment = .leading
+                        cycle.addAction(UIAction { [weak self] _ in
+                            guard let self else { return }
+                            let next: InboxStatus = entry.status == .unanswered ? .inProgress : (entry.status == .inProgress ? .done : .unanswered)
+                            _ = try? self.inboxStore().update(id: entry.id, revision: entry.revision, status: next)
+                            self.syncInbox()
+                        }, for: .touchUpInside)
+                        self.inboxStack.addArrangedSubview(cycle)
+                    }
+                }
+                self.updateAccountTools()
             }
         }
     }
@@ -741,6 +820,13 @@ final class SGBusinessToolsController: ViewController {
         self.killButton.setTitle(self.text("KillSwitch"), for: .normal)
         self.purgeButton.tintColor = theme.list.itemDestructiveColor
         self.purgeButton.setTitle(self.text(self.purgeArmed ? "PurgeConfirm" : "Purge"), for: .normal)
+        self.inboxHeading.text = self.text("Inbox")
+        self.inboxHeading.textColor = theme.list.itemPrimaryTextColor
+        self.inboxStatus.textColor = theme.list.itemSecondaryTextColor
+        self.inboxStatus.isHidden = self.inboxStatus.text == nil
+        self.inboxSync.tintColor = theme.list.itemAccentColor
+        self.inboxSync.setTitle(self.text("InboxSync"), for: .normal)
+        self.inboxSync.isEnabled = self.moduleEnabled(.inbox)
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")

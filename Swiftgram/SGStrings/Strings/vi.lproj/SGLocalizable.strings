@@ -287,3 +287,9 @@
 "BusinessCRM.MergePick" = "Chọn khách trùng, xem preview, rồi bấm Gộp lần nữa.";
 "BusinessCRM.SelectCustomer" = "Hãy chọn khách hàng trước.";
 "BusinessCRM.NoChatLink" = "Khách chưa có peer ID hoặc username công khai.";
+"BusinessTools.Inbox" = "Hộp thư kinh doanh";
+"BusinessTools.InboxSync" = "Đồng bộ hộp thư từ khách CRM";
+"BusinessTools.InboxEmpty" = "Chưa có hội thoại. Liên kết khách với peer ID trong CRM.";
+"BusinessTools.InboxCount" = "Hội thoại";
+"BusinessTools.InboxCycle" = "Đổi trạng thái";
+"BusinessTools.ModuleOff" = "Bật module này trong Công tắc tính năng trước.";
