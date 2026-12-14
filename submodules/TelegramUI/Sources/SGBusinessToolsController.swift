@@ -33,7 +33,8 @@ final class SGBusinessToolsController: ViewController {
     private let importProxy = UIButton(type: .system)
     private let saveProxy = UIButton(type: .system)
     private let proxyStatus = UILabel()
-    private var pendingProxy: ToolsProxyEndpoint?
+    private var pendingProxies: [ToolsProxyProfile] = []
+    private var pendingProxySummary: String?
     private var proxyStatusKey: String?
     private var proxyBusy = false
     private var presentationData: PresentationData
@@ -237,11 +238,12 @@ final class SGBusinessToolsController: ViewController {
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.toolsActive
         }
-        self.saveProxy.isHidden = self.pendingProxy == nil
-        self.saveProxy.isEnabled = self.toolsActive && !self.proxyBusy && self.pendingProxy != nil
+        self.saveProxy.isHidden = self.pendingProxies.isEmpty
+        self.saveProxy.isEnabled = self.toolsActive && !self.proxyBusy && !self.pendingProxies.isEmpty
         self.importProxy.isEnabled = self.toolsActive && !self.proxyBusy
-        if let endpoint = self.pendingProxy {
-            self.proxyStatus.text = self.text("ProxyPreview") + "\n" + endpoint.host + ":" + String(endpoint.port)
+        if !self.pendingProxies.isEmpty {
+            let lines = self.pendingProxies.prefix(10).map { $0.redactedDescription }
+            self.proxyStatus.text = self.text("ProxyPreview") + " (" + String(self.pendingProxies.count) + ")" + (self.pendingProxySummary.map { "\n" + $0 } ?? "") + "\n" + lines.joined(separator: "\n")
         } else {
             self.proxyStatus.text = self.proxyStatusKey.map { self.text($0) }
         }
@@ -273,7 +275,8 @@ final class SGBusinessToolsController: ViewController {
     private func switchAccount(_ id: Int64) {
         guard self.toolsActive, ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
         self.closeCRM()
-        self.pendingProxy = nil
+        self.pendingProxies = []
+        self.pendingProxySummary = nil
         self.context.sharedContext.switchToAccount(id: info.account.id, fromSettingsController: nil, withChatListController: nil)
     }
 
@@ -303,7 +306,8 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func pickProxy() {
         guard self.toolsActive, !self.proxyBusy else { return }
-        self.pendingProxy = nil
+        self.pendingProxies = []
+        self.pendingProxySummary = nil
         self.proxyStatusKey = nil
         self.updateAccountTools()
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.plain-text", "public.comma-separated-values-text"], completion: { [weak self] urls in
@@ -312,22 +316,29 @@ final class SGBusinessToolsController: ViewController {
             self.proxyStatusKey = "ProxyReading"
             self.updateAccountTools()
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let endpoint: ToolsProxyEndpoint?
+                var preview: ToolsProxyBulk.Preview?
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 do {
                     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                    guard values.isRegularFile == true, let size = values.fileSize, size <= ToolsProxyEndpoint.maximumBytes else { throw ToolsProxyImportError.tooLarge }
+                    guard values.isRegularFile == true, let size = values.fileSize, size <= ToolsProxyBulk.maximumBytes else { throw ToolsProxyImportError.tooLarge }
                     let handle = try FileHandle(forReadingFrom: url)
                     defer { try? handle.close() }
-                    let data = try handle.read(upToCount: ToolsProxyEndpoint.maximumBytes + 1) ?? Data()
-                    endpoint = try ToolsProxyEndpoint.parse(data)
-                } catch { endpoint = nil }
+                    let data = try handle.read(upToCount: ToolsProxyBulk.maximumBytes + 1) ?? Data()
+                    preview = try ToolsProxyBulk.preview(data)
+                } catch { preview = nil }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.proxyBusy = false
-                    self.pendingProxy = self.toolsActive ? endpoint : nil
-                    self.proxyStatusKey = endpoint == nil ? "ProxyInvalid" : nil
+                    if let preview, self.toolsActive, !preview.profiles.isEmpty {
+                        self.pendingProxies = preview.profiles
+                        self.pendingProxySummary = self.text("ProxyDuplicates") + ": " + String(preview.duplicateRows.count) + " · " + self.text("ProxyInvalidRows") + ": " + String(preview.invalidRows.count)
+                        self.proxyStatusKey = nil
+                    } else {
+                        self.pendingProxies = []
+                        self.pendingProxySummary = nil
+                        self.proxyStatusKey = "ProxyInvalid"
+                    }
                     self.updateAccountTools()
                 }
             }
@@ -336,16 +347,27 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func confirmProxy() {
-        guard self.toolsActive, !self.proxyBusy, let endpoint = self.pendingProxy else { return }
-        self.pendingProxy = nil
+        guard self.toolsActive, !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
+        let profiles = self.pendingProxies
+        self.pendingProxies = []
+        self.pendingProxySummary = nil
         self.proxyBusy = true
         self.proxyStatusKey = "ProxySaving"
         self.updateAccountTools()
-        let server = ProxyServerSettings(host: endpoint.host, port: endpoint.port, connection: .socks5(username: nil, password: nil))
+        let servers: [ProxyServerSettings] = profiles.compactMap { profile in
+            switch profile.kind {
+            case .socks5:
+                return ProxyServerSettings(host: profile.host, port: profile.port, connection: .socks5(username: profile.username, password: profile.password))
+            case .mtproto:
+                guard let secret = profile.secretData else { return nil }
+                return ProxyServerSettings(host: profile.host, port: profile.port, connection: .mtp(secret: secret))
+            }
+        }
         let _ = (updateProxySettingsInteractively(accountManager: self.context.sharedContext.accountManager, { current in
-            guard !current.servers.contains(where: { $0.host.lowercased() == endpoint.host && $0.port == endpoint.port }) else { return current }
             var updated = current
-            updated.servers.append(server)
+            for server in servers where !updated.servers.contains(server) {
+                updated.servers.append(server)
+            }
             return updated // Never change enabled, activeServer or call routing.
         }) |> deliverOnMainQueue).start(next: { [weak self] changed in
             guard let self else { return }

@@ -10,9 +10,9 @@ Trạng thái: `Implemented` = code xong; `Tested` = có test chạy thật ghi 
 
 | ID | Phase | Trạng thái tại tiếp quản | Việc còn lại chính |
 |---|---|---|---|
-| ACC-01 | 2 | Partial/Tested (roster, switch, link Settings native) | Tìm kiếm/lọc/nhóm/nhãn tài khoản; hồ sơ qua native API; phiên/bảo mật; logout hủy jobs |
+| ACC-01 | 2 | Partial/Tested (roster, switch, link Settings native, meta nhãn/nhóm core) | UI tìm kiếm/lọc/sửa nhãn; hồ sơ qua native API; phiên/bảo mật; logout hủy jobs/purge |
 | ACC-02 | 2 | Partial (backup Keychain native có sẵn) | Preview/dedupe/lỗi từng mục cho backup được hỗ trợ; Session/TData = Unsupported (không có migration chính thức an toàn), hướng QR/phone |
-| NET-01 | 2 | Partial/Tested (1 endpoint SOCKS5 không credential) | Bulk TXT/CSV, MTProto, nhóm, sửa/xóa, test kết nối/latency thật, credential Keychain, scope global hiện rõ (engine dùng chung) |
+| NET-01 | 2 | Partial/Tested (bulk TXT/CSV SOCKS5+MTProto, preview/dedupe/lỗi dòng, lưu native không kích hoạt, scope global rõ) | Sửa/xóa/nhóm trong UI, test kết nối/latency thật, credential storage native hiện hữu (chưa claim Keychain mới) |
 | CRM-01 | 3 | Partial/Tested (CRUD/search/stage/labels/notes local) | Consent UI, history, follow-up/nhắc, merge preview, sort/pagination API, mở chat đúng account, mở từ chat/peer info |
 | CRM-02 | 3 | Partial/Tested (CSV preview + insertImported atomic) | Mapping cột, TXT/vCard/XLSX, export đầy đủ CSV/XLSX, backup/restore, chống formula/traversal/bomb |
 | INB-01 | 3/7 | Chưa triển khai | Inbox đa tài khoản, trạng thái xử lý, nhãn/lọc, quick reply, CRM link, follow-up |

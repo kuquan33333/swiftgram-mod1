@@ -65,3 +65,9 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - `ToolsLedger`: bound đọc/ghi 8 MiB fail-closed (sửa lỗi 1 ở 12), dedupe idempotency, `recordReceipt`, `updateItem` (unknown chỉ reconcile sang terminal), recovery job+item → unknown, `pruneTerminal` retention (không bao giờ xóa unknown/active), `purgeAccount` khi logout, `summary`.
 - Retry chỉ từ failed đã biết kết quả + idempotency, re-authorize khi start; unknown không retry.
 - Test: 25/25 pass Linux Swift 6.2.1. Chưa nối kill switch/flags vào UI native (flag tab hiện tại vẫn là cổng chính), chưa worker/transport thật — thuộc Phase 7/8; native QA deferred T13/T15/T16.
+
+## Phase 2 tiếp tục (2026-12-14)
+- Bulk proxy import core `ToolsProxyBulk`: TXT/CSV tối đa 256 KiB/500 dòng; định dạng host:port, host:port:user:pass, CSV host,port[,username,password[,group]], host,port,mtproto,secret[,group], socks5://, mtproto://?secret=, tg://proxy và t.me/proxy; preview valid/trùng/lỗi theo dòng, dedupe theo kind+host+port+username/secret, `redactedDescription` không lộ password/secret.
+- UI: chọn file → preview tối đa 10 dòng đã che credential + số trùng/lỗi → xác nhận lưu tất cả vào native shared proxy list (SOCKS5 username/password, MTProto secret Data), không đổi enabled/activeServer/useForCalls, không tự kết nối. Scope global ghi rõ trong strings VI/EN; không cam kết chống khóa.
+- Account meta core `ToolsAccountMetaStore`: nhãn/nhóm theo account record id, JSON bounded 256 KiB/500 entries, atomic, iOS complete file protection, search diacritic-insensitive. UI tìm kiếm/lọc/sửa nhãn và test latency/kết nối thật chưa nối — còn lại của Phase 2.
+- Session/TData giữ Unsupported; backup native Keychain giữ nguyên. Test 28/28 Linux; native typecheck/picker/proxy QA deferred T04/T13/T15/T16.
