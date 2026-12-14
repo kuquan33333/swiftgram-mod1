@@ -56,3 +56,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Technical Lead account quiescence | 2 new XCTest cases, NOT RUN | Native integration not typechecked |
 
 | 2026-12-14 | Technical Lead local Content Studio | ContentReviewTests (2 XCTest) | Added, NOT RUN; native UI not typechecked |
+
+| 2026-12-14 | Native Story handoff | AccountContext interface + TelegramRootController call path reviewed | Native typecheck/build/device QA NOT RUN |

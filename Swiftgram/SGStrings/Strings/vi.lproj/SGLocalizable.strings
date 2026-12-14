@@ -442,3 +442,7 @@
 "BusinessTools.ContentTemplateLoaded" = "Đã mở mẫu thành bản nháp mới. Lưu riêng để giữ thay đổi.";
 "BusinessTools.ContentBody" = "Nội dung bản nháp";
 "BusinessTools.ContentLocalDate" = "Ngày giờ kế hoạch cục bộ";
+
+"BusinessTools.StoryOpenNative" = "Mở trình soạn Story Telegram (thủ công)";
+"BusinessTools.StoryLocalValid" = "Thông tin cục bộ đạt kiểm tra sơ bộ; Telegram vẫn xác minh quyền đăng.";
+"BusinessTools.StoryManualHandoff" = "Bản nháp cục bộ không tự chuyển sang Telegram. Chọn media, quyền riêng tư và thời lượng trong Telegram rồi kiểm tra trước khi đăng.";

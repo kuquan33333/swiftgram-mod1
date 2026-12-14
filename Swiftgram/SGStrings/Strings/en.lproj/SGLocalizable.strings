@@ -650,3 +650,7 @@
 "BusinessTools.ContentTemplateLoaded" = "Template loaded as a new draft. Save separately to keep changes.";
 "BusinessTools.ContentBody" = "Draft text";
 "BusinessTools.ContentLocalDate" = "Local planning date and time";
+
+"BusinessTools.StoryOpenNative" = "Open Telegram Story editor (manual)";
+"BusinessTools.StoryLocalValid" = "Local fields pass the preliminary check; Telegram still verifies eligibility.";
+"BusinessTools.StoryManualHandoff" = "Local drafts are not transferred automatically. Select media, privacy and duration in Telegram and review before posting.";

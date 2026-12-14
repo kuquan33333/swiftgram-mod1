@@ -118,6 +118,8 @@ final class SGBusinessToolsController: ViewController {
     private let storyDuration = UISegmentedControl(items: ["6h", "12h", "24h", "48h"])
     private let storyCheck = UIButton(type: .system)
     private let storySave = UIButton(type: .system)
+    private let storyOpen = UIButton(type: .system)
+    var openNativeStory: (() -> Bool)?
     private let storyStatus = UILabel()
     private let campaignHeading = UILabel()
     private let campaignPurpose = UITextField()
@@ -495,13 +497,14 @@ final class SGBusinessToolsController: ViewController {
         self.storyStatus.numberOfLines = 0
         self.storyStatus.font = .preferredFont(forTextStyle: .footnote)
         self.storyStatus.adjustsFontForContentSizeCategory = true
-        for button in [self.storyCheck, self.storySave] {
+        for button in [self.storyCheck, self.storySave, self.storyOpen] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
         self.storyCheck.addTarget(self, action: #selector(checkStory), for: .touchUpInside)
         self.storySave.addTarget(self, action: #selector(saveStoryDraft), for: .touchUpInside)
+        self.storyOpen.addTarget(self, action: #selector(openStoryComposer), for: .touchUpInside)
         self.campaignHeading.font = .preferredFont(forTextStyle: .headline)
         self.campaignHeading.accessibilityTraits.insert(.header)
         self.campaignPurpose.borderStyle = .roundedRect
@@ -1135,24 +1138,30 @@ final class SGBusinessToolsController: ViewController {
         return plan
     }
     @objc private func checkStory() {
-        guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
-        let plan = self.currentStoryPlan()
-        self.groupDisposable?.dispose()
-        self.groupDisposable = (self.context.engine.peers.channelsForStories()
-            |> deliverOnMainQueue).start(next: { [weak self] peers in
-            guard let self, self.toolsActive else { return }
-            let eligibility = plan.eligibility(isPremium: self.context.isPremium, channelCanPostStories: !peers.isEmpty)
-            let verdict: String
-            switch eligibility {
-            case .eligible: verdict = self.text("StoryEligible")
-            case .needsPremium: verdict = self.text("StoryNeedsPremium")
-            case .channelNeedsBoostOrRights: verdict = self.text("StoryNeedsRights")
-            case .invalid: verdict = self.text("StoryInvalid")
-            }
-            self.storyStatus.text = verdict + " · " + self.text("GroupManagedCount") + ": " + String(peers.count)
-                + "\n" + self.text("StoryNativeNote")
+        guard self.moduleEnabled(.story) else { return }
+        // The local editor only models a personal Story. A channel count
+        // cannot establish rights for an individual destination.
+        let eligibility = self.currentStoryPlan().eligibility(isPremium: self.context.isPremium, channelCanPostStories: false)
+        let verdict: String
+        switch eligibility {
+        case .eligible: verdict = self.text("StoryLocalValid")
+        case .needsPremium: verdict = self.text("StoryNeedsPremium")
+        case .channelNeedsBoostOrRights: verdict = self.text("StoryNeedsRights")
+        case .invalid: verdict = self.text("StoryInvalid")
+        }
+        self.storyStatus.text = verdict + "\n" + self.text("StoryManualHandoff")
+        self.updateAccountTools()
+    }
+
+    @objc private func openStoryComposer() {
+        guard self.moduleEnabled(.story) else { return }
+        self.displayNode.view.endEditing(true)
+        self.storyStatus.text = self.text("StoryManualHandoff")
+        self.updateAccountTools()
+        if self.openNativeStory?() != true {
+            self.storyStatus.text = self.text("TasksUnavailable")
             self.updateAccountTools()
-        })
+        }
     }
     @objc private func saveStoryDraft() {
         guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
@@ -1999,11 +2008,12 @@ final class SGBusinessToolsController: ViewController {
         self.storyDuration.isEnabled = self.moduleEnabled(.story)
         self.storyStatus.textColor = theme.list.itemSecondaryTextColor
         self.storyStatus.isHidden = self.storyStatus.text == nil
-        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave")] {
+        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.story)
         }
+        self.storyOpen.isEnabled = self.moduleEnabled(.story) && self.openNativeStory != nil
         self.campaignHeading.text = self.text("Campaign")
         self.campaignHeading.textColor = theme.list.itemPrimaryTextColor
         self.campaignPurpose.placeholder = self.text("CampaignPurpose")
@@ -2356,7 +2366,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],

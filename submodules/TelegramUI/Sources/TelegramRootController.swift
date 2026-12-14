@@ -232,7 +232,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
         
         if SGSimpleSettings.shared.businessToolsEnabled {
-            let tools = SGBusinessToolsController(context: self.context)
+            let tools = self.makeBusinessToolsController()
             self.businessToolsController = tools
             controllers.append(tools)
         } else {
@@ -288,7 +288,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         if SGSimpleSettings.shared.businessToolsEnabled {
-            let tools = self.businessToolsController ?? SGBusinessToolsController(context: self.context)
+            let tools = self.businessToolsController ?? self.makeBusinessToolsController()
             self.businessToolsController = tools
             controllers.append(tools)
         } else {
@@ -322,6 +322,22 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
     }
     
+    /// Business Suite hands off to the existing user-driven Story editor.
+    /// No media or privacy setting is silently transferred or uploaded.
+    private func makeBusinessToolsController() -> SGBusinessToolsController {
+        let tools = SGBusinessToolsController(context: self.context)
+        tools.openNativeStory = { [weak self, weak tools] in
+            guard let self, let tools, self.businessToolsController === tools,
+                  tools.moduleEnabled(.story) else { return false }
+            guard let transition = self.openStoryCamera(mode: .photo, customTarget: .myStories,
+                                                        resumeLiveStream: false, transitionIn: nil,
+                                                        transitionedIn: {}, transitionOut: { _, _ in nil }) else { return false }
+            transition.animateIn()
+            return true
+        }
+        return tools
+    }
+
     public func openRootCompose() {
         self.chatListController?.activateCompose()
     }
