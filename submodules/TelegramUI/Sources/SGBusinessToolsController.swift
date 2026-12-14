@@ -106,6 +106,17 @@ final class SGBusinessToolsController: ViewController {
     private let taskPause = UIButton(type: .system)
     private let taskCancel = UIButton(type: .system)
     private let taskExport = UIButton(type: .system)
+    private let botHeading = UILabel()
+    private let botToken = UITextField()
+    private let botWebhook = UITextField()
+    private let botCheck = UIButton(type: .system)
+    private let botSetWebhook = UIButton(type: .system)
+    private let botDetach = UIButton(type: .system)
+    private let botStatus = UILabel()
+    private let ruleKeyword = UITextField()
+    private let ruleReply = UITextField()
+    private let ruleCreate = UIButton(type: .system)
+    private let ruleTest = UIButton(type: .system)
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -388,6 +399,29 @@ final class SGBusinessToolsController: ViewController {
         self.taskPause.addTarget(self, action: #selector(pauseLatestTask), for: .touchUpInside)
         self.taskCancel.addTarget(self, action: #selector(cancelLatestTask), for: .touchUpInside)
         self.taskExport.addTarget(self, action: #selector(exportAnalytics), for: .touchUpInside)
+        self.botHeading.font = .preferredFont(forTextStyle: .headline)
+        self.botHeading.accessibilityTraits.insert(.header)
+        for field in [self.botToken, self.botWebhook, self.ruleKeyword, self.ruleReply] {
+            field.borderStyle = .roundedRect
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        self.botToken.isSecureTextEntry = true
+        self.botStatus.numberOfLines = 0
+        self.botStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.botStatus.adjustsFontForContentSizeCategory = true
+        for button in [self.botCheck, self.botSetWebhook, self.botDetach, self.ruleCreate, self.ruleTest] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.botCheck.addTarget(self, action: #selector(checkBot), for: .touchUpInside)
+        self.botSetWebhook.addTarget(self, action: #selector(setBotWebhook), for: .touchUpInside)
+        self.botDetach.addTarget(self, action: #selector(detachBot), for: .touchUpInside)
+        self.ruleCreate.addTarget(self, action: #selector(createKeywordRule), for: .touchUpInside)
+        self.ruleTest.addTarget(self, action: #selector(testKeywordRule), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -421,7 +455,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -877,6 +911,99 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
+    private func botRequest(method: BotAPIMethod, parameters: [String: Any] = [:], completion: @escaping (Data?) -> Void) {
+        let token = (self.botToken.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard self.moduleEnabled(.bot), let spec = try? BotAPI.build(token: token, method: method, parameters: parameters) else {
+            self.botStatus.text = self.text("BotInvalid")
+            self.updateAccountTools()
+            completion(nil)
+            return
+        }
+        var request = URLRequest(url: spec.url, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.httpBody = spec.body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.toolsActive else { return }
+                completion(data)
+            }
+        }.resume()
+    }
+    @objc private func checkBot() {
+        self.botRequest(method: .getMe) { [weak self] data in
+            guard let self else { return }
+            if let data, let info = try? BotAPI.parseGetMe(data) {
+                self.botStatus.text = "@" + info.username + " · " + self.text(info.canJoinGroups ? "BotCanJoin" : "BotCannotJoin")
+            } else if let data {
+                self.botStatus.text = BotAPI.errorDescription(data)
+            }
+            self.updateAccountTools()
+        }
+    }
+    @objc private func setBotWebhook() {
+        let url = (self.botWebhook.text ?? "").trimmingCharacters(in: .whitespaces)
+        let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        guard let parameters = try? BotAPI.setWebhookParameters(url: url, secretToken: secret) else {
+            self.botStatus.text = self.text("BotWebhookInvalid")
+            self.updateAccountTools()
+            return
+        }
+        self.botRequest(method: .setWebhook, parameters: parameters) { [weak self] data in
+            guard let self else { return }
+            self.botStatus.text = self.text(data.map(BotAPI.parseOk) == true ? "BotWebhookSet" : "BotFailed")
+            self.updateAccountTools()
+        }
+    }
+    @objc private func detachBot() {
+        self.botRequest(method: .deleteWebhook) { [weak self] data in
+            guard let self else { return }
+            self.botToken.text = nil
+            self.botStatus.text = self.text(data.map(BotAPI.parseOk) == true ? "BotDetached" : "BotFailed")
+            self.updateAccountTools()
+        }
+    }
+    private func automationStore() throws -> AutomationStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
+        return AutomationStore(directory: directory, accountID: self.accountID)
+    }
+    @objc private func createKeywordRule() {
+        guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let keyword = (self.ruleKeyword.text ?? "").trimmingCharacters(in: .whitespaces)
+        let reply = (self.ruleReply.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard !keyword.isEmpty, !reply.isEmpty else { self.botStatus.text = self.text("RuleInvalid"); self.updateAccountTools(); return }
+        do {
+            var rule = AutomationRule(accountID: self.accountID, name: keyword, trigger: .keyword)
+            rule.keywords = [keyword]
+            rule.replyText = reply
+            rule.enabled = true
+            try self.automationStore().saveRule(rule)
+            self.botStatus.text = self.text("RuleCreated")
+        } catch { self.botStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+    @objc private func testKeywordRule() {
+        guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        do {
+            let rules = try self.automationStore().rules().filter { $0.enabled && $0.trigger == .keyword }
+            var engine = AutomationEngine()
+            let event = IncomingEvent(accountID: self.accountID, peerID: 0, messageID: Int64(Date().timeIntervalSince1970),
+                                      text: self.ruleKeyword.text ?? "")
+            var outcomes: [String] = []
+            for rule in rules {
+                switch engine.evaluate(rule: rule, event: event) {
+                case .reply(let text): outcomes.append(text)
+                case .skip(let reason): outcomes.append("skip:" + reason.rawValue)
+                case .aiDraftNeeded: outcomes.append("ai-draft")
+                case .tag(let tag): outcomes.append("tag:" + tag)
+                }
+                try self.automationStore().appendLog(AutomationLogEntry(ruleID: rule.id, peerID: 0, outcome: outcomes.last ?? ""))
+            }
+            self.botStatus.text = outcomes.isEmpty ? self.text("RuleNone") : outcomes.joined(separator: "\n")
+        } catch { self.botStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+
     @objc private func syncInbox() {
         guard self.moduleEnabled(.inbox) else {
             self.inboxStatus.text = self.text("ModuleOff")
@@ -1235,6 +1362,26 @@ final class SGBusinessToolsController: ViewController {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.task)
+        }
+        self.botHeading.text = self.text("Bot")
+        self.botHeading.textColor = theme.list.itemPrimaryTextColor
+        self.botToken.placeholder = self.text("BotToken")
+        self.botWebhook.placeholder = self.text("BotWebhook")
+        self.ruleKeyword.placeholder = self.text("RuleKeyword")
+        self.ruleReply.placeholder = self.text("RuleReply")
+        for field in [self.botToken, self.botWebhook] { field.isEnabled = self.moduleEnabled(.bot) }
+        for field in [self.ruleKeyword, self.ruleReply] { field.isEnabled = self.moduleEnabled(.automation) }
+        self.botStatus.textColor = theme.list.itemSecondaryTextColor
+        self.botStatus.isHidden = self.botStatus.text == nil
+        for (button, key) in [(self.botCheck, "BotCheck"), (self.botSetWebhook, "BotSetWebhook"), (self.botDetach, "BotDetach")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.bot)
+        }
+        for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.automation)
         }
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
