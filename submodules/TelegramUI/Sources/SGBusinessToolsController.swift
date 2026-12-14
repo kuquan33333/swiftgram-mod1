@@ -40,6 +40,7 @@ final class SGBusinessToolsController: ViewController {
     private var groupDisposable: Disposable?
     private var automationDisposable: Disposable?
     private var automationEngine = AutomationEngine()
+    private let accountGate = AccountGate()
     private let aiHeading = UILabel()
     private let aiProvider = UISegmentedControl(items: ["OpenAI", "Gemini", "Claude", "DeepSeek", "API"])
     private let aiTaskPicker = UISegmentedControl(items: ["Draft", "Rewrite", "Translate", "Caption", "Tags", "Bio", "Reply", "Label", "Plan", "Report"])
@@ -1257,7 +1258,7 @@ final class SGBusinessToolsController: ViewController {
         // Restrict automatic actions to explicitly scoped, consented private
         // human text messages while the app is active. Unsupported triggers
         // and AI modes remain disabled until their real context is available.
-        guard self.moduleEnabled(.automation),
+        guard self.moduleEnabled(.automation), self.accountGate.allows(accountID: self.accountID),
               UIApplication.shared.applicationState == .active,
               message.id.peerId.namespace == Namespaces.Peer.CloudUser,
               let author = message.author as? TelegramUser, author.botInfo == nil,
