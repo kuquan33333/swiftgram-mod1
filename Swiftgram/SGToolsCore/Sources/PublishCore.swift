@@ -61,7 +61,9 @@ public struct PublishPlan: Codable, Equatable, Identifiable {
         }
     }
 }
-public struct StoryPlan: Codable, Equatable {
+public struct StoryPlan: Codable, Equatable, Identifiable {
+    public var id: UUID = UUID()
+    public var mediaRefs: [String] = []
     public var accountID: Int64
     public var peerID: Int64?
     public var caption: String = ""
@@ -97,5 +99,36 @@ public enum PostEditPolicy {
     }
     public static func canForward(protectedContent: Bool, sourceAllowsForward: Bool) -> Bool {
         !protectedContent && sourceAllowsForward
+    }
+}
+
+public final class StoryPlanStore {
+    private let file: URL
+    public let accountID: Int64
+    public init(directory: URL, accountID: Int64) {
+        self.accountID = accountID
+        self.file = directory.appendingPathComponent("story-plans-\(accountID).json")
+    }
+    public func save(_ plan: StoryPlan) throws {
+        guard plan.accountID == accountID else { throw CRMError.wrongAccount }
+        var plans = try load()
+        plans.removeAll { $0.id == plan.id }
+        plans.append(plan)
+        guard plans.count <= 200 else { throw CRMError.tooLarge }
+        let data = try JSONEncoder().encode(plans)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: file, options: .atomic)
+        #endif
+    }
+    public func load() throws -> [StoryPlan] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let data = try Data(contentsOf: file)
+        guard data.count <= 1024 * 1024 else { throw CRMError.tooLarge }
+        let plans = try JSONDecoder().decode([StoryPlan].self, from: data)
+        guard plans.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
+        return plans
     }
 }

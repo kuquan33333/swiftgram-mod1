@@ -723,7 +723,21 @@ final class SGBusinessToolsController: ViewController {
         guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.image", "public.movie", "public.data"], completion: { [weak self] urls in
             guard let self, self.toolsActive else { return }
-            self.contentMediaRefs = urls.prefix(10).map { $0.lastPathComponent }
+            var refs: [String] = []
+            if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
+                let mediaDir = base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true)
+                try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+                for url in urls.prefix(10) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let name = UUID().uuidString + "-" + url.lastPathComponent
+                    let destination = mediaDir.appendingPathComponent(name)
+                    if (try? FileManager.default.copyItem(at: url, to: destination)) != nil {
+                        refs.append(name)
+                    }
+                }
+            }
+            self.contentMediaRefs = refs
             self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count)
             self.updateAccountTools()
         })
@@ -775,10 +789,11 @@ final class SGBusinessToolsController: ViewController {
     @objc private func saveStoryDraft() {
         guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let plan = self.currentStoryPlan()
-        var draft = ContentDraft(accountID: self.accountID, title: self.text("StoryDraftTitle"), text: plan.caption)
-        draft.mediaRefs = self.contentMediaRefs
+        var fullPlan = plan
+        fullPlan.mediaRefs = self.contentMediaRefs
         do {
-            try self.contentStore().saveDraft(draft)
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
+            try StoryPlanStore(directory: directory, accountID: self.accountID).save(fullPlan)
             self.storyStatus.text = self.text("StorySaved")
         } catch { self.storyStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
@@ -1684,30 +1699,29 @@ final class SGBusinessToolsController: ViewController {
     @objc private func publishPost() {
         guard self.moduleEnabled(.content) else { return }
         let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, case .username(let name) = GroupLink.parse(self.publishDestination.text ?? "") else {
+        let names = (self.publishDestination.text ?? "").split(separator: ",").compactMap { part -> String? in
+            if case .username(let name) = GroupLink.parse(String(part).trimmingCharacters(in: .whitespaces)) { return name }
+            return nil
+        }
+        guard !text.isEmpty, !names.isEmpty else {
             self.publishStatus.text = self.text("PublishInvalid")
             self.updateAccountTools()
             return
         }
         self.publishStatus.text = self.text("GroupChecking")
         self.updateAccountTools()
-        self.groupDisposable?.dispose()
-        self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-            |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, self.moduleEnabled(.content), case .result(let peer) = result else { return }
-            guard let peer else {
-                self.publishStatus.text = self.text("GroupNotFound")
-                self.updateAccountTools()
-                return
-            }
-            let account = self.context.account
-            self.groupDisposable = (enqueueMessages(account: account, peerId: peer.id, messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
-                |> deliverOnMainQueue).start(completed: { [weak self] in
-                guard let self else { return }
-                self.publishStatus.text = self.text("PublishQueued") + " " + peer.debugDisplayTitle
-                self.updateAccountTools()
+        for name in names.prefix(50) {
+            _ = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+                |> deliverOnMainQueue).start(next: { [weak self] result in
+                guard let self, self.moduleEnabled(.content), case .result(let peer) = result, let peer else { return }
+                let account = self.context.account
+                _ = enqueueMessages(account: account, peerId: peer.id, messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start(completed: { [weak self] in
+                    guard let self else { return }
+                    self.publishStatus.text = self.text("PublishQueued") + " " + peer.debugDisplayTitle
+                    self.updateAccountTools()
+                })
             })
-        })
+        }
     }
 
     private func withSearchedPeer(_ action: @escaping (EnginePeer) -> Void) {
