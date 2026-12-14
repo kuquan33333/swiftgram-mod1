@@ -78,6 +78,15 @@ final class SGBusinessToolsController: ViewController {
     private let groupInvite = UIButton(type: .system)
     private let groupJoin = UIButton(type: .system)
     private let groupMembers = UIButton(type: .system)
+    private let contentHeading = UILabel()
+    private let contentTitle = UITextField()
+    private let contentSave = UIButton(type: .system)
+    private let contentTemplate = UIButton(type: .system)
+    private let contentMedia = UIButton(type: .system)
+    private let contentPlan = UIButton(type: .system)
+    private let contentList = UIButton(type: .system)
+    private let contentStatus = UILabel()
+    private var contentMediaRefs: [String] = []
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -300,6 +309,24 @@ final class SGBusinessToolsController: ViewController {
         self.inboxSync.titleLabel?.adjustsFontForContentSizeCategory = true
         self.inboxSync.titleLabel?.numberOfLines = 0
         self.inboxSync.addTarget(self, action: #selector(syncInbox), for: .touchUpInside)
+        self.contentHeading.font = .preferredFont(forTextStyle: .headline)
+        self.contentHeading.accessibilityTraits.insert(.header)
+        self.contentTitle.borderStyle = .roundedRect
+        self.contentTitle.font = .preferredFont(forTextStyle: .body)
+        self.contentTitle.adjustsFontForContentSizeCategory = true
+        self.contentStatus.numberOfLines = 0
+        self.contentStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.contentStatus.adjustsFontForContentSizeCategory = true
+        for button in [self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.contentSave.addTarget(self, action: #selector(saveContentDraft), for: .touchUpInside)
+        self.contentTemplate.addTarget(self, action: #selector(saveContentTemplate), for: .touchUpInside)
+        self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
+        self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
+        self.contentList.addTarget(self, action: #selector(listContent), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -333,7 +360,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -537,6 +564,72 @@ final class SGBusinessToolsController: ViewController {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsInbox-v1", isDirectory: true)
         return InboxStore(directory: directory, accountID: self.accountID)
     }
+    private func contentStore() throws -> ContentStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
+        return ContentStore(directory: directory, accountID: self.accountID)
+    }
+    private func currentDraft(plannedAt: Date?) -> ContentDraft? {
+        let title = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard self.moduleEnabled(.content), !title.isEmpty, !text.isEmpty else { return nil }
+        var draft = ContentDraft(accountID: self.accountID, title: title, text: text)
+        draft.mediaRefs = self.contentMediaRefs
+        draft.plannedAt = plannedAt
+        return draft
+    }
+    @objc private func saveContentDraft() { self.saveContent(plannedAt: nil) }
+    @objc private func planContentDraft() { self.saveContent(plannedAt: Date().addingTimeInterval(86400)) }
+    private func saveContent(plannedAt: Date?) {
+        guard let draft = self.currentDraft(plannedAt: plannedAt) else {
+            self.contentStatus.text = self.text("ContentInvalid")
+            self.updateAccountTools()
+            return
+        }
+        do {
+            try self.contentStore().saveDraft(draft)
+            self.contentStatus.text = draft.preview + "\n" + self.text(plannedAt == nil ? "ContentSaved" : "ContentPlanned")
+        } catch {
+            self.contentStatus.text = self.text("TasksUnavailable")
+        }
+        self.updateAccountTools()
+    }
+    @objc private func saveContentTemplate() {
+        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let name = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = self.publishText.text ?? ""
+        guard !name.isEmpty, !text.isEmpty else { self.contentStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return }
+        do {
+            try self.contentStore().saveTemplate(ContentTemplate(name: name, text: text))
+            self.contentStatus.text = self.text("ContentTemplateSaved")
+        } catch { self.contentStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+    @objc private func pickContentMedia() {
+        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.image", "public.movie", "public.data"], completion: { [weak self] urls in
+            guard let self, self.toolsActive else { return }
+            self.contentMediaRefs = urls.prefix(10).map { $0.lastPathComponent }
+            self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count)
+            self.updateAccountTools()
+        })
+        self.present(picker, in: .window(.root))
+    }
+    @objc private func listContent() {
+        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        do {
+            let store = try self.contentStore()
+            let drafts = try store.drafts()
+            let templates = try store.templates()
+            let planned = try store.calendar(from: Date(), to: Date().addingTimeInterval(30 * 86400))
+            var lines = [self.text("ContentDrafts") + ": " + String(drafts.count)
+                         + " · " + self.text("ContentTemplates") + ": " + String(templates.count)
+                         + " · " + self.text("ContentPlannedCount") + ": " + String(planned.count)]
+            lines += drafts.prefix(10).map { $0.title }
+            self.contentStatus.text = lines.joined(separator: "\n")
+        } catch { self.contentStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+
     @objc private func syncInbox() {
         guard self.moduleEnabled(.inbox) else {
             self.inboxStatus.text = self.text("ModuleOff")
@@ -853,6 +946,17 @@ final class SGBusinessToolsController: ViewController {
         self.inboxSync.tintColor = theme.list.itemAccentColor
         self.inboxSync.setTitle(self.text("InboxSync"), for: .normal)
         self.inboxSync.isEnabled = self.moduleEnabled(.inbox)
+        self.contentHeading.text = self.text("Content")
+        self.contentHeading.textColor = theme.list.itemPrimaryTextColor
+        self.contentTitle.placeholder = self.text("ContentTitle")
+        self.contentTitle.isEnabled = self.moduleEnabled(.content)
+        self.contentStatus.textColor = theme.list.itemSecondaryTextColor
+        self.contentStatus.isHidden = self.contentStatus.text == nil
+        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.content)
+        }
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")

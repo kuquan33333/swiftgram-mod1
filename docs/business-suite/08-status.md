@@ -124,3 +124,4 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 - CRM UI tích hợp: consent grant/revoke theo purpose, follow-up mai/7 ngày/xóa, thêm/xem history, merge chọn trùng + preview + xác nhận, mở chat native theo peerID hoặc resolve username đúng account.
 - Inbox UI: đồng bộ từ khách CRM có peerID, danh sách trạng thái, đổi trạng thái, mở chat native đúng account; gate theo module flag inbox. Nguồn sự kiện tin đến native đang audit Postbox chatListView.
 - Group admin UI: tạo channel/supergroup, link mời cần duyệt, join, đếm thành viên qua engine.peers native; gate module group; lỗi quyền hiển thị rõ.
+- Content Studio UI: lưu draft/template, đính media qua Files, lên lịch local ngày mai, preview, liệt kê draft/template/calendar 30 ngày; gate module content.
