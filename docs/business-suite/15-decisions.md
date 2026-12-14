@@ -26,3 +26,6 @@
 
 ## NSE automation (2026-12-14)
 NotificationService hiện không phụ thuộc SGToolsCore và xử lý thông báo thật qua App Group/Postbox. Không chèn automation vào NSE khi chưa có App Group store dùng chung, khóa Postbox, giới hạn thời gian extension và QA trên iPhone thật. Foreground là mode chính; Telegram Business native và cloud webhook là đường 24/7 hợp lệ; cloud tắt mặc định và không deploy khi chưa được duyệt.
+
+## Telegram Business native (2026-12-14)
+Engine có `updateBusinessGreetingMessage/AwayMessage/Hours/Location/Intro` và màn hình native `AutomaticBusinessMessageSetupScreen` trong Settings components. Màn hình đó là component nội bộ, không có API public để mở từ SGBusinessToolsController mà không thêm dependency/module mới. Đường hợp lệ: dùng Settings > Telegram Business gốc cho greeting/away server-side; Business Suite không giả lập. Cloud Business Bot qua Bot API webhook đã nối ở Bot Manager, tắt mặc định, server do owner vận hành.

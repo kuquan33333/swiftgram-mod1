@@ -34,3 +34,23 @@ nhưng chưa được workflow gọi. Bằng chứng test hiện tại là 43/43
 ## Chưa release-ready cho đến khi
 Actions build pass + checklist trên đạt + worker campaign/automation nối event
 native + UI consent/merge/inbox/group-admin/story hoàn thiện + rà licensing.
+
+## Patch workflow cần áp dụng trước khi chạy
+Integration hiện tại bị GitHub từ chối sửa `.github/workflows/build-ipa.yml`
+(403 Resource not accessible by integration). Trước lượt Actions tổng, cần
+thêm bước test vào workflow (owner sửa trực tiếp trên GitHub hoặc cấp quyền
+workflows cho integration):
+
+```yaml
+      - name: Run Business Suite tests
+        run: |
+          set -o pipefail
+          cd /Users/Shared/telegram-ios
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
+            test \
+            --configurationPath="build-system/ci-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --target="//Swiftgram/SGToolsCore:SGToolsCoreTests" 2>&1 | tee test.log | tail -200
+```
+Đặt bước này ngay trước bước Build, và thêm upload-artifact cho test.log/build.log với `if: always()`.
