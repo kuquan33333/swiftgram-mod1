@@ -382,3 +382,11 @@
 "BusinessTools.TaskNoneFailed" = "Không có tác vụ thất bại để thử lại.";
 "BusinessTools.GroupJoinRequest" = "Bật duyệt tham gia cho @username đã tìm";
 "BusinessTools.GroupJoinRequestOn" = "Đã bật duyệt tham gia.";
+"BusinessTools.NavAccounts" = "Tài khoản / Proxy";
+"BusinessTools.NavCRM" = "CRM / Hộp thư";
+"BusinessTools.NavGroups" = "Nhóm / Kênh";
+"BusinessTools.NavContent" = "Nội dung / Đăng bài / Story";
+"BusinessTools.NavCampaign" = "Chiến dịch / Tác vụ";
+"BusinessTools.NavAutomation" = "AI / Bot / Tự động hóa";
+"BusinessTools.NavAnalytics" = "Phân tích";
+"BusinessTools.NavSecurity" = "Cài đặt / Bảo mật";

@@ -590,3 +590,11 @@
 "BusinessTools.TaskNoneFailed" = "No failed task to retry.";
 "BusinessTools.GroupJoinRequest" = "Require join approval for searched @username";
 "BusinessTools.GroupJoinRequestOn" = "Join approval enabled.";
+"BusinessTools.NavAccounts" = "Account / Proxy";
+"BusinessTools.NavCRM" = "CRM / Inbox";
+"BusinessTools.NavGroups" = "Group / Channel";
+"BusinessTools.NavContent" = "Content / Publishing / Story";
+"BusinessTools.NavCampaign" = "Campaign / Tasks";
+"BusinessTools.NavAutomation" = "AI / Bot / Automation";
+"BusinessTools.NavAnalytics" = "Analytics";
+"BusinessTools.NavSecurity" = "Settings / Security";

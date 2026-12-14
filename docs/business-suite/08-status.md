@@ -137,3 +137,6 @@ HEAD `3e9b7d9`, 47/47 test, parse OK, main nguyên. Chi tiết `18-deep-integrat
 
 ## Audit lần 3 (2026-12-14)
 P0 inbox/campaign/authorization/task/flags đã sửa + regression; automation coordinator notificationMessages; bot Keychain/cloud receiver; media copy/StoryPlan/multi-publish/AI tasks. Test 50/50. Chi tiết `19-final-implementation-audit.md`, workflow đầy đủ `build-ipa-full.yml`.
+
+## Audit lần 4 (2026-12-14)
+Automation scope đóng mặc định + isBot thật + auto-tag CRM + AI draft thật; campaign preview fingerprint; publish chỉ nhóm/kênh; dashboard điều hướng 8 nhóm; master checklist viết lại. Test 51/51.
