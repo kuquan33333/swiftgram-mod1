@@ -605,3 +605,4 @@
 "BusinessTools.RulePeer" = "Approved CRM peer ID or username (reply consent)";
 "BusinessTools.RuleScopeRequired" = "Select one linked CRM customer with current reply consent (purpose: reply).";
 "BusinessCRM.Backup" = "Back up CRM";
+"BusinessTools.ModuleBack" = "‹ All tools";
