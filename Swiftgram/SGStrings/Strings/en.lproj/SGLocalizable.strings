@@ -673,3 +673,6 @@
 "BusinessTools.StoryContacts" = "Contacts";
 "BusinessTools.StoryCloseFriends" = "Close friends";
 "BusinessTools.StoryEveryone" = "Everyone";
+
+"BusinessTools.AICustomPrivacy" = "Custom HTTPS server receives your entered text and key. Use only a trusted endpoint. The custom key is not saved.";
+"BusinessTools.AIKeySaveFailed" = "Could not securely save the provider key. Request not sent.";

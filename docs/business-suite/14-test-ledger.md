@@ -64,3 +64,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Native group administration handoff | Reviewed InviteLinksUI and rights source; native typecheck/build/device QA NOT RUN |
 
 | 2026-12-14 | Local Story review | StoryReviewTests (1 XCTest) | Added, NOT RUN; native integration untested |
+
+| 2026-12-14 | AIEndpointPolicy exact blob aa80fc3 | swiftc -warnings-as-errors + 17 assertions | PASS 17/17; AIPrivacyTests (2 XCTest) added NOT RUN; native integration pending |

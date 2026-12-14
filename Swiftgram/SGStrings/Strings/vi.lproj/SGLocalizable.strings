@@ -465,3 +465,6 @@
 "BusinessTools.StoryContacts" = "Danh bạ";
 "BusinessTools.StoryCloseFriends" = "Bạn thân";
 "BusinessTools.StoryEveryone" = "Mọi người";
+
+"BusinessTools.AICustomPrivacy" = "Máy chủ HTTPS tùy chỉnh nhận nội dung và khóa bạn nhập. Chỉ dùng máy chủ đáng tin cậy. Khóa tùy chỉnh không được lưu.";
+"BusinessTools.AIKeySaveFailed" = "Không lưu được khóa nhà cung cấp một cách an toàn. Chưa gửi yêu cầu.";

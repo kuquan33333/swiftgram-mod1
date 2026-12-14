@@ -19,7 +19,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | CMP-01 | preview fingerprint/run/stop | CampaignWorker | consent recheck, unknown | regression | Implemented |
 | BOT-01 | token Keychain/getMe/webhook/detach | BotAPICore | Bot API | unit | cloud pending hardening |
 | AUT-01 | scoped keyword rule + explicit takeover/resume | durable claims, consent, takeover | one scoped scripted action, foreground controller | prior regression; new UI untested | Implementation pending: app-level service, human-send detection, other triggers, AI, rule editor |
-| AI-01 | provider/task/key/generate | AIContentCore, Keychain | HTTPS draft | unit | Implemented |
+| AI-01 | manual draft provider/task/key | AI endpoint policy, protected usage, checked Keychain | explicit HTTPS requests, no redirects, no automatic send | 17/17 standalone endpoint checks; full/native pending | Implementation partial |
 | AUT-02 | cloud receiver mẫu | worker.js | chưa deploy | — | Implementation pending |
 | JOB-01 | task pause/cancel/retry/export | two-phase ledger cancellation | worker confirmation and receipt/retry pending | regression prior | Implementation pending |
 | ANL-01 | analytics CSV | AnalyticsSummary | ledger thật | unit | Implemented |
@@ -73,3 +73,9 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 ## Technical Lead: reviewed local Story draft management (parent 4897b13)
 - Added local personal Story draft create/open/edit/delete with reviewed snapshot equality, pagination, separate media references, explicit attach/clear from Content Studio, localized privacy labels and count of plans not editable in this screen. Native Story handoff remains user-driven; no automatic transfer or posting. Existing files retained on draft deletion. Channel plans and selected-recipient privacy are not silently converted.
 - Added StoryReviewTests (one XCTest, not run here); full suite and native typecheck/build/device QA still pending. Main unchanged; no Actions.
+
+## Technical Lead: AI provider privacy and module stop (parent 1140240)
+- Fixed built-in AI providers to their declared HTTPS base URLs. Custom endpoint requires explicit entry; custom keys are not loaded from or written to Keychain. Reject userinfo, query/fragment, encoded/traversal path, nonstandard port, invalid Gemini model path and control characters in API key. Ephemeral AI session denies redirects and does not persist cookies/cache/credentials. Generic transport errors avoid leaking credentials. Native session delegate not yet typechecked.
+- Provider change clears prior output/key and resets endpoint. Native Keychain update checks result before sending; no destructive replacement. Disabling AI/Bot cancels tracked request and clears stale callbacks; disabling CRM closes panel and clears pending review/import. No expansion of sending capability. Global lifecycle still partial.
+- AI usage counter now uses bounded read, validates version/account/count, fails closed for corruption or clock rollback, UTC day boundary, iOS protected atomic write. Existing day format kept; UTC boundary behavior changed.
+- AIEndpointPolicy source blob aa80fc3115c92f963f2f9ce87003664687d5e7b1 compiled on Linux with swiftc -warnings-as-errors; 17/17 standalone assertions passed. Two AIPrivacyTests added, not run in full suite. Git clone remains blocked by DNS, no native build or Actions. Main unchanged.

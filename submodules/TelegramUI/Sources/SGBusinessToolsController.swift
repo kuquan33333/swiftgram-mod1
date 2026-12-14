@@ -15,6 +15,14 @@ import InviteLinksUI
 import Network
 import Security
 
+/// Never forward an authenticated AI request to a redirected destination.
+private final class SGAIRejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 /// Business tools: local task summary and native account/connectivity management.
 final class SGBusinessToolsController: ViewController {
     private let context: AccountContext
@@ -57,6 +65,7 @@ final class SGBusinessToolsController: ViewController {
     private let aiSaveDraft = UIButton(type: .system)
     private let aiStatus = UILabel()
     private var aiTask: URLSessionDataTask?
+    private var aiSession: URLSession?
     private var aiRequestID: UUID?
     private var botTask: URLSessionDataTask?
     private var botRequestID: UUID?
@@ -236,6 +245,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable?.dispose()
         self.automationDisposable?.dispose()
         self.aiTask?.cancel()
+        self.aiSession?.invalidateAndCancel()
         self.botTask?.cancel()
     }
 
@@ -288,16 +298,27 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
-    private func stopProviderRequests() {
+    private func stopAIRequest() {
         self.aiRequestID = nil
-        self.botRequestID = nil
         self.aiTask?.cancel()
         self.aiTask = nil
-        self.botTask?.cancel()
-        self.botTask = nil
+        self.aiSession?.invalidateAndCancel()
+        self.aiSession = nil
         self.aiBusy = false
         self.aiKey.text = nil
+        self.aiOutput = ""
+        self.aiStatus.text = nil
+    }
+    private func stopBotRequest() {
+        self.botRequestID = nil
+        self.botTask?.cancel()
+        self.botTask = nil
         self.botToken.text = nil
+        self.botStatus.text = nil
+    }
+    private func stopProviderRequests() {
+        self.stopAIRequest()
+        self.stopBotRequest()
     }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
@@ -1919,8 +1940,19 @@ final class SGBusinessToolsController: ViewController {
         self.saveFlags()
     }
     @objc private func moduleFlagChanged(_ sender: UISwitch) {
+        guard ToolsModule.allCases.indices.contains(sender.tag) else { return }
         let module = ToolsModule.allCases[sender.tag]
-        if sender.isOn { self.flags.enabledModules.insert(module) } else { self.flags.enabledModules.remove(module) }
+        if sender.isOn { self.flags.enabledModules.insert(module) }
+        else {
+            self.flags.enabledModules.remove(module)
+            if module == .ai { self.stopAIRequest() }
+            if module == .bot { self.stopBotRequest() }
+            if module == .crm {
+                self.closeCRM()
+                self.pendingImport.removeAll()
+                self.pendingRestore = nil
+            }
+        }
         self.saveFlags()
     }
     @objc private func activateKillSwitch() {
@@ -2030,7 +2062,9 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         let theme = self.presentationData.theme
-        if !self.toolsActive { self.closeCRM() }
+        if !self.moduleEnabled(.crm) { self.closeCRM() }
+        if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
+        if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
         self.crmButton.isEnabled = self.toolsActive
@@ -2078,11 +2112,13 @@ final class SGBusinessToolsController: ViewController {
         for (button, key) in [(self.aiGenerate, "AIGenerate"), (self.aiSaveDraft, "AISaveDraft")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.toolsActive && !self.aiBusy
+            button.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
         }
-        self.aiProvider.isEnabled = self.toolsActive && !self.aiBusy
-        for field in [self.aiModel, self.aiBaseURL, self.aiKey] { field.isEnabled = self.toolsActive && !self.aiBusy }
-        self.aiInput.isEditable = self.toolsActive && !self.aiBusy
+        self.aiProvider.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
+        self.aiTaskPicker.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
+        for field in [self.aiModel, self.aiKey] { field.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy }
+        self.aiBaseURL.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiProviderValue == .compatible
+        self.aiInput.isEditable = self.moduleEnabled(.ai) && !self.aiBusy
         self.publishHeading.text = self.text("Publish")
         self.publishHeading.textColor = theme.list.itemPrimaryTextColor
         self.publishDestination.placeholder = self.text("PublishDestination")
@@ -2297,8 +2333,11 @@ final class SGBusinessToolsController: ViewController {
     }
     @objc private func aiProviderChanged() {
         let provider = self.aiProviderValue
-        if self.aiBaseURL.text?.isEmpty ?? true { self.aiBaseURL.text = provider.defaultBaseURL }
-        self.aiKey.text = self.keychainAIKey(provider: provider)
+        self.stopAIRequest()
+        self.aiBaseURL.text = provider.defaultBaseURL
+        self.aiKey.text = provider == .compatible ? nil : self.keychainAIKey(provider: provider)
+        self.aiStatus.text = provider == .compatible ? self.text("AICustomPrivacy") : nil
+        self.aiBaseURL.isEnabled = provider == .compatible && self.moduleEnabled(.ai)
     }
     private func keychainAIKey(provider: AIProvider) -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -2310,15 +2349,18 @@ final class SGBusinessToolsController: ViewController {
               let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    private func storeKeychainAIKey(_ key: String, provider: AIProvider) {
+    private func storeKeychainAIKey(_ key: String, provider: AIProvider) -> Bool {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: "sg-business-ai",
                                    kSecAttrAccount as String: "\(self.accountID):\(provider.rawValue)"]
-        SecItemDelete(base as CFDictionary)
+        let update: [String: Any] = [kSecValueData as String: Data(key.utf8)]
+        let result = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if result == errSecSuccess { return true }
+        guard result == errSecItemNotFound else { return false }
         var add = base
         add[kSecValueData as String] = Data(key.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     @objc private func generateAI() {
         guard self.moduleEnabled(.ai), !self.aiBusy else { return }
@@ -2334,7 +2376,13 @@ final class SGBusinessToolsController: ViewController {
             self.updateAccountTools()
             return
         }
-        self.storeKeychainAIKey(key, provider: config.provider)
+        // A custom server never receives an automatically loaded provider key.
+        // Its key stays in this editor only; no cross-host credential reuse.
+        if config.provider != .compatible && !self.storeKeychainAIKey(key, provider: config.provider) {
+            self.aiStatus.text = self.text("AIKeySaveFailed")
+            self.updateAccountTools()
+            return
+        }
         do {
             let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAI-v1", isDirectory: true)
             try AIUsageStore(directory: directory, accountID: self.accountID).reserve(limit: config.dailyRequestLimit)
@@ -2355,11 +2403,19 @@ final class SGBusinessToolsController: ViewController {
         let maxCharacters = config.maxOutputCharacters
         let requestID = UUID()
         self.aiRequestID = requestID
-        self.aiTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.httpShouldSetCookies = false
+        sessionConfig.urlCredentialStorage = nil
+        sessionConfig.urlCache = nil
+        let session = URLSession(configuration: sessionConfig, delegate: SGAIRejectRedirects(), delegateQueue: nil)
+        self.aiSession = session
+        self.aiTask = session.dataTask(with: request) { [weak self] data, response, error in
+            session.finishTasksAndInvalidate()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.aiRequestID == requestID else { return }
                 self.aiRequestID = nil
                 self.aiTask = nil
+                self.aiSession = nil
                 self.aiBusy = false
                 guard self.moduleEnabled(.ai) else { self.updateAccountTools(); return }
                 if let data, (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
@@ -2367,8 +2423,8 @@ final class SGBusinessToolsController: ViewController {
                     self.aiOutput = output
                     self.aiStatus.text = output
                 } else {
-                    let detail = error.map { AIRequestBuilder.redactedError($0.localizedDescription) } ?? ""
-                    self.aiStatus.text = self.text("AIError") + (detail.isEmpty ? "" : " " + detail)
+                    // Transport errors may contain URLs or credentials. Do not display them.
+                    self.aiStatus.text = self.text("AIError")
                 }
                 self.updateAccountTools()
             }

@@ -43,8 +43,9 @@ public struct AIConfig: Codable, Equatable {
     public var autoSendEnabled: Bool = false
     public init() {}
     public func validated() throws -> AIConfig {
-        guard let url = URL(string: baseURL), url.scheme == "https", url.host != nil,
+        guard AIEndpointPolicy.accepts(baseURL: baseURL, requiredBaseURL: provider == .compatible ? nil : provider.defaultBaseURL),
               !model.trimmingCharacters(in: .whitespaces).isEmpty, model.utf8.count <= 128,
+              provider != .gemini || AIEndpointPolicy.acceptsModelPath(model),
               (5...300).contains(timeoutSeconds), (100...64000).contains(maxOutputCharacters),
               (1...10000).contains(dailyRequestLimit) else { throw CRMError.invalid }
         return self
@@ -61,7 +62,9 @@ public enum AIRequestBuilder {
     /// returned spec; callers must not log the spec.
     public static func build(config: AIConfig, task: AITask, input: String, apiKey: String) throws -> AIRequestSpec {
         let config = try config.validated()
-        guard !apiKey.isEmpty, input.utf8.count <= 32768 else { throw CRMError.invalid }
+        guard !apiKey.isEmpty, apiKey.utf8.count <= 8192,
+              !apiKey.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              input.utf8.count <= 32768 else { throw CRMError.invalid }
         let base = config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
         switch config.provider {
         case .openAI, .deepSeek, .compatible:
@@ -141,22 +144,37 @@ public final class AIUsageStore {
     }
     private static func dayString(_ date: Date) -> String {
         let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "yyyy-MM-dd"
         return f.string(from: date)
     }
     public func reserve(limit: Int, at date: Date = Date()) throws {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        guard (1...10000).contains(limit), date.timeIntervalSinceReferenceDate.isFinite else { throw CRMError.invalid }
         var snapshot = Snapshot(accountID: accountID)
-        if let data = try? Data(contentsOf: file), data.count <= 65536,
-           let decoded = try? JSONDecoder().decode(Snapshot.self, from: data), decoded.accountID == accountID {
-            snapshot = decoded
+        do {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: 65537) ?? Data()
+            guard data.count <= 65536 else { throw CRMError.tooLarge }
+            snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            guard snapshot.version == 1 else { throw CRMError.unsupportedVersion }
+            guard snapshot.accountID == accountID else { throw CRMError.wrongAccount }
+            guard (0...10000).contains(snapshot.count), !snapshot.day.isEmpty else { throw CRMError.invalid }
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
+            (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError) {
+            // A missing file is the only permitted fresh counter.
         }
         let today = Self.dayString(date)
+        guard snapshot.day <= today else { throw CRMError.invalid }
         if snapshot.day != today { snapshot.day = today; snapshot.count = 0 }
         guard snapshot.count < limit else { throw CRMError.tooLarge }
         snapshot.count += 1
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try JSONEncoder().encode(snapshot).write(to: file, options: [.atomic, .completeFileProtection])
+        #else
         try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+        #endif
     }
 }
 
