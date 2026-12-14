@@ -18,7 +18,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | STY-01 | caption/privacy/duration | StoryPlanStore | eligibility | unit | upload native pending |
 | CMP-01 | preview fingerprint/run/stop | CampaignWorker | consent recheck, unknown | regression | Implemented |
 | BOT-01 | token Keychain/getMe/webhook/detach | BotAPICore | Bot API | unit | cloud pending hardening |
-| AUT-01 | rule create/test/log | AutomationCore scope closed | coordinator reply | regression | editor pending |
+| AUT-01 | scoped keyword rule + preview | durable event claim, consent, legacy rule migration | one scripted keyword action, foreground candidate | isolated 9 assertions; XCTest/native pending | Implementation pending: lifecycle, other triggers, AI, takeover, full editor, native QA |
 | AI-01 | provider/task/key/generate | AIContentCore, Keychain | HTTPS draft | unit | Implemented |
 | AUT-02 | cloud receiver mẫu | worker.js | chưa deploy | — | Implementation pending |
 | JOB-01 | task pause/cancel/retry/export | ToolsLedger | worker | regression | Implemented |

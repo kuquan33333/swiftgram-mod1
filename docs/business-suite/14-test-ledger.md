@@ -41,3 +41,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Tích hợp sâu flags/CRM/inbox/group/content/story/campaign/bot/backup | `swift test -Xswiftc -warnings-as-errors`; parse UI | **47/47 pass, exit 0**; parse OK |
 | 2026-12-14 | P0 regression + automation/bot/content | `swift test -Xswiftc -warnings-as-errors`; parse UI | **50/50 pass**; parse OK |
 | 2026-12-14 | audit 4 regression | swift test warnings-as-errors | **51/51 pass** |
+
+| 2026-12-14 | Independent audit: AutomationDeliveryClaims isolated exact source blob | `swiftc -warnings-as-errors AutomationDeliveryClaims.swift main.swift` + executable | 9 assertions pass; 3 added XCTest cases and full suite pending; no iOS parse/build |

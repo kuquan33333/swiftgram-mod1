@@ -140,3 +140,7 @@ P0 inbox/campaign/authorization/task/flags đã sửa + regression; automation c
 
 ## Audit lần 4 (2026-12-14)
 Automation scope đóng mặc định + isBot thật + auto-tag CRM + AI draft thật; campaign preview fingerprint; publish chỉ nhóm/kênh; dashboard điều hướng 8 nhóm; master checklist viết lại. Test 51/51.
+
+## Independent audit checkpoint (parent 82c3543)
+- Added bounded, account-scoped durable event claims in the AutomationStore snapshot, fail closed before enqueue, 5-minute freshness window and clock rollback guard. No automatic resend after uncertain completion. Rule decode handles older schemas and disables unscoped rules. Native UI now requires an explicitly linked CRM peer with current purpose `reply` consent and selects only one deterministic, scoped scripted keyword action for active foreground human text. Other triggers/AI modes are implementation pending rather than pretending to work; notification source coverage and native compile/QA remain pending.
+- Local Linux: compiled the exact AutomationDeliveryClaims.swift blob 310ed8261ee95836b7e77be996f4b1a8a5f5a7c3 with swiftc -warnings-as-errors and ran 9 assertions (pass). Added 3 XCTest cases; full suite and native UI not run here (container DNS cannot clone GitHub). No Actions. Main unchanged. Remaining: full integration tests, native send outcome/restriction handling, lifecycle/purge and manual takeover, complete rule editor/AI, other requirement gaps, workflow owner install.

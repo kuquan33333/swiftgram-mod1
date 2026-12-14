@@ -601,3 +601,6 @@
 "BusinessTools.RuleList" = "List automation rules";
 "BusinessTools.RuleDelete" = "Delete latest rule";
 "BusinessTools.RuleNone" = "No automation rules.";
+
+"BusinessTools.RulePeer" = "Approved CRM peer ID or username (reply consent)";
+"BusinessTools.RuleScopeRequired" = "Select one linked CRM customer with current reply consent (purpose: reply).";

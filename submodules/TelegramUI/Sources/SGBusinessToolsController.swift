@@ -119,6 +119,7 @@ final class SGBusinessToolsController: ViewController {
     private let botSetWebhook = UIButton(type: .system)
     private let botDetach = UIButton(type: .system)
     private let botStatus = UILabel()
+    private let rulePeer = UITextField()
     private let ruleKeyword = UITextField()
     private let ruleReply = UITextField()
     private let ruleCreate = UIButton(type: .system)
@@ -419,7 +420,7 @@ final class SGBusinessToolsController: ViewController {
         self.taskExport.addTarget(self, action: #selector(exportAnalytics), for: .touchUpInside)
         self.botHeading.font = .preferredFont(forTextStyle: .headline)
         self.botHeading.accessibilityTraits.insert(.header)
-        for field in [self.botToken, self.botWebhook, self.ruleKeyword, self.ruleReply] {
+        for field in [self.botToken, self.botWebhook, self.rulePeer, self.ruleKeyword, self.ruleReply] {
             field.borderStyle = .roundedRect
             field.font = .preferredFont(forTextStyle: .body)
             field.adjustsFontForContentSizeCategory = true
@@ -517,7 +518,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -1103,6 +1104,20 @@ final class SGBusinessToolsController: ViewController {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
         return AutomationStore(directory: directory, accountID: self.accountID)
     }
+    /// Only an explicitly selected, already linked CRM customer with reply consent.
+    private func scopedReplyPeer() throws -> Int64 {
+        let input = (self.rulePeer.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { throw CRMError.invalid }
+        let username = input.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased()
+        let matches = try self.crmStore().customers().filter { customer in
+            guard let peer = customer.peerID,
+                  customer.consent["reply"]?.isGranted(at: Date()) == true else { return false }
+            if let id = Int64(input) { return peer == id }
+            return !username.isEmpty && customer.username.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased() == username
+        }
+        guard matches.count == 1, let peer = matches.first?.peerID else { throw CRMError.invalid }
+        return peer
+    }
     @objc private func createKeywordRule() {
         guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let keyword = (self.ruleKeyword.text ?? "").trimmingCharacters(in: .whitespaces)
@@ -1113,10 +1128,11 @@ final class SGBusinessToolsController: ViewController {
             rule.keywords = [keyword]
             rule.replyText = reply
             rule.enabled = true
-            rule.allowAllPrivateChats = true
+            rule.allowAllPrivateChats = false
+            rule.peerScope = [try self.scopedReplyPeer()]
             try self.automationStore().saveRule(rule)
             self.botStatus.text = self.text("RuleCreated")
-        } catch { self.botStatus.text = self.text("TasksUnavailable") }
+        } catch { self.botStatus.text = self.text("RuleScopeRequired") }
         self.updateAccountTools()
     }
     @objc private func listRules() {
@@ -1137,7 +1153,7 @@ final class SGBusinessToolsController: ViewController {
         do {
             let rules = try self.automationStore().rules().filter { $0.enabled && $0.trigger == .keyword }
             var engine = AutomationEngine()
-            let event = IncomingEvent(accountID: self.accountID, peerID: 0, messageID: Int64(Date().timeIntervalSince1970),
+            let event = IncomingEvent(accountID: self.accountID, peerID: try self.scopedReplyPeer(), messageID: Int64(Date().timeIntervalSince1970),
                                       text: self.ruleKeyword.text ?? "")
             var outcomes: [String] = []
             for rule in rules {
@@ -1147,7 +1163,7 @@ final class SGBusinessToolsController: ViewController {
                 case .aiDraftNeeded: outcomes.append("ai-draft")
                 case .tag(let tag): outcomes.append("tag:" + tag)
                 }
-                try self.automationStore().appendLog(AutomationLogEntry(ruleID: rule.id, peerID: 0, outcome: outcomes.last ?? ""))
+                // Preview is not an actual delivery; never persist sample reply text as an event.
             }
             self.botStatus.text = outcomes.isEmpty ? self.text("RuleNone") : outcomes.joined(separator: "\n")
         } catch { self.botStatus.text = self.text("TasksUnavailable") }
@@ -1211,37 +1227,39 @@ final class SGBusinessToolsController: ViewController {
             _ = try? self.inboxStore().recordInbound(peerID: peerID, messageID: messageID,
                                                       at: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
         }
-        guard self.moduleEnabled(.automation) else { return }
-        guard let rules = try? self.automationStore().rules().filter({ $0.enabled }).sorted(by: { $0.priority > $1.priority }) else { return }
-        let authorIsBot = (message.author as? TelegramUser)?.botInfo != nil
+        // Restrict automatic actions to explicitly scoped, consented private
+        // human text messages while the app is active. Unsupported triggers
+        // and AI modes remain disabled until their real context is available.
+        guard self.moduleEnabled(.automation),
+              UIApplication.shared.applicationState == .active,
+              message.id.peerId.namespace == Namespaces.Peer.CloudUser,
+              let author = message.author as? TelegramUser, author.botInfo == nil,
+              author.id == message.id.peerId,
+              !message.text.isEmpty, message.media.isEmpty,
+              let customer = try? self.crmStore().customers().first(where: { $0.peerID == peerID }),
+              customer.consent["reply"]?.isGranted(at: Date()) == true,
+              let store = try? self.automationStore(),
+              let rules = try? store.rules() else { return }
+        let eventDate = Date(timeIntervalSince1970: TimeInterval(message.timestamp))
         let event = IncomingEvent(accountID: self.accountID, peerID: peerID, messageID: messageID,
-                                  text: message.text, isOutgoing: false,
-                                  isBot: authorIsBot, isService: message.text.isEmpty && message.media.isEmpty, isGroup: message.id.peerId.namespace != Namespaces.Peer.CloudUser,
-                                  date: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
-        for rule in rules {
-            let decision = self.automationEngine.evaluate(rule: rule, event: event)
-            let outcome: String
-            switch decision {
-            case .reply(let text):
-                outcome = "reply"
-                let account = self.context.account
-                _ = enqueueMessages(account: account, peerId: message.id.peerId,
-                                    messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start()
-            case .aiDraftNeeded:
-                outcome = "ai-draft"
-                let draft = ContentDraft(accountID: self.accountID, title: self.text("AIDraftTitle"),
-                                         text: rule.replyText.isEmpty ? message.text : rule.replyText)
-                _ = try? self.contentStore().saveDraft(draft)
-            case .tag(let tag):
-                outcome = "tag:" + tag
-                if let customer = try? self.crmStore().customers().first(where: { $0.peerID == peerID }) {
-                    var updated = customer
-                    if !updated.labels.contains(tag) { updated.labels.append(tag) }
-                    _ = try? self.crmStore().update(updated)
-                }
-            case .skip(let reason): outcome = "skip:" + reason.rawValue
-            }
-            _ = try? self.automationStore().appendLog(AutomationLogEntry(ruleID: rule.id, peerID: peerID, outcome: outcome))
+                                  text: message.text, date: eventDate)
+        let scoped = rules.filter {
+            $0.enabled && $0.trigger == .keyword && $0.replyMode == .scripted
+                && $0.peerScope.contains(peerID)
+        }.sorted {
+            $0.priority == $1.priority ? $0.id.uuidString < $1.id.uuidString : $0.priority > $1.priority
+        }
+        for rule in scoped {
+            guard case .reply(let text) = self.automationEngine.evaluate(rule: rule, event: event) else { continue }
+            guard self.moduleEnabled(.automation),
+                  (try? store.claimDelivery(peerID: peerID, namespace: Int64(message.id.namespace),
+                                            messageID: messageID, eventDate: eventDate)) == true else { return }
+            // Claim is durable before enqueue. Completion is not server acceptance.
+            _ = try? store.appendLog(AutomationLogEntry(ruleID: rule.id, peerID: peerID, outcome: "claimed"))
+            let account = self.context.account
+            _ = enqueueMessages(account: account, peerId: message.id.peerId,
+                                messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start()
+            return
         }
     }
 
@@ -1612,10 +1630,12 @@ final class SGBusinessToolsController: ViewController {
         self.botHeading.textColor = theme.list.itemPrimaryTextColor
         self.botToken.placeholder = self.text("BotToken")
         self.botWebhook.placeholder = self.text("BotWebhook")
+        self.rulePeer.placeholder = self.text("RulePeer")
+        self.rulePeer.accessibilityLabel = self.text("RulePeer")
         self.ruleKeyword.placeholder = self.text("RuleKeyword")
         self.ruleReply.placeholder = self.text("RuleReply")
         for field in [self.botToken, self.botWebhook] { field.isEnabled = self.moduleEnabled(.bot) }
-        for field in [self.ruleKeyword, self.ruleReply] { field.isEnabled = self.moduleEnabled(.automation) }
+        for field in [self.rulePeer, self.ruleKeyword, self.ruleReply] { field.isEnabled = self.moduleEnabled(.automation) }
         self.botStatus.textColor = theme.list.itemSecondaryTextColor
         self.botStatus.isHidden = self.botStatus.text == nil
         for (button, key) in [(self.botCheck, "BotCheck"), (self.botSetWebhook, "BotSetWebhook"), (self.botDetach, "BotDetach")] {

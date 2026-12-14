@@ -31,6 +31,30 @@ public struct AutomationRule: Codable, Equatable, Identifiable {
     public init(accountID: Int64, name: String, trigger: RuleTrigger) {
         self.accountID = accountID; self.name = name; self.trigger = trigger
     }
+    private enum CodingKeys: String, CodingKey {
+        case id, accountID, name, trigger, keywords, replyText, replyMode, tag
+        case peerScope, allowAllPrivateChats, priority, quietStartHour, quietEndHour, enabled
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        accountID = try c.decode(Int64.self, forKey: .accountID)
+        name = try c.decode(String.self, forKey: .name)
+        trigger = try c.decode(RuleTrigger.self, forKey: .trigger)
+        keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
+        replyText = try c.decodeIfPresent(String.self, forKey: .replyText) ?? ""
+        replyMode = try c.decodeIfPresent(ReplyMode.self, forKey: .replyMode) ?? .scripted
+        tag = try c.decodeIfPresent(String.self, forKey: .tag)
+        peerScope = try c.decodeIfPresent([Int64].self, forKey: .peerScope) ?? []
+        allowAllPrivateChats = try c.decodeIfPresent(Bool.self, forKey: .allowAllPrivateChats) ?? false
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 0
+        quietStartHour = try c.decodeIfPresent(Int.self, forKey: .quietStartHour)
+        quietEndHour = try c.decodeIfPresent(Int.self, forKey: .quietEndHour)
+        let wasEnabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        // Legacy unscoped rules must be explicitly recreated with an approved peer.
+        enabled = wasEnabled && !peerScope.isEmpty
+        allowAllPrivateChats = false
+    }
     public func validated() throws -> AutomationRule {
         guard !name.trimmingCharacters(in: .whitespaces).isEmpty, name.utf8.count <= 128,
               keywords.count <= 50, keywords.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }),
@@ -134,6 +158,7 @@ public final class AutomationStore {
         var rules: [AutomationRule] = []; var log: [AutomationLogEntry] = []
         var mode: AutomationMode = .foreground
         var cloudEnabled: Bool = false
+        var deliveryClaims: AutomationDeliveryClaims? = nil
     }
     private static let lock = NSLock()
     public static let maximumBytes = 4 * 1024 * 1024
@@ -155,7 +180,8 @@ public final class AutomationStore {
         guard data.count <= Self.maximumBytes else { throw CRMError.tooLarge }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.version == 1 else { throw CRMError.unsupportedVersion }
-        guard snapshot.accountID == accountID else { throw CRMError.wrongAccount }
+        guard snapshot.accountID == accountID,
+              snapshot.rules.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
         return snapshot
     }
     private func save(_ snapshot: Snapshot) throws {
@@ -169,6 +195,21 @@ public final class AutomationStore {
         #endif
     }
     public func rules() throws -> [AutomationRule] { try locked { try load().rules } }
+    /// Reserve one native event for at most one action. The claim is written
+    /// before returning true; failure or uncertain delivery is never retried.
+    public func claimDelivery(peerID: Int64, namespace: Int64, messageID: Int64,
+                              eventDate: Date, now: Date = Date()) throws -> Bool {
+        try locked {
+            var snapshot = try load()
+            guard snapshot.mode == .foreground, !snapshot.cloudEnabled else { return false }
+            var claims = snapshot.deliveryClaims ?? AutomationDeliveryClaims()
+            guard claims.claim(peerID: peerID, namespace: namespace, messageID: messageID,
+                               eventDate: eventDate, now: now) else { return false }
+            snapshot.deliveryClaims = claims
+            try save(snapshot)
+            return true
+        }
+    }
     public func deleteRule(id: UUID) throws {
         try locked {
             var snapshot = try load()
