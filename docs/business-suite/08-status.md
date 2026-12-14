@@ -58,3 +58,10 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Regression chạy lại tại HEAD, toàn bộ cùng lúc: `swift test -Xswiftc -warnings-as-errors` (Swift 6.2.1 Linux) — **20/20 pass, 0 fail, exit 0**. Parse syntax SGBusinessToolsController + SGCRMPanel OK (syntax only, chưa typecheck/build native).
 - Tạo bổ sung 12-master-checklist.md, 13-handover.md, 14-test-ledger.md, 15-decisions.md làm nguồn sự thật chống mất ngữ cảnh; requirement matrix và 9 lỗi/thiếu sót phát hiện khi tiếp quản nằm ở 12.
 - Trạng thái không đổi: Phase 2–3 partial, Phase 4–10 chưa triển khai, chưa Actions/IPA/iPhone QA. Việc tiếp theo: hoàn thiện nền Phase 1, rồi Phase 2–3, sau đó 04→10 theo thứ tự đã phê duyệt.
+
+## Phase 1 nền hoàn thiện (core, 2026-12-14)
+- `ToolsFeatureFlags`: master kill switch + flag theo 13 module, mặc định tắt toàn bộ.
+- `ToolsJob` mở rộng: items (`ToolsJobItem` targetRef/idempotency/receipt/attempt/error), idempotencyKey, remoteReceipt, attempt, lastError, purpose, revision, createdAt/updatedAt. Decode tương thích job v1; snapshot ledger v1 migrate trong bộ nhớ, ghi v2 ở lần sửa tiếp theo, không xóa file cũ.
+- `ToolsLedger`: bound đọc/ghi 8 MiB fail-closed (sửa lỗi 1 ở 12), dedupe idempotency, `recordReceipt`, `updateItem` (unknown chỉ reconcile sang terminal), recovery job+item → unknown, `pruneTerminal` retention (không bao giờ xóa unknown/active), `purgeAccount` khi logout, `summary`.
+- Retry chỉ từ failed đã biết kết quả + idempotency, re-authorize khi start; unknown không retry.
+- Test: 25/25 pass Linux Swift 6.2.1. Chưa nối kill switch/flags vào UI native (flag tab hiện tại vẫn là cổng chính), chưa worker/transport thật — thuộc Phase 7/8; native QA deferred T13/T15/T16.

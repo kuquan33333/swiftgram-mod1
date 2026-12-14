@@ -33,7 +33,7 @@ Trạng thái: `Implemented` = code xong; `Tested` = có test chạy thật ghi 
 ## Phase gates
 
 - [x] Phase 0 audit/docs (`6c36dc77`)
-- [~] Phase 1 foundation (`4af75303`) — còn thiếu ở mục Phase 1 dưới đây
+- [x] Phase 1 foundation core (`4af75303` + checkpoint nền 2026-12-14: flags/kill switch, JobItem/idempotency/receipt/migration/bound/retry/retention/purge, 25/25 test) — nối UI/worker thuộc Phase 7/8, native QA deferred
 - [~] Phase 2 account/proxy (`f98e4ac7`) — partial, xem 10-phase2.md
 - [~] Phase 3A/3B/3C CRM (`ac8403e`, `4caf504`, `48692a8`) — partial, xem 11-phase3*.md
 - [ ] Phase 4 Group & Channel
@@ -46,9 +46,9 @@ Trạng thái: `Implemented` = code xong; `Tested` = có test chạy thật ghi 
 
 ## Lỗi/thiếu sót phát hiện khi tiếp quản (2026-12-14)
 
-1. `ToolsLedger.load()` đọc file không giới hạn kích thước (CRMStore đã có bound 16 MiB) — phải thêm bound + fail closed.
-2. `ToolsJob` chưa có JobItem, idempotency key, remote receipt, attempt, lỗi gần nhất, target/purpose, revision, timestamps.
-3. Chưa có transition retry an toàn (chỉ failed + idempotent + re-authorize), retention/prune, purge khi logout, master kill switch và flag theo module (hiện 1 bool cần restart).
+1. ~~`ToolsLedger.load()` không giới hạn kích thước~~ ĐÃ SỬA 2026-12-14: bound 8 MiB fail-closed + test.
+2. ~~`ToolsJob` thiếu JobItem/idempotency/receipt~~ ĐÃ SỬA 2026-12-14 (xem 08-status).
+3. ~~Retry/retention/purge/kill switch/flags core~~ ĐÃ SỬA 2026-12-14 ở core; nối kill switch vào UI native còn chờ Phase 7/8.
 4. `CRMCSV.preview` không kiểm tra độ dài notes (≤8192) nên batch có thể qua preview rồi bị `insertImported` từ chối toàn bộ — preview phải báo lỗi từng dòng.
 5. `insertImported` khóa cứng `source == "csv"` — cần contract import chung cho TXT/vCard/XLSX.
 6. CRMStore JSON v1 single-process: chưa có migration, history, merge, backup/restore; chưa dùng cho đa process/NSE.
