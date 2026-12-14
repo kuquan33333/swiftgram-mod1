@@ -617,3 +617,6 @@
 "BusinessTools.TakeoverResume" = "Return selected chat to automation";
 "BusinessTools.TakeoverPaused" = "Automatic replies paused for this chat.";
 "BusinessTools.TakeoverResumed" = "Takeover cleared. Existing rules and consent checks still apply.";
+
+"BusinessTools.MediaImporting" = "Importing into this account's local media library…";
+"BusinessTools.MediaRejected" = "Not imported";

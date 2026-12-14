@@ -68,9 +68,10 @@ public enum AccountLifecycle {
         public var automation: URL
         public var groups: URL
         public var aiUsage: URL
-        public init(ledger: URL, crm: URL, inbox: URL, content: URL, automation: URL, groups: URL, aiUsage: URL) {
+        public var media: URL?
+        public init(ledger: URL, crm: URL, inbox: URL, content: URL, automation: URL, groups: URL, aiUsage: URL, media: URL? = nil) {
             self.ledger = ledger; self.crm = crm; self.inbox = inbox; self.content = content
-            self.automation = automation; self.groups = groups; self.aiUsage = aiUsage
+            self.automation = automation; self.groups = groups; self.aiUsage = aiUsage; self.media = media
         }
     }
     /// Cancels active jobs first (so nothing runs after logout), then purges.
@@ -91,6 +92,9 @@ public enum AccountLifecycle {
         try ContentStore(directory: directories.content, accountID: accountID).purgeAccount()
         try AutomationStore(directory: directories.automation, accountID: accountID).purgeAccount()
         try GroupConfigStore(directory: directories.groups, accountID: accountID).purgeAccount()
+        if let media = directories.media {
+            try AccountMediaLibrary(base: media, accountID: accountID).purge()
+        }
         let usage = directories.aiUsage.appendingPathComponent("ai-usage-\(accountID).json")
         if FileManager.default.fileExists(atPath: usage.path) {
             try FileManager.default.removeItem(at: usage)

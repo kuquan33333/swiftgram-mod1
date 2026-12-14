@@ -13,7 +13,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | INB-01 | sync/status/quick reply | InboxStore dedupe | coordinator inbound | regression | Implemented |
 | GRP-01 | check/managed/create/invite/join/members/join-approval | GroupCore | native engine | unit | join list pending |
 | GRP-02 | welcome/moderation config | GroupConfigStore | partial | unit | Implementation pending |
-| CNT-01 | draft/template/media/calendar | ContentStore, media copy | preview | unit | Implemented |
+| CNT-01 | draft/template/media/calendar | ContentStore, account-scoped bounded media library | local import + draft; native publish pending | 10 isolated assertions pass; XCTest/native pending | Implementation pending |
 | CNT-02 | publish multi destination verify group/channel | PublishCore | enqueue, unknown receipt | unit | album/poll pending |
 | STY-01 | caption/privacy/duration | StoryPlanStore | eligibility | unit | upload native pending |
 | CMP-01 | preview fingerprint/run/stop | CampaignWorker | consent recheck, unknown | regression | Implemented |
@@ -37,3 +37,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 - BOT-01: detach clears local token only after confirmed deleteWebhook success. No remote revocation claimed on failure.
 - Added two CRM restore regression tests, NOT RUN. Parent 60/60 reported by Muse; native integration not typechecked here. No Actions or deployment. Main unchanged.
 - Remaining: account-level service ownership, full logout/removal cleanup and cancellation coverage, native joins/admin, actual media/album/poll/Story execution, Task Center resume/reconciliation, other product requirements. Do not label these complete or mere device QA.
+
+## Technical Lead local media isolation checkpoint after fbdbb00
+- Added AccountMediaLibrary with account-specific directories, opaque UUID names, bounded imports (64 MiB/file, 512 MiB/account, 200 files; provisional limits), rejects empty/non-regular/symlink files and invalid references, atomic protected iOS writes and excluded-from-backup directory. Content picker uses the library on a utility queue, reports rejected file count and honors account invalidation before new import and UI result. Explicit manual purge includes the account media directory; local controller is invalidated first and must be reopened before further use. Does not delete or silently migrate old shared legacy media, which may require re-selection. Native media publishing remains unimplemented.
+- Exact source blob 49933ffc216242bb349e0867a6008520cc50ba0a compiled locally with swiftc -warnings-as-errors; isolated executable passed 10 assertions for import/isolation/path traversal/invalid input/purge. Two additional XCTest cases added but full suite not run. iOS UI/typecheck/device QA pending. No Actions or deployment.

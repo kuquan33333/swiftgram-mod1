@@ -100,6 +100,7 @@ final class SGBusinessToolsController: ViewController {
     private let contentList = UIButton(type: .system)
     private let contentStatus = UILabel()
     private var contentMediaRefs: [String] = []
+    private var mediaBusy = false
     private let storyHeading = UILabel()
     private let storyCaption = UITextField()
     private let storyPrivacy = UISegmentedControl(items: ["Contacts", "Close", "Everyone"])
@@ -231,6 +232,7 @@ final class SGBusinessToolsController: ViewController {
         self.botStatus.text = nil
         self.pendingImport.removeAll()
         self.pendingRestore = nil
+        self.contentMediaRefs.removeAll()
         self.pendingProxies.removeAll()
         self.proxyTestResults.removeAll()
         self.state = .disabled
@@ -931,26 +933,35 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func pickContentMedia() {
-        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.image", "public.movie", "public.data"], completion: { [weak self] urls in
-            guard let self, self.toolsActive else { return }
-            var refs: [String] = []
-            if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
-                let mediaDir = base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true)
-                try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
-                for url in urls.prefix(10) {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let name = UUID().uuidString + "-" + url.lastPathComponent
-                    let destination = mediaDir.appendingPathComponent(name)
-                    if (try? FileManager.default.copyItem(at: url, to: destination)) != nil {
-                        refs.append(name)
+            guard let self, self.moduleEnabled(.content), !self.mediaBusy, !urls.isEmpty else { return }
+            self.mediaBusy = true
+            self.contentStatus.text = self.text("MediaImporting")
+            self.updateAccountTools()
+            let accountID = self.accountID
+            let gate = self.accountGate
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var refs: [String] = []
+                if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
+                    let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
+                    for url in urls.prefix(10) {
+                        guard gate.allows(accountID: accountID) else { break }
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        if let ref = try? library.importFile(url) { refs.append(ref) }
                     }
                 }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.mediaBusy = false
+                    guard self.moduleEnabled(.content) else { self.updateAccountTools(); return }
+                    self.contentMediaRefs = refs
+                    self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(refs.count)
+                        + " · " + self.text("MediaRejected") + ": " + String(urls.count - refs.count)
+                    self.updateAccountTools()
+                }
             }
-            self.contentMediaRefs = refs
-            self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count)
-            self.updateAccountTools()
         })
         self.present(picker, in: .window(.root))
     }
@@ -1632,13 +1643,16 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func purgeAccountData() {
-        guard self.toolsActive else { return }
+        guard self.toolsActive, !self.mediaBusy, !self.crmBusy, !self.campaignRunning else { return }
         if !self.purgeArmed {
             self.purgeArmed = true
             self.updateAccountTools()
             return
         }
         self.purgeArmed = false
+        // Explicit erase stops local work for this account before removing files.
+        // Reopen the account context to use Business Suite again.
+        self.invalidateBusinessAccount()
         let accountID = self.accountID
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var ok = false
@@ -1651,7 +1665,8 @@ final class SGBusinessToolsController: ViewController {
                     content: base.appendingPathComponent("SGToolsContent-v1", isDirectory: true),
                     automation: base.appendingPathComponent("SGToolsAutomation-v1", isDirectory: true),
                     groups: base.appendingPathComponent("SGToolsGroups-v1", isDirectory: true),
-                    aiUsage: base.appendingPathComponent("SGToolsAI-v1", isDirectory: true))
+                    aiUsage: base.appendingPathComponent("SGToolsAI-v1", isDirectory: true),
+                    media: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true))
                 _ = try AccountLifecycle.prepareLogout(accountID: accountID, directories: directories)
                 try AccountLifecycle.purge(accountID: accountID, directories: directories)
                 ok = true

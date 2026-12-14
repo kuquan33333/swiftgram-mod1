@@ -48,3 +48,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | dashboard/gate/poll | swift test warnings-as-errors | **59/59 pass** |
 
 | 2026-12-14 | Technical Lead after a54d7a1 | CRMRestoreReviewTests (2 new XCTest cases) | Added, NOT RUN; parent 60/60 reported by Muse. No native build. |
+
+| 2026-12-14 | AccountMediaLibrary exact source blob 49933ff | swiftc -warnings-as-errors AccountMediaLibrary.swift main.swift; execute | 10 isolated assertions PASS; added 2 XCTest cases not run in full suite |

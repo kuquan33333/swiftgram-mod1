@@ -409,3 +409,6 @@
 "BusinessTools.TakeoverResume" = "Trả hội thoại đã chọn về tự động";
 "BusinessTools.TakeoverPaused" = "Đã tạm dừng trả lời tự động cho hội thoại này.";
 "BusinessTools.TakeoverResumed" = "Đã bỏ tiếp quản. Vẫn áp dụng quy tắc và kiểm tra quyền hiện có.";
+
+"BusinessTools.MediaImporting" = "Đang nhập vào kho media cục bộ của tài khoản…";
+"BusinessTools.MediaRejected" = "Không nhập được";
