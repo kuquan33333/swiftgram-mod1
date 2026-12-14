@@ -277,6 +277,7 @@ final class AuthorizedApplicationContext {
         |> deliverOnMainQueue).start(next: { [weak self] value in
             if value {
                 Logger.shared.log("ApplicationContext", "account logged out")
+                self?.rootController.stopBusinessToolsForAccountExit()
                 let _ = logoutFromAccount(id: accountId, accountManager: accountManager, alreadyLoggedOutRemotely: false).start()
                 if let strongSelf = self {
                     strongSelf.rootController.currentWindow?.forEachController { controller in
@@ -585,6 +586,7 @@ final class AuthorizedApplicationContext {
                         (strongSelf.rootController.viewControllers.last as? ViewController)?.present(controller, in: .window(.root))
                     }, completed: {
                         controller?.dismiss()
+                        self?.rootController.stopBusinessToolsForAccountExit()
                         let _ = logoutFromAccount(id: accountId, accountManager: accountManager, alreadyLoggedOutRemotely: true).start()
                     })
                 }
@@ -766,6 +768,7 @@ final class AuthorizedApplicationContext {
                     if isDropAuth {
                         actions = [TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {}), TextAlertAction(type: .genericAction, title: presentationData.strings.LogoutOptions_LogOut, action: {
                             if let strongSelf = self {
+                                strongSelf.rootController.stopBusinessToolsForAccountExit()
                                 let _ = logoutFromAccount(id: strongSelf.context.account.id, accountManager: strongSelf.context.sharedContext.accountManager, alreadyLoggedOutRemotely: false).start()
                             }
                         })]

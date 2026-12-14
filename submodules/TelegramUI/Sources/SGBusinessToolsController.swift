@@ -76,6 +76,8 @@ final class SGBusinessToolsController: ViewController {
     private let publishText = UITextView()
     private let publishButton = UIButton(type: .system)
     private let publishStatus = UILabel()
+    private var publishLookupID: UUID?
+    private var publishLookupDisposable: Disposable?
     private let taskHeading = UILabel()
     private let taskRefresh = UIButton(type: .system)
     private let taskStatus = UILabel()
@@ -93,6 +95,7 @@ final class SGBusinessToolsController: ViewController {
     private let purgeButton = UIButton(type: .system)
     private let flagsStatus = UILabel()
     private var flags = ToolsFeatureFlags()
+    private var cachedFlagsStore: ToolsFlagsStore?
     private var purgeArmed = false
     private let inboxHeading = UILabel()
     private let inboxSync = UIButton(type: .system)
@@ -251,14 +254,19 @@ final class SGBusinessToolsController: ViewController {
         self.aiTask?.cancel()
         self.aiSession?.invalidateAndCancel()
         self.botTask?.cancel()
+        self.publishLookupDisposable?.dispose()
     }
 
     /// Stop new local work for this controller/account. Does not delay native
     /// logout or claim to revoke operations already accepted by the server.
-    private func invalidateBusinessAccount() {
+    func invalidateBusinessAccount() {
         guard self.accountGate.allows(accountID: self.accountID) else { return }
         self.accountGate.invalidate(accountID: self.accountID)
         self.generation += 1
+        self.accountsDisposable?.dispose()
+        self.accountsDisposable = nil
+        self.logoutDisposable?.dispose()
+        self.logoutDisposable = nil
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
         self.automationDisposable?.dispose()
@@ -270,7 +278,17 @@ final class SGBusinessToolsController: ViewController {
         // a false remote cancellation or a resumable pending send.
         do { _ = try self.ledger().quiesceAccount() }
         catch { self.flagsStatus.text = self.text("TasksUnavailable") }
+        self.clearPublishLookup()
+        self.publishDestination.text = nil
+        self.publishText.text = ""
+        self.publishStatus.text = nil
         self.primaryID = nil
+        self.accounts = []
+        self.accountMeta = [:]
+        for view in self.accountRows.arrangedSubviews {
+            self.accountRows.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
         self.aiInput.text = ""
         self.aiOutput = ""
         self.aiStatus.text = nil
@@ -743,6 +761,7 @@ final class SGBusinessToolsController: ViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        self.loadFlags()
         self.refreshSummary()
         if SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID) && self.accountsDisposable == nil {
             self.accountsDisposable = (self.context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { [weak self] value in
@@ -1110,7 +1129,9 @@ final class SGBusinessToolsController: ViewController {
                         guard gate.allows(accountID: accountID) else { break }
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        if let ref = try? library.importFile(url) { refs.append(ref) }
+                        if let ref = try? gate.withLocalAccess(accountID: accountID, { try library.importFile(url) }) {
+                            refs.append(ref)
+                        }
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
@@ -1937,11 +1958,15 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func flagsStore() throws -> ToolsFlagsStore {
+        if let store = self.cachedFlagsStore { return store }
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsFlags-v1", isDirectory: true)
-        return ToolsFlagsStore(directory: directory)
+        let store = ToolsFlagsStore(directory: directory)
+        self.cachedFlagsStore = store
+        return store
     }
     private func loadFlags() {
-        self.flags = (try? self.flagsStore().flags()) ?? ToolsFeatureFlags()
+        do { self.flags = try self.flagsStore().flags() }
+        catch { self.flags = ToolsFeatureFlags(); self.flagsStatus.text = self.text("TasksUnavailable") }
         self.rebuildFlagsStack()
     }
     private func rebuildFlagsStack() {
@@ -1970,23 +1995,36 @@ final class SGBusinessToolsController: ViewController {
         row.distribution = .equalSpacing
         return row
     }
-    private func saveFlags() {
-        do { try self.flagsStore().save(self.flags) } catch { self.flagsStatus.text = self.text("TasksUnavailable") }
+    private func saveFlags(allowEnable: Bool = false) {
+        do {
+            self.flags = try self.flagsStore().save(self.flags, allowEnable: allowEnable)
+            self.flagsStatus.text = nil
+        } catch {
+            self.flags.killSwitch()
+            self.stopTrackedRequests()
+            _ = try? self.ledger().quiesceAccount()
+            self.flagsStatus.text = self.text("TasksUnavailable")
+        }
+        if !self.flags.masterEnabled { self.stopTrackedRequests() }
+        self.rebuildFlagsStack()
         self.updateAccountTools()
     }
     @objc private func masterFlagChanged(_ sender: UISwitch) {
         if !sender.isOn { self.activateKillSwitch(); return }
+        guard self.toolsActive else { self.rebuildFlagsStack(); return }
         self.flags.masterEnabled = true
-        self.saveFlags()
+        self.saveFlags(allowEnable: true)
     }
     @objc private func moduleFlagChanged(_ sender: UISwitch) {
         guard ToolsModule.allCases.indices.contains(sender.tag) else { return }
+        if sender.isOn && !self.toolsActive { self.rebuildFlagsStack(); return }
         let module = ToolsModule.allCases[sender.tag]
         if sender.isOn { self.flags.enabledModules.insert(module) }
         else {
             self.flags.enabledModules.remove(module)
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
+            if module == .content { self.clearPublishLookup(); self.publishStatus.text = nil }
             if module == .crm {
                 self.closeCRM()
                 self.pendingImport.removeAll()
@@ -1995,21 +2033,32 @@ final class SGBusinessToolsController: ViewController {
         }
         self.saveFlags()
     }
-    @objc private func activateKillSwitch() {
-        self.flags.killSwitch()
+    private func stopTrackedRequests() {
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
         self.stopProviderRequests()
+        self.clearPublishLookup()
         self.groupDisposable?.dispose()
         self.groupDisposable = nil
+        self.closeCRM()
+        self.pendingImport.removeAll()
+        self.pendingRestore = nil
+        self.clearTaskReview()
+    }
+    @objc private func activateKillSwitch() {
+        self.flags.killSwitch()
+        self.stopTrackedRequests()
+        var saved = false
+        var quiesced = false
         do {
-            try self.flagsStore().save(self.flags)
-            _ = try self.ledger().quiesceAccount()
-            self.flagsStatus.text = self.text("KillSwitchDone")
-        } catch {
-            // In-memory stop is still active, but persistence was not verified.
-            self.flagsStatus.text = self.text("TasksUnavailable")
-        }
+            try self.flagsStore().killSwitch()
+            self.flags = try self.flagsStore().flags()
+            saved = true
+        } catch { }
+        // A flag persistence failure must not skip local task shutdown.
+        do { _ = try self.ledger().quiesceAccount(); quiesced = true }
+        catch { }
+        self.flagsStatus.text = self.text(saved && quiesced ? "KillSwitchDone" : "TasksUnavailable")
         self.rebuildFlagsStack()
         self.updateAccountTools()
     }
@@ -2073,7 +2122,8 @@ final class SGBusinessToolsController: ViewController {
         }
     }
     func moduleEnabled(_ module: ToolsModule) -> Bool {
-        self.toolsActive && self.flags.isEnabled(module)
+        guard self.toolsActive, self.flags.isEnabled(module), let store = try? self.flagsStore() else { return false }
+        return !store.isStoppedInProcess()
     }
 
     @objc private func refreshSummary() {
@@ -2103,6 +2153,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         let theme = self.presentationData.theme
+        if !self.moduleEnabled(.content) { self.clearPublishLookup(); self.publishStatus.text = nil }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
@@ -2163,16 +2214,19 @@ final class SGBusinessToolsController: ViewController {
         self.aiInput.isEditable = self.moduleEnabled(.ai) && !self.aiBusy
         self.publishHeading.text = self.text("Publish")
         self.publishHeading.textColor = theme.list.itemPrimaryTextColor
-        self.publishDestination.placeholder = self.text("PublishDestination")
+        self.publishDestination.placeholder = self.text("PublishSingleDestination")
         self.publishText.textColor = theme.list.itemPrimaryTextColor
         self.publishText.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
         self.publishStatus.textColor = theme.list.itemSecondaryTextColor
         self.publishStatus.isHidden = self.publishStatus.text == nil
         self.publishButton.tintColor = theme.list.itemAccentColor
-        self.publishButton.setTitle(self.text("PublishNow"), for: .normal)
-        self.publishButton.isEnabled = self.toolsActive
-        self.publishDestination.isEnabled = self.toolsActive
-        self.publishText.isEditable = self.toolsActive
+        self.publishButton.setTitle(self.text("PublishOpenNative"), for: .normal)
+        self.publishButton.isEnabled = self.moduleEnabled(.content) && self.publishLookupID == nil
+        self.publishDestination.isEnabled = self.moduleEnabled(.content) && self.publishLookupID == nil
+        self.publishText.isEditable = self.moduleEnabled(.content)
+        self.publishText.accessibilityLabel = self.text("PublishLocalText")
+        if self.moduleEnabled(.content), self.publishStatus.text == nil { self.publishStatus.text = self.text("PublishNativeReview") }
+        self.publishStatus.isHidden = self.publishStatus.text == nil
         self.taskHeading.text = self.text("Tasks")
         self.taskHeading.textColor = theme.list.itemPrimaryTextColor
         self.taskStatus.textColor = theme.list.itemSecondaryTextColor
@@ -2491,37 +2545,56 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    private func clearPublishLookup() {
+        self.publishLookupID = nil
+        self.publishLookupDisposable?.dispose()
+        self.publishLookupDisposable = nil
+    }
+
+    /// Open one native chat. No content is transferred or enqueued here.
     @objc private func publishPost() {
         guard self.moduleEnabled(.content) else { return }
-        let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let names = (self.publishDestination.text ?? "").split(separator: ",").compactMap { part -> String? in
-            if case .username(let name) = GroupLink.parse(String(part).trimmingCharacters(in: .whitespaces)) { return name }
-            return nil
-        }
-        guard !text.isEmpty, !names.isEmpty else {
-            self.publishStatus.text = self.text("PublishInvalid")
+        let destination = (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !destination.contains(","), case .username(let name) = GroupLink.parse(destination) else {
+            self.publishStatus.text = self.text("PublishSingleDestination")
             self.updateAccountTools()
             return
         }
+        self.clearPublishLookup()
+        let requestID = UUID()
+        self.publishLookupID = requestID
         self.publishStatus.text = self.text("GroupChecking")
         self.updateAccountTools()
-        for name in names.prefix(50) {
-            _ = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-                |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, self.moduleEnabled(.content), case .result(let peer) = result, let peer else { return }
-                guard peer.id.namespace == Namespaces.Peer.CloudChannel || peer.id.namespace == Namespaces.Peer.CloudGroup else {
-                    self.publishStatus.text = self.text("PublishInvalid")
-                    self.updateAccountTools()
-                    return
-                }
-                let account = self.context.account
-                _ = enqueueMessages(account: account, peerId: peer.id, messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start(completed: { [weak self] in
-                    guard let self else { return }
-                    self.publishStatus.text = self.text("PublishQueued") + " " + peer.debugDisplayTitle
-                    self.updateAccountTools()
-                })
-            })
-        }
+        self.publishLookupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+            |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, self.publishLookupID == requestID, case .result(let peer) = result else { return }
+            self.clearPublishLookup()
+            guard self.moduleEnabled(.content),
+                  (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == destination else {
+                self.updateAccountTools()
+                return
+            }
+            guard let peer else {
+                self.publishStatus.text = self.text("GroupNotFound")
+                self.updateAccountTools()
+                return
+            }
+            let member: Bool
+            switch peer {
+            case let .channel(channel): member = channel.participationStatus == .member
+            case let .group(group): member = group.membership == .Member && !group.flags.contains(.deactivated)
+            default: member = false
+            }
+            guard member else {
+                self.publishStatus.text = self.text("PublishMembershipRequired")
+                self.updateAccountTools()
+                return
+            }
+            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+            self.publishStatus.text = self.text("PublishNativeReview")
+            self.updateAccountTools()
+            self.present(chat, in: .window(.root))
+        })
     }
 
     private func withSearchedPeer(_ action: @escaping (EnginePeer) -> Void) {

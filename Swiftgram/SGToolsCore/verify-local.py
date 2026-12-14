@@ -46,7 +46,7 @@ def run(root, static_only):
     if not shutil.which('swift') or not shutil.which('swiftc'):
         raise RuntimeError('Swift toolchain is required for the full local preflight')
     ui = root / 'submodules/TelegramUI/Sources'
-    for name in ('SGBusinessToolsController.swift', 'SGCRMPanel.swift', 'TelegramRootController.swift'):
+    for name in ('SGBusinessToolsController.swift', 'SGCRMPanel.swift', 'TelegramRootController.swift', 'ApplicationContext.swift'):
         subprocess.run(['swiftc', '-frontend', '-parse', str(ui / name)], check=True)
     print('PASS native source syntax parse (not iOS typecheck)', flush=True)
     core = root / 'Swiftgram/SGToolsCore'

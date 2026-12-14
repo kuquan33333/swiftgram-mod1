@@ -701,3 +701,9 @@
 "BusinessTools.TaskState_succeeded" = "Success recorded";
 "BusinessTools.TaskState_failed" = "Failure recorded";
 "BusinessTools.TaskState_unknown" = "Unconfirmed";
+
+"BusinessTools.PublishSingleDestination" = "Enter one group/channel username";
+"BusinessTools.PublishMembershipRequired" = "Open a group or channel you already belong to.";
+"BusinessTools.PublishNativeReview" = "Open Telegram to select media, create a poll or compose a post. Local text is not transferred; Telegram verifies posting rights. Review before sending.";
+"BusinessTools.PublishOpenNative" = "Open native composer";
+"BusinessTools.PublishLocalText" = "Local text note; not sent automatically";

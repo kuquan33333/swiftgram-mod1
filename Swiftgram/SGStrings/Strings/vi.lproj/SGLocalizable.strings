@@ -493,3 +493,9 @@
 "BusinessTools.TaskState_succeeded" = "Ghi nhận thành công";
 "BusinessTools.TaskState_failed" = "Ghi nhận lỗi";
 "BusinessTools.TaskState_unknown" = "Chưa xác nhận";
+
+"BusinessTools.PublishSingleDestination" = "Nhập username một nhóm/kênh";
+"BusinessTools.PublishMembershipRequired" = "Chọn nhóm hoặc kênh bạn đang tham gia.";
+"BusinessTools.PublishNativeReview" = "Mở Telegram để chọn media, tạo bình chọn hoặc soạn bài. Văn bản cục bộ không tự chuyển; Telegram xác minh quyền đăng. Kiểm tra trước khi gửi.";
+"BusinessTools.PublishOpenNative" = "Mở trình soạn Telegram";
+"BusinessTools.PublishLocalText" = "Văn bản ghi chú cục bộ; không tự gửi";

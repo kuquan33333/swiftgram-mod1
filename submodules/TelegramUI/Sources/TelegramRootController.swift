@@ -231,6 +231,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         
+        self.stopBusinessToolsForAccountExit()
         if SGSimpleSettings.shared.businessToolsEnabled {
             let tools = self.makeBusinessToolsController()
             self.businessToolsController = tools
@@ -292,6 +293,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             self.businessToolsController = tools
             controllers.append(tools)
         } else {
+            self.stopBusinessToolsForAccountExit()
             self.businessToolsController = nil
         }
         controllers.append(self.accountSettingsController!)
@@ -322,6 +324,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
     }
     
+    /// Stop only the local tools owner. Native account operations are not
+    /// modified, and no automatic data purge or remote revocation occurs.
+    func stopBusinessToolsForAccountExit() {
+        self.businessToolsController?.invalidateBusinessAccount()
+    }
+
     /// Business Suite hands off to the existing user-driven Story editor.
     /// No media or privacy setting is silently transferred or uploaded.
     private func makeBusinessToolsController() -> SGBusinessToolsController {
