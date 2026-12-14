@@ -1220,8 +1220,12 @@ final class SGBusinessToolsController: ViewController {
         })
     }
     private func handleIncomingMessage(_ message: Message) {
-        guard message.flags.contains(.incoming) else { return }
         let peerID = message.id.peerId.toInt64()
+        guard message.flags.contains(.incoming) else {
+            // Owner replied manually: take over this conversation.
+            self.automationEngine.manualTakeoverPeers.insert(peerID)
+            return
+        }
         let messageID = Int64(message.id.id)
         if self.moduleEnabled(.inbox) {
             _ = try? self.inboxStore().recordInbound(peerID: peerID, messageID: messageID,
