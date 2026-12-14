@@ -237,3 +237,15 @@
 "BusinessTools.GroupInvalidLink" = "Username hoặc link không hợp lệ.";
 "BusinessTools.GroupNoneManaged" = "Tài khoản này chưa có kênh quản lý.";
 "BusinessTools.GroupManagedCount" = "Số kênh quản lý";
+"BusinessTools.AI" = "AI soạn bản nháp (duyệt trước khi gửi)";
+"BusinessTools.AIModel" = "Tên model";
+"BusinessTools.AIBaseURL" = "Base URL HTTPS";
+"BusinessTools.AIKey" = "API key (lưu trong Keychain)";
+"BusinessTools.AIGenerate" = "Tạo bản nháp";
+"BusinessTools.AISaveDraft" = "Lưu thành bản nháp nội dung";
+"BusinessTools.AIInvalid" = "Nhập model, base URL HTTPS, API key và nội dung.";
+"BusinessTools.AILimit" = "Đã đạt giới hạn AI hôm nay.";
+"BusinessTools.AIGenerating" = "Đang tạo bản nháp…";
+"BusinessTools.AIError" = "Yêu cầu AI thất bại.";
+"BusinessTools.AIDraftTitle" = "Bản nháp AI";
+"BusinessTools.AISaved" = "Đã lưu bản nháp. Chưa gửi đi đâu.";

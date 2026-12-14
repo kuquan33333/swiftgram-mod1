@@ -445,3 +445,15 @@
 "BusinessTools.GroupInvalidLink" = "Invalid username or link.";
 "BusinessTools.GroupNoneManaged" = "No managed channels found for this account.";
 "BusinessTools.GroupManagedCount" = "Managed channels";
+"BusinessTools.AI" = "AI draft studio (review before sending)";
+"BusinessTools.AIModel" = "Model name";
+"BusinessTools.AIBaseURL" = "HTTPS base URL";
+"BusinessTools.AIKey" = "API key (stored in Keychain)";
+"BusinessTools.AIGenerate" = "Generate draft";
+"BusinessTools.AISaveDraft" = "Save as content draft";
+"BusinessTools.AIInvalid" = "Enter model, HTTPS base URL, API key and input text.";
+"BusinessTools.AILimit" = "Daily AI request limit reached.";
+"BusinessTools.AIGenerating" = "Generating draft…";
+"BusinessTools.AIError" = "AI request failed.";
+"BusinessTools.AIDraftTitle" = "AI draft";
+"BusinessTools.AISaved" = "Draft saved. Nothing was sent.";

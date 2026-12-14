@@ -33,3 +33,4 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Phase 3 CRM import/merge/backup/inbox core | `swift test -Xswiftc -warnings-as-errors` | **33/33 pass, 0 fail, exit 0** (2 fail trung gian đã sửa: cell CSV dài, hàng XLSX thiếu cột) |
 | 2026-12-14 | Syntax UI import/export CRM | `swiftc -frontend -parse SGBusinessToolsController.swift` | Parse OK (syntax only) |
 | 2026-12-14 | Phase 4 Group core + UI link/managed | `swift test -Xswiftc -warnings-as-errors`; parse UI | **36/36 pass, exit 0**; parse OK |
+| 2026-12-14 | Phase 5 AI/Content core + UI draft | `swift test -Xswiftc -warnings-as-errors`; parse UI | **38/38 pass, exit 0**; parse OK |

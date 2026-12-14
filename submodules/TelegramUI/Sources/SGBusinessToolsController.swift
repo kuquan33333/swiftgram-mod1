@@ -12,6 +12,7 @@ import TelegramCore
 import SGProUI
 import LegacyMediaPickerUI
 import Network
+import Security
 
 /// Business tools: local task summary and native account/connectivity management.
 final class SGBusinessToolsController: ViewController {
@@ -36,6 +37,18 @@ final class SGBusinessToolsController: ViewController {
     private let groupManaged = UIButton(type: .system)
     private let groupStatus = UILabel()
     private var groupDisposable: Disposable?
+    private let aiHeading = UILabel()
+    private let aiProvider = UISegmentedControl(items: ["OpenAI", "Gemini", "Claude", "DeepSeek", "API"])
+    private let aiModel = UITextField()
+    private let aiBaseURL = UITextField()
+    private let aiKey = UITextField()
+    private let aiInput = UITextView()
+    private let aiGenerate = UIButton(type: .system)
+    private let aiSaveDraft = UIButton(type: .system)
+    private let aiStatus = UILabel()
+    private var aiTask: URLSessionDataTask?
+    private var aiBusy = false
+    private var aiOutput = ""
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -86,7 +99,7 @@ final class SGBusinessToolsController: ViewController {
         })
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose() }
+    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose(); self.aiTask?.cancel() }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
 
@@ -165,6 +178,34 @@ final class SGBusinessToolsController: ViewController {
         self.groupStatus.numberOfLines = 0
         self.groupStatus.font = .preferredFont(forTextStyle: .footnote)
         self.groupStatus.adjustsFontForContentSizeCategory = true
+        self.aiHeading.font = .preferredFont(forTextStyle: .headline)
+        self.aiHeading.accessibilityTraits.insert(.header)
+        self.aiProvider.selectedSegmentIndex = 0
+        self.aiProvider.addTarget(self, action: #selector(aiProviderChanged), for: .valueChanged)
+        for field in [self.aiModel, self.aiBaseURL, self.aiKey] {
+            field.borderStyle = .roundedRect
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        self.aiKey.isSecureTextEntry = true
+        self.aiInput.font = .preferredFont(forTextStyle: .body)
+        self.aiInput.adjustsFontForContentSizeCategory = true
+        self.aiInput.layer.borderWidth = 1
+        self.aiInput.layer.cornerRadius = 8
+        self.aiInput.heightAnchor.constraint(equalToConstant: 90).isActive = true
+        self.aiStatus.numberOfLines = 0
+        self.aiStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.aiStatus.adjustsFontForContentSizeCategory = true
+        self.aiGenerate.addTarget(self, action: #selector(generateAI), for: .touchUpInside)
+        self.aiSaveDraft.addTarget(self, action: #selector(saveAIDraft), for: .touchUpInside)
+        for button in [self.aiGenerate, self.aiSaveDraft] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.aiProviderChanged()
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged] {
@@ -185,7 +226,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -417,6 +458,24 @@ final class SGBusinessToolsController: ViewController {
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.toolsActive
         }
+        self.aiHeading.text = self.text("AI")
+        self.aiHeading.textColor = theme.list.itemPrimaryTextColor
+        self.aiModel.placeholder = self.text("AIModel")
+        self.aiBaseURL.placeholder = self.text("AIBaseURL")
+        self.aiKey.placeholder = self.text("AIKey")
+        self.aiInput.textColor = theme.list.itemPrimaryTextColor
+        self.aiInput.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
+        self.aiStatus.textColor = theme.list.itemSecondaryTextColor
+        self.aiStatus.isHidden = self.aiStatus.text == nil
+        self.aiSaveDraft.isHidden = self.aiOutput.isEmpty
+        for (button, key) in [(self.aiGenerate, "AIGenerate"), (self.aiSaveDraft, "AISaveDraft")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.toolsActive && !self.aiBusy
+        }
+        self.aiProvider.isEnabled = self.toolsActive && !self.aiBusy
+        for field in [self.aiModel, self.aiBaseURL, self.aiKey] { field.isEnabled = self.toolsActive && !self.aiBusy }
+        self.aiInput.isEditable = self.toolsActive && !self.aiBusy
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
@@ -479,6 +538,97 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func accountSearchChanged() { self.updateAccountTools() }
+
+    private var aiProviderValue: AIProvider {
+        [.openAI, .gemini, .claude, .deepSeek, .compatible][max(0, min(4, self.aiProvider.selectedSegmentIndex))]
+    }
+    @objc private func aiProviderChanged() {
+        let provider = self.aiProviderValue
+        if self.aiBaseURL.text?.isEmpty ?? true { self.aiBaseURL.text = provider.defaultBaseURL }
+        self.aiKey.text = self.keychainAIKey(provider: provider)
+    }
+    private func keychainAIKey(provider: AIProvider) -> String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: "sg-business-ai",
+                                    kSecAttrAccount as String: provider.rawValue,
+                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    private func storeKeychainAIKey(_ key: String, provider: AIProvider) {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: "sg-business-ai",
+                                   kSecAttrAccount as String: provider.rawValue]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = Data(key.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+    @objc private func generateAI() {
+        guard self.toolsActive, !self.aiBusy else { return }
+        var config = AIConfig()
+        config.provider = self.aiProviderValue
+        config.baseURL = (self.aiBaseURL.text ?? "").trimmingCharacters(in: .whitespaces)
+        config.model = (self.aiModel.text ?? "").trimmingCharacters(in: .whitespaces)
+        let key = (self.aiKey.text ?? "").trimmingCharacters(in: .whitespaces)
+        let input = self.aiInput.text ?? ""
+        guard !key.isEmpty, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let spec = try? AIRequestBuilder.build(config: config, task: .draft, input: input, apiKey: key) else {
+            self.aiStatus.text = self.text("AIInvalid")
+            self.updateAccountTools()
+            return
+        }
+        self.storeKeychainAIKey(key, provider: config.provider)
+        do {
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAI-v1", isDirectory: true)
+            try AIUsageStore(directory: directory, accountID: self.accountID).reserve(limit: config.dailyRequestLimit)
+        } catch {
+            self.aiStatus.text = self.text("AILimit")
+            self.updateAccountTools()
+            return
+        }
+        self.aiBusy = true
+        self.aiOutput = ""
+        self.aiStatus.text = self.text("AIGenerating")
+        self.updateAccountTools()
+        var request = URLRequest(url: spec.url, timeoutInterval: TimeInterval(spec.timeoutSeconds))
+        request.httpMethod = "POST"
+        request.httpBody = spec.body
+        for (name, value) in spec.headers { request.setValue(value, forHTTPHeaderField: name) }
+        let provider = config.provider
+        let maxCharacters = config.maxOutputCharacters
+        self.aiTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.aiBusy = false
+                if let data, (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
+                   let output = try? AIRequestBuilder.parseResponse(provider: provider, data: data, maxCharacters: maxCharacters) {
+                    self.aiOutput = output
+                    self.aiStatus.text = output
+                } else {
+                    let detail = error.map { AIRequestBuilder.redactedError($0.localizedDescription) } ?? ""
+                    self.aiStatus.text = self.text("AIError") + (detail.isEmpty ? "" : " " + detail)
+                }
+                self.updateAccountTools()
+            }
+        }
+        self.aiTask?.resume()
+    }
+    @objc private func saveAIDraft() {
+        guard self.toolsActive, !self.aiOutput.isEmpty else { return }
+        do {
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
+            let draft = ContentDraft(accountID: self.accountID, title: self.text("AIDraftTitle"), text: self.aiOutput)
+            try ContentStore(directory: directory, accountID: self.accountID).saveDraft(draft)
+            self.aiStatus.text = self.text("AISaved")
+        } catch {
+            self.aiStatus.text = self.text("AIError")
+        }
+        self.updateAccountTools()
+    }
 
     @objc private func checkGroupLink() {
         guard self.toolsActive else { return }

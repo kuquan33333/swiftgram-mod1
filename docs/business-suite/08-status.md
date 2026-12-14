@@ -85,3 +85,9 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Core `GroupCore`: parse link t.me/@username/invite hash, mô hình quyền theo hành động, thống kê tổng hợp (không thu gom thành viên), cấu hình welcome/moderation theo nhóm account-scoped, chính sách invite chỉ khi consent granted, duyệt join request mặc định manual review.
 - UI: kiểm tra link/username công khai qua `resolvePeerByName`, danh sách kênh quản lý qua `channelsForStories`. Tạo nhóm/kênh, admin/quyền, link mời, duyệt join, moderation native UI còn lại; không harvest dữ liệu thành viên.
 - Test 36/36 Linux; UI parse OK; native QA deferred T06/T13/T15.
+
+## Phase 5 (2026-12-14)
+- AI core: provider OpenAI/Gemini/Claude/DeepSeek/compatible, request builder HTTPS-only, parse response 3 định dạng, redact key trong lỗi, giới hạn output/ngày, task draft/rewrite/translate/caption/hashtag/bio/customerReply/label/contentPlan/reportSummary. Auto-send mặc định tắt; core không chứa API key.
+- Content Studio core: draft/template/calendar/media refs/link/poll/buttons/preview, hashtag normalize, store account-scoped bounded.
+- UI: chọn provider, model/base URL/key (Keychain WhenUnlockedThisDeviceOnly), tạo draft qua URLSession có timeout/hủy khi đóng, lưu draft. Chưa test provider thật (không có key/cost approval), native QA deferred.
+- Test 38/38 Linux; UI parse OK.
