@@ -62,3 +62,14 @@ extension P0RegressionTests {
         XCTAssertEqual(try ledger.jobs().first?.state, .paused)
     }
 }
+extension P0RegressionTests {
+    func testAutomationScopeClosedByDefault() {
+        var rule = AutomationRule(accountID: 1, name: "x", trigger: .keyword)
+        rule.keywords = ["gia"]; rule.replyText = "hi"; rule.enabled = true
+        var engine = AutomationEngine()
+        let event = IncomingEvent(accountID: 1, peerID: 10, messageID: 1, text: "gia")
+        XCTAssertEqual(engine.evaluate(rule: rule, event: event), .skip(.peerScope))
+        rule.allowAllPrivateChats = true
+        XCTAssertEqual(engine.evaluate(rule: rule, event: event), .reply("hi"))
+    }
+}

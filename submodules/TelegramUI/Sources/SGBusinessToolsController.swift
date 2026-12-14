@@ -108,6 +108,7 @@ final class SGBusinessToolsController: ViewController {
     private var campaignWorker = CampaignWorker()
     private var campaignRunning = false
     private var campaignPreviewConfirmed = false
+    private var campaignPreviewFingerprint: String?
     private let taskPause = UIButton(type: .system)
     private let taskCancel = UIButton(type: .system)
     private let taskExport = UIButton(type: .system)
@@ -843,6 +844,7 @@ final class SGBusinessToolsController: ViewController {
             }
             let eligibility = campaign.eligibility(customers: customers)
             self.campaignPreviewConfirmed = true
+            self.campaignPreviewFingerprint = campaign.purpose + "|" + campaign.template + "|" + eligibility.eligible.map { $0.id.uuidString }.sorted().joined(separator: ",")
             self.campaignStatus.text = self.text("CampaignEligible") + ": " + String(eligibility.eligible.count)
                 + " · " + self.text("CampaignSkipped") + ": " + String(eligibility.skippedNoConsent + eligibility.skippedMissing + eligibility.skippedNoPeer)
         } catch { self.campaignStatus.text = self.text("TasksUnavailable") }
@@ -871,6 +873,12 @@ final class SGBusinessToolsController: ViewController {
             let job = try campaign.makeJob(customers: customers)
             let ledger = try self.ledger()
             try ledger.insert(job)
+            let fingerprint = campaign.purpose + "|" + campaign.template + "|" + eligibility.eligible.map { $0.id.uuidString }.sorted().joined(separator: ",")
+            guard self.campaignPreviewFingerprint == fingerprint else {
+                self.campaignStatus.text = self.text("CampaignPreview")
+                self.updateAccountTools()
+                return
+            }
             let policy = AuthorizationPolicy(flags: self.flags, module: .campaign, accountID: self.accountID,
                                              isPrimaryAccount: self.primaryID == self.accountID,
                                              previewConfirmed: self.campaignPreviewConfirmed,
@@ -1082,6 +1090,7 @@ final class SGBusinessToolsController: ViewController {
             rule.keywords = [keyword]
             rule.replyText = reply
             rule.enabled = true
+            rule.allowAllPrivateChats = true
             try self.automationStore().saveRule(rule)
             self.botStatus.text = self.text("RuleCreated")
         } catch { self.botStatus.text = self.text("TasksUnavailable") }
@@ -1167,10 +1176,11 @@ final class SGBusinessToolsController: ViewController {
                                                       at: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
         }
         guard self.moduleEnabled(.automation) else { return }
-        guard let rules = try? self.automationStore().rules().filter({ $0.enabled }) else { return }
+        guard let rules = try? self.automationStore().rules().filter({ $0.enabled }).sorted(by: { $0.priority > $1.priority }) else { return }
+        let authorIsBot = (message.author as? TelegramUser)?.botInfo != nil
         let event = IncomingEvent(accountID: self.accountID, peerID: peerID, messageID: messageID,
                                   text: message.text, isOutgoing: false,
-                                  isBot: false, isService: message.text.isEmpty, isGroup: message.id.peerId.namespace != Namespaces.Peer.CloudUser,
+                                  isBot: authorIsBot, isService: message.text.isEmpty && message.media.isEmpty, isGroup: message.id.peerId.namespace != Namespaces.Peer.CloudUser,
                                   date: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
         for rule in rules {
             let decision = self.automationEngine.evaluate(rule: rule, event: event)
@@ -1181,8 +1191,18 @@ final class SGBusinessToolsController: ViewController {
                 let account = self.context.account
                 _ = enqueueMessages(account: account, peerId: message.id.peerId,
                                     messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start()
-            case .aiDraftNeeded: outcome = "ai-draft"
-            case .tag(let tag): outcome = "tag:" + tag
+            case .aiDraftNeeded:
+                outcome = "ai-draft"
+                let draft = ContentDraft(accountID: self.accountID, title: self.text("AIDraftTitle"),
+                                         text: rule.replyText.isEmpty ? message.text : rule.replyText)
+                _ = try? self.contentStore().saveDraft(draft)
+            case .tag(let tag):
+                outcome = "tag:" + tag
+                if let customer = try? self.crmStore().customers().first(where: { $0.peerID == peerID }) {
+                    var updated = customer
+                    if !updated.labels.contains(tag) { updated.labels.append(tag) }
+                    _ = try? self.crmStore().update(updated)
+                }
             case .skip(let reason): outcome = "skip:" + reason.rawValue
             }
             _ = try? self.automationStore().appendLog(AutomationLogEntry(ruleID: rule.id, peerID: peerID, outcome: outcome))
@@ -1758,6 +1778,11 @@ final class SGBusinessToolsController: ViewController {
             _ = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
                 |> deliverOnMainQueue).start(next: { [weak self] result in
                 guard let self, self.moduleEnabled(.content), case .result(let peer) = result, let peer else { return }
+                guard peer.id.namespace == Namespaces.Peer.CloudChannel || peer.id.namespace == Namespaces.Peer.CloudGroup else {
+                    self.publishStatus.text = self.text("PublishInvalid")
+                    self.updateAccountTools()
+                    return
+                }
                 let account = self.context.account
                 _ = enqueueMessages(account: account, peerId: peer.id, messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start(completed: { [weak self] in
                     guard let self else { return }

@@ -8,6 +8,7 @@ final class AutomationTests: XCTestCase {
         rule.keywords = ["gia bao nhieu"]
         rule.replyText = "Da anh/chi cho em xin mau san pham a"
         rule.enabled = true
+        rule.allowAllPrivateChats = true
         var engine = AutomationEngine()
         let event = IncomingEvent(accountID: 1, peerID: 10, messageID: 1, text: "Giá bao nhiêu vậy shop")
         XCTAssertEqual(engine.evaluate(rule: rule, event: event), .reply(rule.replyText))

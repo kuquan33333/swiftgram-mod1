@@ -22,7 +22,9 @@ public struct AutomationRule: Codable, Equatable, Identifiable {
     public var replyText: String = ""
     public var replyMode: ReplyMode = .scripted
     public var tag: String?
-    public var peerScope: [Int64] = []   // empty = all private chats
+    public var peerScope: [Int64] = []   // explicit peer allowlist
+    public var allowAllPrivateChats: Bool = false  // must be opted in explicitly
+    public var priority: Int = 0
     public var quietStartHour: Int?
     public var quietEndHour: Int?
     public var enabled: Bool = false
@@ -85,6 +87,7 @@ public struct AutomationEngine {
         if event.isService { return .skip(.service) }
         if event.isGroup && rule.peerScope.isEmpty { return .skip(.groupScope) }
         if manualTakeoverPeers.contains(event.peerID) { return .skip(.manualTakeover) }
+        if rule.peerScope.isEmpty && !rule.allowAllPrivateChats { return .skip(.peerScope) }
         if !rule.peerScope.isEmpty && !rule.peerScope.contains(event.peerID) { return .skip(.peerScope) }
         if let start = rule.quietStartHour, let end = rule.quietEndHour {
             let hour = calendar.component(.hour, from: event.date)
