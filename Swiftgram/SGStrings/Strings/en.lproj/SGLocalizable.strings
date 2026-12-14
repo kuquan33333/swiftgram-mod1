@@ -421,3 +421,8 @@
 "BusinessCRM.consulting" = "Consulting";
 "BusinessCRM.purchased" = "Purchased";
 "BusinessCRM.vip" = "VIP";
+"BusinessTools.AccountSearch" = "Search accounts, labels, groups";
+"BusinessTools.AccountLabel" = "Label for current account";
+"BusinessTools.AccountGroup" = "Group for current account";
+"BusinessTools.SaveAccountMeta" = "Save label and group";
+"BusinessTools.TestProxy" = "Test connection (TCP latency)";

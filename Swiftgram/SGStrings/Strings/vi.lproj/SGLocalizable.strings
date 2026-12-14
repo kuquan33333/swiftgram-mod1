@@ -213,3 +213,8 @@
 "BusinessCRM.consulting" = "Đang tư vấn";
 "BusinessCRM.purchased" = "Đã mua";
 "BusinessCRM.vip" = "VIP";
+"BusinessTools.AccountSearch" = "Tìm tài khoản, nhãn, nhóm";
+"BusinessTools.AccountLabel" = "Nhãn cho tài khoản hiện tại";
+"BusinessTools.AccountGroup" = "Nhóm cho tài khoản hiện tại";
+"BusinessTools.SaveAccountMeta" = "Lưu nhãn và nhóm";
+"BusinessTools.TestProxy" = "Kiểm tra kết nối (độ trễ TCP)";

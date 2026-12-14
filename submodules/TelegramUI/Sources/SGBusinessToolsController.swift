@@ -11,6 +11,7 @@ import SGToolsCore
 import TelegramCore
 import SGProUI
 import LegacyMediaPickerUI
+import Network
 
 /// Business tools: local task summary and native account/connectivity management.
 final class SGBusinessToolsController: ViewController {
@@ -23,6 +24,11 @@ final class SGBusinessToolsController: ViewController {
     private let crmHost = UIStackView()
     private var crmPanel: SGCRMPanel?
     private let accountHeading = UILabel()
+    private let accountSearch = UITextField()
+    private let accountLabel = UITextField()
+    private let accountGroup = UITextField()
+    private let saveAccountMeta = UIButton(type: .system)
+    private var accountMeta: [Int64: ToolsAccountMeta] = [:]
     private let accountRows = UIStackView()
     private let accountSettings = UIButton(type: .system)
     private let backup = UIButton(type: .system)
@@ -32,6 +38,8 @@ final class SGBusinessToolsController: ViewController {
     private let proxyNote = UILabel()
     private let importProxy = UIButton(type: .system)
     private let saveProxy = UIButton(type: .system)
+    private let testProxy = UIButton(type: .system)
+    private var proxyTestResults: [String: String] = [:]
     private let proxyStatus = UILabel()
     private var pendingProxies: [ToolsProxyProfile] = []
     private var pendingProxySummary: String?
@@ -115,18 +123,27 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.addTarget(self, action: #selector(toggleCRM), for: .touchUpInside)
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
+        for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
+            field.borderStyle = .roundedRect
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+            field.autocorrectionType = .no
+        }
+        self.accountSearch.addTarget(self, action: #selector(accountSearchChanged), for: .editingChanged)
+        self.saveAccountMeta.addTarget(self, action: #selector(saveMeta), for: .touchUpInside)
+        self.testProxy.addTarget(self, action: #selector(testPendingProxies), for: .touchUpInside)
         self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
         self.backup.addTarget(self, action: #selector(openBackup), for: .touchUpInside)
         self.security.addTarget(self, action: #selector(openSecurity), for: .touchUpInside)
         self.proxy.addTarget(self, action: #selector(openProxy), for: .touchUpInside)
         self.importProxy.addTarget(self, action: #selector(pickProxy), for: .touchUpInside)
         self.saveProxy.addTarget(self, action: #selector(confirmProxy), for: .touchUpInside)
-        for button in [self.accountSettings, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy] {
+        for button in [self.accountSettings, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy, self.testProxy, self.saveAccountMeta] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.accountHeading, self.accountRows, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -159,6 +176,7 @@ final class SGBusinessToolsController: ViewController {
                 self.updateAccountTools()
             })
         }
+        self.loadAccountMeta()
         self.updateAccountTools()
     }
 
@@ -229,6 +247,20 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.isEnabled = self.toolsActive
         self.crmPanel?.applyColors(primary: theme.list.itemPrimaryTextColor, accent: theme.list.itemAccentColor)
         self.accountHeading.text = self.text("Accounts")
+        self.accountSearch.placeholder = self.text("AccountSearch")
+        self.accountLabel.placeholder = self.text("AccountLabel")
+        self.accountGroup.placeholder = self.text("AccountGroup")
+        for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
+            field.textColor = theme.list.itemPrimaryTextColor
+            field.isEnabled = self.toolsActive
+        }
+        self.saveAccountMeta.tintColor = theme.list.itemAccentColor
+        self.saveAccountMeta.setTitle(self.text("SaveAccountMeta"), for: .normal)
+        self.saveAccountMeta.isEnabled = self.toolsActive
+        self.testProxy.tintColor = theme.list.itemAccentColor
+        self.testProxy.setTitle(self.text("TestProxy"), for: .normal)
+        self.testProxy.isHidden = self.pendingProxies.isEmpty
+        self.testProxy.isEnabled = self.toolsActive && !self.proxyBusy && !self.pendingProxies.isEmpty
         self.accountHeading.textColor = theme.list.itemPrimaryTextColor
         for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
         self.backupNote.text = self.text("BackupNote")
@@ -242,7 +274,7 @@ final class SGBusinessToolsController: ViewController {
         self.saveProxy.isEnabled = self.toolsActive && !self.proxyBusy && !self.pendingProxies.isEmpty
         self.importProxy.isEnabled = self.toolsActive && !self.proxyBusy
         if !self.pendingProxies.isEmpty {
-            let lines = self.pendingProxies.prefix(10).map { $0.redactedDescription }
+            let lines = self.pendingProxies.prefix(10).map { profile in profile.redactedDescription + (self.proxyTestResults[profile.dedupeKey].map { " · " + $0 } ?? "") }
             self.proxyStatus.text = self.text("ProxyPreview") + " (" + String(self.pendingProxies.count) + ")" + (self.pendingProxySummary.map { "\n" + $0 } ?? "") + "\n" + lines.joined(separator: "\n")
         } else {
             self.proxyStatus.text = self.proxyStatusKey.map { self.text($0) }
@@ -257,6 +289,7 @@ final class SGBusinessToolsController: ViewController {
         }
         for id in ids {
             guard let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { continue }
+            guard ToolsAccountMetaStore.matches(query: self.accountSearch.text ?? "", name: info.peer.debugDisplayTitle, meta: self.accountMeta[id]) else { continue }
             let button = UIButton(type: .system)
             button.contentHorizontalAlignment = .leading
             button.tintColor = theme.list.itemAccentColor
@@ -265,10 +298,94 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.numberOfLines = 0
             let name = info.peer.debugDisplayTitle
             let environment = self.text(info.account.testingEnvironment ? "TestAccount" : "ProductionAccount")
-            button.setTitle(name + " · " + environment + (id == self.primaryID ? " · " + self.text("CurrentAccount") : ""), for: .normal)
+            let meta = self.accountMeta[id]
+            let metaText = [meta?.label ?? "", meta?.group ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            button.setTitle(name + " · " + environment + (metaText.isEmpty ? "" : " · " + metaText) + (id == self.primaryID ? " · " + self.text("CurrentAccount") : ""), for: .normal)
             button.isEnabled = self.toolsActive && ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: ids, enabled: true)
             button.addAction(UIAction { [weak self] _ in self?.switchAccount(id) }, for: .touchUpInside)
             self.accountRows.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func accountSearchChanged() { self.updateAccountTools() }
+
+    private func metaStore() throws -> ToolsAccountMetaStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsMeta-v1", isDirectory: true)
+        return ToolsAccountMetaStore(directory: directory)
+    }
+    private func loadAccountMeta() {
+        guard SGSimpleSettings.shared.businessToolsEnabled else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let loaded = (try? self?.metaStore().all()) ?? nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let loaded else { return }
+                self.accountMeta = loaded
+                if let current = loaded[self.accountID] {
+                    if (self.accountLabel.text ?? "").isEmpty { self.accountLabel.text = current.label }
+                    if (self.accountGroup.text ?? "").isEmpty { self.accountGroup.text = current.group }
+                }
+                self.updateAccountTools()
+            }
+        }
+    }
+    @objc private func saveMeta() {
+        guard self.toolsActive else { return }
+        let meta = ToolsAccountMeta(label: self.accountLabel.text ?? "", group: self.accountGroup.text ?? "")
+        let accountID = self.accountID
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = (try? self?.metaStore().set(meta, for: accountID)) != nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, ok else { return }
+                self.accountMeta[accountID] = meta
+                self.loadAccountMeta()
+            }
+        }
+    }
+
+    /// Real TCP reachability + latency for the previewed proxies. This proves
+    /// the endpoint accepts a connection; it does not prove SOCKS5/MTProto
+    /// authentication, which the native engine verifies when selected.
+    @objc private func testPendingProxies() {
+        guard self.toolsActive, !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
+        self.proxyBusy = true
+        self.proxyTestResults = [:]
+        self.updateAccountTools()
+        let profiles = Array(self.pendingProxies.prefix(20))
+        let group = DispatchGroup()
+        var results: [String: String] = [:]
+        let resultsLock = NSLock()
+        for profile in profiles {
+            group.enter()
+            let started = Date()
+            let connection = NWConnection(host: NWEndpoint.Host(profile.host), port: NWEndpoint.Port(rawValue: UInt16(clamping: profile.port)) ?? 1080, using: .tcp)
+            var finished = false
+            let finish: (String) -> Void = { value in
+                resultsLock.lock()
+                if finished { resultsLock.unlock(); return }
+                finished = true
+                results[profile.dedupeKey] = value
+                resultsLock.unlock()
+                connection.cancel()
+                group.leave()
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(String(Int(Date().timeIntervalSince(started) * 1000)) + " ms")
+                case .failed, .cancelled:
+                    finish("✕")
+                default:
+                    break
+                }
+            }
+            connection.start(queue: DispatchQueue.global(qos: .utility))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { finish("✕") }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+            self.proxyBusy = false
+            if self.toolsActive { self.proxyTestResults = results }
+            self.updateAccountTools()
         }
     }
 
