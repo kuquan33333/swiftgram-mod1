@@ -126,14 +126,50 @@ jobs:
       - name: Run Business Suite tests
         if: inputs.mode != 'core_only'
         run: |
-          set -o pipefail
+          set -euo pipefail
           cd /Users/Shared/telegram-ios
+          # The pinned rules_apple runner accepts an explicit simulator destination.
+          # Manage readiness here rather than relying on legacy xctestrunner creation.
+          xcrun simctl list runtimes available
+          xcrun simctl list devicetypes
+          rc_backup="$(mktemp "$RUNNER_TEMP/sg-bazelrc.XXXXXX")"
+          cp .bazelrc "$rc_backup"
+          sim_id=""
+          cleanup() {
+            status=$?
+            trap - EXIT
+            cp "$rc_backup" .bazelrc || status=1
+            rm -f "$rc_backup"
+            if [ -n "$sim_id" ]; then
+              if [ "$status" -ne 0 ]; then
+                echo "::warning::Native test failed; simulator state follows."
+                xcrun simctl list devices available || true
+              fi
+              xcrun simctl shutdown "$sim_id" || true
+              xcrun simctl delete "$sim_id" || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          echo "Creating dedicated iPhone 17 / iOS 27.1 simulator"
+          sim_id="$(xcrun simctl create "SGToolsCore-CI-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "iPhone 17" "com.apple.CoreSimulator.SimRuntime.iOS-27-1")"
+          if ! [[ "$sim_id" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+            echo "::error::simctl did not return a valid simulator UUID."
+            sim_id=""
+            exit 1
+          fi
+          echo "Booting simulator $sim_id"
+          xcrun simctl boot "$sim_id"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=240)' "$sim_id"
+          echo "Simulator ready: $sim_id"
+          # Temporary rc in the isolated CI copy, restored on exit. No production setting change.
+          printf '\ntest --test_arg=--destination=platform=ios_simulator,id=%s\n' "$sim_id" >> .bazelrc
           python3 -u build-system/Make/Make.py \
             --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
             test \
             --configurationPath="build-system/ci-configuration.json" \
             --codesigningInformationPath=build-system/fake-codesigning \
-            --target="//Swiftgram/SGToolsCore:SGToolsCoreTests" 2>&1 | tee test.log | tail -200
+            --target="//Swiftgram/SGToolsCore:SGToolsCoreTests" 2>&1 | tee test.log
 
       - name: Build
         if: inputs.mode == 'test_and_build'
