@@ -529,15 +529,15 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func toggleCRM() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.crm) else { return }
         if self.crmPanel != nil { self.closeCRM(); return }
         let panel = SGCRMPanel(accountID: self.accountID, allowed: { [weak self] in
-            self?.toolsActive == true
+            self?.moduleEnabled(.crm) == true
         }, text: { [weak self] key in
             self?.crmText(key) ?? key
         })
         panel.openChat = { [weak self] customer in
-            guard let self, self.toolsActive else { return }
+            guard let self, self.moduleEnabled(.crm) else { return }
             if let peerID = customer.peerID {
                 let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: PeerId(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 self.present(chat, in: .window(.root))
@@ -551,7 +551,7 @@ final class SGBusinessToolsController: ViewController {
             self.groupDisposable?.dispose()
             self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
                 |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, self.toolsActive, case .result(let peer) = result, let peer else { return }
+                guard let self, self.moduleEnabled(.crm), case .result(let peer) = result, let peer else { return }
                 let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 self.present(chat, in: .window(.root))
             })
@@ -568,13 +568,13 @@ final class SGBusinessToolsController: ViewController {
         return CRMStore(directory: directory, accountID: self.accountID)
     }
     @objc private func pickCRMImport() {
-        guard self.toolsActive, !self.crmBusy else { return }
+        guard self.moduleEnabled(.crm), !self.crmBusy else { return }
         self.pendingImport = []
         self.crmStatus.text = nil
         self.updateAccountTools()
         let types = ["public.comma-separated-values-text", "public.plain-text", "public.vcard", "org.openxmlformats.spreadsheetml.sheet"]
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: types, completion: { [weak self] urls in
-            guard let self, self.toolsActive, let url = urls.first else { return }
+            guard let self, self.moduleEnabled(.crm), let url = urls.first else { return }
             self.crmBusy = true
             self.crmStatus.text = self.crmText("Loading")
             self.updateAccountTools()
@@ -607,7 +607,7 @@ final class SGBusinessToolsController: ViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.crmBusy = false
-                    if let result, self.toolsActive, !result.customers.isEmpty {
+                    if let result, self.moduleEnabled(.crm), !result.customers.isEmpty {
                         self.pendingImport = result.customers
                         self.crmStatus.text = self.crmText("ImportPreview") + ": " + String(result.customers.count)
                             + " · " + self.crmText("ImportDuplicates") + ": " + String(result.duplicates)
@@ -623,7 +623,7 @@ final class SGBusinessToolsController: ViewController {
         self.present(picker, in: .window(.root))
     }
     @objc private func confirmCRMImport() {
-        guard self.toolsActive, !self.crmBusy, !self.pendingImport.isEmpty else { return }
+        guard self.moduleEnabled(.crm), !self.crmBusy, !self.pendingImport.isEmpty else { return }
         let batch = self.pendingImport
         self.pendingImport = []
         self.crmBusy = true
@@ -642,7 +642,7 @@ final class SGBusinessToolsController: ViewController {
     @objc private func exportCRMCSV() { self.exportCRM(xlsx: false) }
     @objc private func exportCRMXLSX() { self.exportCRM(xlsx: true) }
     private func exportCRM(xlsx: Bool) {
-        guard self.toolsActive, !self.crmBusy else { return }
+        guard self.moduleEnabled(.crm), !self.crmBusy else { return }
         self.crmBusy = true
         self.updateAccountTools()
         let accountID = self.accountID
@@ -661,7 +661,7 @@ final class SGBusinessToolsController: ViewController {
                 guard let self else { return }
                 self.crmBusy = false
                 self.updateAccountTools()
-                guard self.toolsActive, let fileURL else {
+                guard self.moduleEnabled(.crm), let fileURL else {
                     self.crmStatus.text = self.crmText("Error")
                     self.updateAccountTools()
                     return
@@ -1121,7 +1121,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func createWelcomeRule() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.automation) else { return }
         do {
             let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
             var rule = AutomationRule(accountID: self.accountID, name: self.text("AutomationRuleName"), trigger: .welcome)
@@ -1212,7 +1212,11 @@ final class SGBusinessToolsController: ViewController {
     }
     @objc private func activateKillSwitch() {
         self.flags.killSwitch()
+        self.campaignWorker.cancelRequested = true
+        self.campaignRunning = false
         self.aiTask?.cancel()
+        self.botToken.text = nil
+        self.aiKey.text = nil
         self.groupDisposable?.dispose()
         self.saveFlags()
         self.rebuildFlagsStack()
@@ -1540,7 +1544,7 @@ final class SGBusinessToolsController: ViewController {
         SecItemAdd(add as CFDictionary, nil)
     }
     @objc private func generateAI() {
-        guard self.toolsActive, !self.aiBusy else { return }
+        guard self.moduleEnabled(.ai), !self.aiBusy else { return }
         var config = AIConfig()
         config.provider = self.aiProviderValue
         config.baseURL = (self.aiBaseURL.text ?? "").trimmingCharacters(in: .whitespaces)
@@ -1590,7 +1594,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiTask?.resume()
     }
     @objc private func saveAIDraft() {
-        guard self.toolsActive, !self.aiOutput.isEmpty else { return }
+        guard self.moduleEnabled(.ai), !self.aiOutput.isEmpty else { return }
         do {
             let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
             let draft = ContentDraft(accountID: self.accountID, title: self.text("AIDraftTitle"), text: self.aiOutput)
@@ -1603,7 +1607,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func publishPost() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.content) else { return }
         let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, case .username(let name) = GroupLink.parse(self.publishDestination.text ?? "") else {
             self.publishStatus.text = self.text("PublishInvalid")
@@ -1615,7 +1619,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable?.dispose()
         self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
             |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, self.toolsActive, case .result(let peer) = result else { return }
+            guard let self, self.moduleEnabled(.content), case .result(let peer) = result else { return }
             guard let peer else {
                 self.publishStatus.text = self.text("GroupNotFound")
                 self.updateAccountTools()
@@ -1725,7 +1729,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func checkGroupLink() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.group) else { return }
         switch GroupLink.parse(self.groupSearch.text ?? "") {
         case .username(let name):
             self.groupStatus.text = self.text("GroupChecking")
@@ -1733,7 +1737,7 @@ final class SGBusinessToolsController: ViewController {
             self.groupDisposable?.dispose()
             self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
                 |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, self.toolsActive else { return }
+                guard let self, self.moduleEnabled(.group) else { return }
                 switch result {
                 case .progress:
                     break
@@ -1755,13 +1759,13 @@ final class SGBusinessToolsController: ViewController {
         }
     }
     @objc private func loadManagedChannels() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.group) else { return }
         self.groupStatus.text = self.text("GroupChecking")
         self.updateAccountTools()
         self.groupDisposable?.dispose()
         self.groupDisposable = (self.context.engine.peers.channelsForStories()
             |> deliverOnMainQueue).start(next: { [weak self] peers in
-            guard let self, self.toolsActive else { return }
+            guard let self, self.moduleEnabled(.group) else { return }
             if peers.isEmpty {
                 self.groupStatus.text = self.text("GroupNoneManaged")
             } else {
@@ -1792,7 +1796,7 @@ final class SGBusinessToolsController: ViewController {
         }
     }
     @objc private func saveMeta() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.account) else { return }
         let meta = ToolsAccountMeta(label: self.accountLabel.text ?? "", group: self.accountGroup.text ?? "")
         let accountID = self.accountID
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1809,7 +1813,7 @@ final class SGBusinessToolsController: ViewController {
     /// the endpoint accepts a connection; it does not prove SOCKS5/MTProto
     /// authentication, which the native engine verifies when selected.
     @objc private func testPendingProxies() {
-        guard self.toolsActive, !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
+        guard self.moduleEnabled(.proxy), !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
         self.proxyBusy = true
         self.proxyTestResults = [:]
         self.updateAccountTools()
@@ -1847,13 +1851,13 @@ final class SGBusinessToolsController: ViewController {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             self.proxyBusy = false
-            if self.toolsActive { self.proxyTestResults = results }
+            if self.moduleEnabled(.proxy) { self.proxyTestResults = results }
             self.updateAccountTools()
         }
     }
 
     private func switchAccount(_ id: Int64) {
-        guard self.toolsActive, ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
+        guard self.moduleEnabled(.account), ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
         self.closeCRM()
         self.pendingProxies = []
         self.pendingProxySummary = nil
@@ -1861,12 +1865,12 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func openAccountSettings() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.account) else { return }
         (self.context.sharedContext.mainWindow?.viewController as? TelegramRootController)?.openSettings(edit: false)
     }
 
     @objc private func openBackup() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.account) else { return }
         if self.context.sharedContext.immediateSGStatus.status > 1 {
             self.push(sgSessionBackupManagerController(context: self.context, presentationData: self.presentationData))
         } else {
@@ -1875,23 +1879,23 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func openSecurity() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.account) else { return }
         self.push(self.context.sharedContext.makePrivacyAndSecurityController(context: self.context))
     }
 
     @objc private func openProxy() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.account) else { return }
         self.push(self.context.sharedContext.makeProxySettingsController(context: self.context))
     }
 
     @objc private func pickProxy() {
-        guard self.toolsActive, !self.proxyBusy else { return }
+        guard self.moduleEnabled(.account), !self.proxyBusy else { return }
         self.pendingProxies = []
         self.pendingProxySummary = nil
         self.proxyStatusKey = nil
         self.updateAccountTools()
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.plain-text", "public.comma-separated-values-text"], completion: { [weak self] urls in
-            guard let self, self.toolsActive, let url = urls.first else { return }
+            guard let self, self.moduleEnabled(.account), let url = urls.first else { return }
             self.proxyBusy = true
             self.proxyStatusKey = "ProxyReading"
             self.updateAccountTools()
