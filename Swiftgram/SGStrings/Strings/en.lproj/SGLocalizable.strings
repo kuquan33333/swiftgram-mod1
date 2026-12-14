@@ -373,3 +373,24 @@
 "BusinessTools.Active" = "Active tasks";
 "BusinessTools.Completed" = "Completed";
 "BusinessTools.Attention" = "Needs attention";
+
+/* Business Suite Phase 2 */
+"BusinessTools.Accounts" = "Accounts";
+"BusinessTools.AccountSettings" = "Manage or add accounts in Settings";
+"BusinessTools.Backup" = "Native session backup";
+"BusinessTools.BackupNote" = "Uses Swiftgram’s existing Keychain backup and restore, subject to existing access rules. External Session/TData/ZIP import is not supported; use official sign-in.";
+"BusinessTools.Security" = "Privacy and security";
+"BusinessTools.Proxy" = "Native proxy settings";
+"BusinessTools.ProxyNote" = "Proxy settings are shared across accounts. Configure SOCKS5 or MTProto manually in native settings. A proxy does not prevent account restrictions.";
+"BusinessTools.ImportProxy" = "Import one SOCKS5 endpoint from TXT/CSV";
+"BusinessTools.SaveProxy" = "Save endpoint without activating";
+"BusinessTools.ProxyPreview" = "Review endpoint (not yet saved)";
+"BusinessTools.ProxyReading" = "Reading selected file…";
+"BusinessTools.ProxySaving" = "Saving endpoint…";
+"BusinessTools.ProxySaved" = "Saved. Select it manually in native proxy settings if needed.";
+"BusinessTools.ProxyExists" = "An endpoint with this host and port already exists.";
+"BusinessTools.ProxyInvalid" = "Unsupported file. Use one credential-free SOCKS5 host:port or host,port record, UTF-8, up to 4 KB. Use native settings for other formats.";
+"BusinessTools.NoAccounts" = "No account information available yet.";
+"BusinessTools.TestAccount" = "Test";
+"BusinessTools.ProductionAccount" = "Production";
+"BusinessTools.CurrentAccount" = "Current";

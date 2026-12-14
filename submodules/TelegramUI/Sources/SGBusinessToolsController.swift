@@ -8,10 +8,31 @@ import TelegramPresentationData
 import SGSimpleSettings
 import SGStrings
 import SGToolsCore
+import TelegramCore
+import SGProUI
+import LegacyMediaPickerUI
 
-/// Phase 1: real local task ledger summary; no external actions or placeholder tools.
+/// Business tools: local task summary and native account/connectivity management.
 final class SGBusinessToolsController: ViewController {
+    private let context: AccountContext
     private let accountID: Int64
+    private var accountsDisposable: Disposable?
+    private var accounts: [AccountWithInfo] = []
+    private var primaryID: Int64?
+    private let accountHeading = UILabel()
+    private let accountRows = UIStackView()
+    private let accountSettings = UIButton(type: .system)
+    private let backup = UIButton(type: .system)
+    private let backupNote = UILabel()
+    private let security = UIButton(type: .system)
+    private let proxy = UIButton(type: .system)
+    private let proxyNote = UILabel()
+    private let importProxy = UIButton(type: .system)
+    private let saveProxy = UIButton(type: .system)
+    private let proxyStatus = UILabel()
+    private var pendingProxy: ToolsProxyEndpoint?
+    private var proxyStatusKey: String?
+    private var proxyBusy = false
     private var presentationData: PresentationData
     private var presentationDisposable: Disposable?
     private let scroll = UIScrollView()
@@ -24,6 +45,7 @@ final class SGBusinessToolsController: ViewController {
     private var state: SummaryState = .loading
 
     init(context: AccountContext) {
+        self.context = context
         self.accountID = context.account.id.int64
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         super.init(navigationBarPresentationData: nil)
@@ -39,7 +61,7 @@ final class SGBusinessToolsController: ViewController {
         })
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { self.presentationDisposable?.dispose() }
+    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose() }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
 
@@ -58,6 +80,7 @@ final class SGBusinessToolsController: ViewController {
         self.descriptionLabel.text = self.text("Description")
         self.refresh.setTitle(self.text("Refresh"), for: .normal)
         self.renderSummary()
+        self.updateAccountTools()
     }
 
     override func loadDisplayNode() {
@@ -75,7 +98,26 @@ final class SGBusinessToolsController: ViewController {
         self.summary.accessibilityIdentifier = "businessTools.taskSummary"
         self.refresh.accessibilityIdentifier = "businessTools.refresh"
         self.refresh.addTarget(self, action: #selector(refreshSummary), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.summary, self.refresh])
+        self.accountHeading.font = .preferredFont(forTextStyle: .headline)
+        self.accountHeading.accessibilityTraits.insert(.header)
+        for label in [self.accountHeading, self.backupNote, self.proxyNote, self.proxyStatus] {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+        }
+        self.accountRows.axis = .vertical
+        self.accountRows.spacing = 8
+        self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
+        self.backup.addTarget(self, action: #selector(openBackup), for: .touchUpInside)
+        self.security.addTarget(self, action: #selector(openSecurity), for: .touchUpInside)
+        self.proxy.addTarget(self, action: #selector(openProxy), for: .touchUpInside)
+        self.importProxy.addTarget(self, action: #selector(pickProxy), for: .touchUpInside)
+        self.saveProxy.addTarget(self, action: #selector(confirmProxy), for: .touchUpInside)
+        for button in [self.accountSettings, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.accountHeading, self.accountRows, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -100,6 +142,15 @@ final class SGBusinessToolsController: ViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         self.refreshSummary()
+        if SGSimpleSettings.shared.businessToolsEnabled && self.accountsDisposable == nil {
+            self.accountsDisposable = (self.context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { [weak self] value in
+                guard let self else { return }
+                self.primaryID = value.primary?.int64
+                self.accounts = value.accounts
+                self.updateAccountTools()
+            })
+        }
+        self.updateAccountTools()
     }
 
     @objc private func refreshSummary() {
@@ -121,6 +172,139 @@ final class SGBusinessToolsController: ViewController {
                 self.renderSummary()
             }
         }
+    }
+
+    private var toolsActive: Bool {
+        SGSimpleSettings.shared.businessToolsEnabled && self.primaryID == self.accountID
+    }
+
+    private func updateAccountTools() {
+        let theme = self.presentationData.theme
+        self.accountHeading.text = self.text("Accounts")
+        self.accountHeading.textColor = theme.list.itemPrimaryTextColor
+        for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
+        self.backupNote.text = self.text("BackupNote")
+        self.proxyNote.text = self.text("ProxyNote")
+        for (button, key) in [(self.accountSettings, "AccountSettings"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.toolsActive
+        }
+        self.saveProxy.isHidden = self.pendingProxy == nil
+        self.saveProxy.isEnabled = self.toolsActive && !self.proxyBusy && self.pendingProxy != nil
+        self.importProxy.isEnabled = self.toolsActive && !self.proxyBusy
+        if let endpoint = self.pendingProxy {
+            self.proxyStatus.text = self.text("ProxyPreview") + "\n" + endpoint.host + ":" + String(endpoint.port)
+        } else {
+            self.proxyStatus.text = self.proxyStatusKey.map { self.text($0) }
+        }
+        self.proxyStatus.isHidden = self.proxyStatus.text == nil
+        for view in self.accountRows.arrangedSubviews { self.accountRows.removeArrangedSubview(view); view.removeFromSuperview() }
+        guard SGSimpleSettings.shared.businessToolsEnabled else { return }
+        let ids = ToolsAccountRoster.orderedIDs(self.accounts.map { $0.account.id.int64 }, current: self.primaryID)
+        if ids.isEmpty {
+            let label = UILabel(); label.numberOfLines = 0; label.textColor = theme.list.itemSecondaryTextColor; label.text = self.text("NoAccounts")
+            self.accountRows.addArrangedSubview(label)
+        }
+        for id in ids {
+            guard let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { continue }
+            let button = UIButton(type: .system)
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = theme.list.itemAccentColor
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            let name = info.peer.debugDisplayTitle
+            let environment = self.text(info.account.testingEnvironment ? "TestAccount" : "ProductionAccount")
+            button.setTitle(name + " · " + environment + (id == self.primaryID ? " · " + self.text("CurrentAccount") : ""), for: .normal)
+            button.isEnabled = self.toolsActive && ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: ids, enabled: true)
+            button.addAction(UIAction { [weak self] _ in self?.switchAccount(id) }, for: .touchUpInside)
+            self.accountRows.addArrangedSubview(button)
+        }
+    }
+
+    private func switchAccount(_ id: Int64) {
+        guard self.toolsActive, ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
+        self.pendingProxy = nil
+        self.context.sharedContext.switchToAccount(id: info.account.id, fromSettingsController: nil, withChatListController: nil)
+    }
+
+    @objc private func openAccountSettings() {
+        guard self.toolsActive else { return }
+        (self.context.sharedContext.mainWindow?.viewController as? TelegramRootController)?.openSettings(edit: false)
+    }
+
+    @objc private func openBackup() {
+        guard self.toolsActive else { return }
+        if self.context.sharedContext.immediateSGStatus.status > 1 {
+            self.push(sgSessionBackupManagerController(context: self.context, presentationData: self.presentationData))
+        } else {
+            self.openAccountSettings()
+        }
+    }
+
+    @objc private func openSecurity() {
+        guard self.toolsActive else { return }
+        self.push(self.context.sharedContext.makePrivacyAndSecurityController(context: self.context))
+    }
+
+    @objc private func openProxy() {
+        guard self.toolsActive else { return }
+        self.push(self.context.sharedContext.makeProxySettingsController(context: self.context))
+    }
+
+    @objc private func pickProxy() {
+        guard self.toolsActive, !self.proxyBusy else { return }
+        self.pendingProxy = nil
+        self.proxyStatusKey = nil
+        self.updateAccountTools()
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.plain-text", "public.comma-separated-values-text"], completion: { [weak self] urls in
+            guard let self, self.toolsActive, let url = urls.first else { return }
+            self.proxyBusy = true
+            self.proxyStatusKey = "ProxyReading"
+            self.updateAccountTools()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let endpoint: ToolsProxyEndpoint?
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard values.isRegularFile == true, let size = values.fileSize, size <= ToolsProxyEndpoint.maximumBytes else { throw ToolsProxyImportError.tooLarge }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = try handle.read(upToCount: ToolsProxyEndpoint.maximumBytes + 1) ?? Data()
+                    endpoint = try ToolsProxyEndpoint.parse(data)
+                } catch { endpoint = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.proxyBusy = false
+                    self.pendingProxy = self.toolsActive ? endpoint : nil
+                    self.proxyStatusKey = endpoint == nil ? "ProxyInvalid" : nil
+                    self.updateAccountTools()
+                }
+            }
+        })
+        self.present(picker, in: .window(.root))
+    }
+
+    @objc private func confirmProxy() {
+        guard self.toolsActive, !self.proxyBusy, let endpoint = self.pendingProxy else { return }
+        self.pendingProxy = nil
+        self.proxyBusy = true
+        self.proxyStatusKey = "ProxySaving"
+        self.updateAccountTools()
+        let server = ProxyServerSettings(host: endpoint.host, port: endpoint.port, connection: .socks5(username: nil, password: nil))
+        let _ = (updateProxySettingsInteractively(accountManager: self.context.sharedContext.accountManager, { current in
+            guard !current.servers.contains(where: { $0.host.lowercased() == endpoint.host && $0.port == endpoint.port }) else { return current }
+            var updated = current
+            updated.servers.append(server)
+            return updated // Never change enabled, activeServer or call routing.
+        }) |> deliverOnMainQueue).start(next: { [weak self] changed in
+            guard let self else { return }
+            self.proxyBusy = false
+            self.proxyStatusKey = changed ? "ProxySaved" : "ProxyExists"
+            self.updateAccountTools()
+        })
     }
 
     private func renderSummary() {

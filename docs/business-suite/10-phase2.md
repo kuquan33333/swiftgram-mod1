@@ -1,0 +1,25 @@
+# Phase 2 — Account & connectivity
+
+Parent: 4af753035608d055747c24e8d9743350f19337ee. Branch: upgrade/business-suite. Date: 2026-12-14.
+
+## Source audit
+- SharedAccountContext.swift L843–865 publishes activeAccountsWithInfo (primary record and real EnginePeer); switchToAccount L1814 onward is the native switch path. AccountContext.swift exposes the signal, switch method, makeProxySettingsController and makePrivacyAndSecurityController. Native add-account flow in PeerInfoScreenSettingsActions.swift has capacity/backup-reminder logic; route through Settings rather than calling beginNewAuth directly.
+- Swiftgram/SGProUI/Sources/SessionBackupController.swift exposes sgSessionBackupManagerController; its backup format is private Swiftgram SessionBackup with AccountRecord, stored via SGKeychainBackupManager. Existing Keychain uses WhenUnlocked. Do not change storage/accessibility, extract auth keys, convert Telethon/TData, or bypass authentication. Preserve existing status check >1 from PeerInfoScreenSettingsActions.swift; fallback to Settings.
+- TelegramCore/Sources/Settings/ProxySettings.swift uses AccountManager shared data (SharedDataKeys.proxySettings); SyncCore_ProxySettings.swift defines global enabled/servers/activeServer/useForCalls and SOCKS5/MTProto/web. Native ProxyListSettingsController.swift has add/edit/delete/status and explicit activation. No verified per-account proxy API. Native storage remains unchanged; no new credential storage.
+- LegacyICloudFilePicker.swift provides existing picker, security scoped access used for read; Telegram/BUILD minimum iOS 15. TelegramUI BUILD already depends on SGProUI, LegacyMediaPickerUI, TelegramCore and SGToolsCore. No new dependencies.
+
+## Implemented
+- Tools tab shows actual logged-in accounts, current first, de-duplicates IDs; labels test/production, explicit user switch with current roster/flag guard. Links to native Settings for add/profile/account actions, privacy/security, native backup subject to existing access gate, and native proxy management. No new direct auth or session manipulation.
+- Single credential-free SOCKS5 endpoint file (UTF-8 TXT host:port or socks5://host:port; CSV host,port optional header); bounded to 4096 bytes, rejects multiple records, secrets/unsupported schemes/IPv6 in importer, malformed host/port. Local Files picker, preview, explicit save; adds one endpoint to existing native shared list if host/port absent. Does not change enabled/activeServer/useForCalls, does not auto-connect, rotate proxies or assign per-account proxies. For authenticated SOCKS5, MTProto, IPv6 and connectivity checks use native settings where supported. No claim of anti-ban.
+- VI/EN strings. Feature remains default off. No remote requests by new importer.
+
+## Local evidence
+Linux Swift 6.2.1: `cd Swiftgram/SGToolsCore && swift test --scratch-path /tmp/sgtools-phase1-build` — 11 XCTest, 0 failures (5 new + 6 regression). New cases: supported endpoint formats/BOM; reject credentials/unsupported protocols; invalid host/port; file bounds/encoding/multiple records; roster/order/switch guards.
+`swiftc -frontend -parse submodules/TelegramUI/Sources/SGBusinessToolsController.swift` exit 0 (syntax only). Tested Git blobs: AccountTools.swift ac19684871b3168a388748370292f6d9a0aba601; AccountToolsTests.swift 01a33b90192dcca832518725459d4690c871b337; UI parse 75f1b319609727781f29fed27bcce64262a7c5ef. No native build or live Telegram requests. Container cannot resolve github.com; connector reads/writes. No Actions.
+
+## Deferred / scope differences (Phase 2 is partial)
+ACC-01 partial: account custom labels/groups and dedicated profile editing not added; native Settings retains these existing actions where supported. No independent online-status check; displayed roster is authenticated native context, not network health. ACC-02 partial: existing native Keychain batch backup/restore reused, not new file archive import. External .session/TData/ZIP not supported; no documented official compatible native transfer verified. Use official sign-in and authorized native restore. Do not implement raw credential extraction or verification bypass.
+NET-01 partial: native manual proxy management/status plus one non-secret endpoint import; no bulk credential import, automated proxy rotation or per-account isolation. Native proxy credential storage remains existing implementation, not claimed newly encrypted/Keychain. Proxy group labels not added.
+SEC-01 partial: no new credentials/logs or changed access levels. Native Keychain protection and sideload entitlements still unverified.
+
+Native gates T04/T13/T15/T16: test add/switch/logout, stale list/current account, normal/disabled flag, backup access and restore in test environment, Keychain locked behavior, native proxy shared scope, Files picker cancel/invalid/valid, preview/duplicate/save leaves enabled, activeServer and calls unchanged, error UX, theme/VI/EN/iPad. No production account testing. Verify native typecheck and build at consolidated Actions; real device still separate. Next phase CRM foundation; no release or tag.

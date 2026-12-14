@@ -6,7 +6,8 @@ Baseline: `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca`. Branch: `upgrade/business-
 |---|---|---|
 | 0 | Đặc tả/audit kiến trúc | Branch tạo từ baseline; docs; đọc file ở 01; environment probes ở 07; chưa build |
 | 1 | Implemented foundation; native integration pending | 09-phase1.md; local XCTest 6/6, syntax parse UI only |
-| 2–9 | Chưa triển khai | Backlog 02/06 |
+| 2 | Partial implementation; native QA and unsupported formats pending | 10-phase2.md; 11/11 XCTest on Linux |
+| 3–9 | Chưa triển khai | Backlog 02/06 |
 | 10 | Chưa chạy | Actions và physical-device acceptance deferred |
 
 ## Decisions
@@ -38,3 +39,6 @@ Date / phase / commit parent / changed files / requirement IDs / test command+ex
 
 ## Phase 1 evidence
 See [09-phase1.md](09-phase1.md). T01/T02 foundation subset: 6 XCTest pass on Linux. T13/T15/T16 remain pending. No native build, no Actions. Full CRM storage, actual task runner, Telegram transport, receipts, and cross-process support are later-phase work.
+
+## Phase 2 evidence
+See [10-phase2.md](10-phase2.md). Actual account roster/switch, native backup/privacy/proxy entry points, one credential-free SOCKS5 endpoint import with explicit preview/save. 11 XCTest pass (5 new + 6 regression). Native typecheck, picker and switching/backup/proxy QA pending. External credential imports, custom grouping and per-account proxy not implemented. No Actions.
