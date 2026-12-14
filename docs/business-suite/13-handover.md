@@ -53,3 +53,6 @@ Cập nhật 08-status, 12-master-checklist, 13-handover (mục trạng thái/vi
 
 ## Cập nhật 2026-12-14 sau audit độc lập fec382e
 HEAD mới nhất xem `18-deep-integration-audit.md`. Không chạy Actions cho đến khi owner áp patch workflow test (integration 403) và đồng ý lượt tổng.
+
+## Cập nhật 2026-12-14 tối
+HEAD 213293f, 57/57 test. Đã có: cancel hai giai đoạn theo item, takeover store bền, CRM backup UI, story eligibility không hardcode premium. Còn implementation pending: dashboard màn hình riêng thật, coordinator app-level, logout hook native, join request list, album/poll, story upload, cloud hardening. Workflow tổng: build-ipa-full.yml, chưa chạy Actions.
