@@ -127,3 +127,4 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 - Content Studio UI: lưu draft/template, đính media qua Files, lên lịch local ngày mai, preview, liệt kê draft/template/calendar 30 ngày; gate module content.
 - Story Studio UI: caption/privacy/thời lượng, eligibility theo Premium/boost/quyền, kênh đủ quyền qua channelsForStories, lưu draft. Upload story nền không có API an toàn đã xác minh nên đăng qua camera native, ghi rõ trong UI.
 - Audit Postbox: không có `chatListView` public trong Postbox tại HEAD; nguồn sự kiện automation cần đường khác (xem checkpoint automation).
+- Campaign worker foreground: preview eligible/skipped, job ledger authorized start, gửi tuần tự enqueueMessages, recheck consent từng khách, receipt từng item, stop giữa chừng, inbox outbound. Task Center pause/cancel job active, export analytics CSV share.

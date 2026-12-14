@@ -94,6 +94,18 @@ final class SGBusinessToolsController: ViewController {
     private let storyCheck = UIButton(type: .system)
     private let storySave = UIButton(type: .system)
     private let storyStatus = UILabel()
+    private let campaignHeading = UILabel()
+    private let campaignPurpose = UITextField()
+    private let campaignTemplate = UITextView()
+    private let campaignPreview = UIButton(type: .system)
+    private let campaignRun = UIButton(type: .system)
+    private let campaignStop = UIButton(type: .system)
+    private let campaignStatus = UILabel()
+    private var campaignWorker = CampaignWorker()
+    private var campaignRunning = false
+    private let taskPause = UIButton(type: .system)
+    private let taskCancel = UIButton(type: .system)
+    private let taskExport = UIButton(type: .system)
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -351,6 +363,31 @@ final class SGBusinessToolsController: ViewController {
         }
         self.storyCheck.addTarget(self, action: #selector(checkStory), for: .touchUpInside)
         self.storySave.addTarget(self, action: #selector(saveStoryDraft), for: .touchUpInside)
+        self.campaignHeading.font = .preferredFont(forTextStyle: .headline)
+        self.campaignHeading.accessibilityTraits.insert(.header)
+        self.campaignPurpose.borderStyle = .roundedRect
+        self.campaignPurpose.font = .preferredFont(forTextStyle: .body)
+        self.campaignPurpose.adjustsFontForContentSizeCategory = true
+        self.campaignPurpose.text = "campaign"
+        self.campaignTemplate.font = .preferredFont(forTextStyle: .body)
+        self.campaignTemplate.adjustsFontForContentSizeCategory = true
+        self.campaignTemplate.layer.borderWidth = 1
+        self.campaignTemplate.layer.cornerRadius = 8
+        self.campaignTemplate.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        self.campaignStatus.numberOfLines = 0
+        self.campaignStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.campaignStatus.adjustsFontForContentSizeCategory = true
+        for button in [self.campaignPreview, self.campaignRun, self.campaignStop, self.taskPause, self.taskCancel, self.taskExport] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.campaignPreview.addTarget(self, action: #selector(previewCampaign), for: .touchUpInside)
+        self.campaignRun.addTarget(self, action: #selector(runCampaign), for: .touchUpInside)
+        self.campaignStop.addTarget(self, action: #selector(stopCampaign), for: .touchUpInside)
+        self.taskPause.addTarget(self, action: #selector(pauseLatestTask), for: .touchUpInside)
+        self.taskCancel.addTarget(self, action: #selector(cancelLatestTask), for: .touchUpInside)
+        self.taskExport.addTarget(self, action: #selector(exportAnalytics), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -384,7 +421,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -691,6 +728,153 @@ final class SGBusinessToolsController: ViewController {
             self.storyStatus.text = self.text("StorySaved")
         } catch { self.storyStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
+    }
+
+    private func ledger() throws -> ToolsLedger {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsLedger-v1", isDirectory: true)
+        return ToolsLedger(directory: directory, accountID: self.accountID)
+    }
+    private func currentCampaign(customers: [CRMCustomer]) -> Campaign? {
+        let purpose = (self.campaignPurpose.text ?? "").trimmingCharacters(in: .whitespaces)
+        let template = (self.campaignTemplate.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard self.moduleEnabled(.campaign), !purpose.isEmpty, !template.isEmpty else { return nil }
+        return Campaign(accountID: self.accountID, name: purpose, purpose: purpose,
+                        template: template, customerIDs: customers.map(\.id))
+    }
+    @objc private func previewCampaign() {
+        do {
+            let customers = try self.crmStore().customers()
+            guard let campaign = self.currentCampaign(customers: customers) else {
+                self.campaignStatus.text = self.text("CampaignInvalid")
+                self.updateAccountTools()
+                return
+            }
+            let eligibility = campaign.eligibility(customers: customers)
+            self.campaignStatus.text = self.text("CampaignEligible") + ": " + String(eligibility.eligible.count)
+                + " · " + self.text("CampaignSkipped") + ": " + String(eligibility.skippedNoConsent + eligibility.skippedMissing + eligibility.skippedNoPeer)
+        } catch { self.campaignStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+    @objc private func stopCampaign() {
+        self.campaignWorker.cancelRequested = true
+        self.campaignStatus.text = self.text("CampaignStopping")
+        self.updateAccountTools()
+    }
+    @objc private func runCampaign() {
+        guard !self.campaignRunning else { return }
+        do {
+            let customers = try self.crmStore().customers()
+            guard let campaign = self.currentCampaign(customers: customers) else {
+                self.campaignStatus.text = self.text("CampaignInvalid")
+                self.updateAccountTools()
+                return
+            }
+            let eligibility = campaign.eligibility(customers: customers)
+            guard !eligibility.eligible.isEmpty else {
+                self.campaignStatus.text = self.text("CampaignNoneEligible")
+                self.updateAccountTools()
+                return
+            }
+            let job = try campaign.makeJob(customers: customers)
+            let ledger = try self.ledger()
+            try ledger.insert(job)
+            let authorization = ToolsAuthorization(enabled: true, accountID: self.accountID, active: true,
+                                                   capable: true, permitted: true, consent: .granted,
+                                                   reviewed: true, restricted: false)
+            _ = try ledger.startJob(id: job.id, authorization: authorization)
+            self.campaignWorker = CampaignWorker()
+            self.campaignRunning = true
+            self.campaignStatus.text = self.text("CampaignRunning") + ": " + String(eligibility.eligible.count)
+            self.updateAccountTools()
+            self.sendNextCampaignItem(jobID: job.id, campaign: campaign, customers: eligibility.eligible)
+        } catch {
+            self.campaignStatus.text = self.text("CampaignFailed")
+            self.updateAccountTools()
+        }
+    }
+    private func sendNextCampaignItem(jobID: UUID, campaign: Campaign, customers: [CRMCustomer]) {
+        guard self.toolsActive, self.moduleEnabled(.campaign) else {
+            self.campaignRunning = false
+            return
+        }
+        do {
+            let ledger = try self.ledger()
+            guard let job = try ledger.jobs().first(where: { $0.id == jobID }) else { self.campaignRunning = false; return }
+            let (item, stop) = self.campaignWorker.nextItem(job: job)
+            guard let item else {
+                self.campaignRunning = false
+                if stop == .completed { _ = try? ledger.apply(id: jobID, event: .acknowledge) }
+                if stop == .cancelled { try? ledger.cancelJob(id: jobID) }
+                self.campaignStatus.text = self.text(stop == .completed ? "CampaignDone" : "CampaignStopped")
+                self.updateAccountTools()
+                return
+            }
+            let customerID = item.targetRef.replacingOccurrences(of: "customer:", with: "")
+            guard let customer = customers.first(where: { $0.id.uuidString == customerID }),
+                  let peerID = customer.peerID else {
+                _ = try ledger.updateItem(jobID: jobID, itemID: item.id, state: .failed, error: "missing-peer")
+                self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
+                return
+            }
+            // Recheck consent at execution time.
+            let fresh = try self.crmStore().customers().first { $0.id == customer.id }
+            guard fresh?.consent[campaign.purpose]?.isGranted(at: Date()) == true else {
+                _ = try ledger.updateItem(jobID: jobID, itemID: item.id, state: .failed, error: "consent-revoked")
+                self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
+                return
+            }
+            _ = try ledger.updateItem(jobID: jobID, itemID: item.id, state: .running)
+            let text = campaign.rendered(for: customer)
+            let account = self.context.account
+            self.groupDisposable?.dispose()
+            self.groupDisposable = (enqueueMessages(account: account, peerId: PeerId(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
+                |> deliverOnMainQueue).start(completed: { [weak self] in
+                guard let self else { return }
+                _ = try? self.ledger().updateItem(jobID: jobID, itemID: item.id, state: .succeeded, receipt: "enqueued")
+                _ = try? self.inboxStore().recordOutbound(peerID: peerID)
+                self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
+            })
+        } catch {
+            self.campaignRunning = false
+            self.campaignStatus.text = self.text("CampaignFailed")
+            self.updateAccountTools()
+        }
+    }
+    @objc private func pauseLatestTask() { self.actOnLatestTask(pause: true) }
+    @objc private func cancelLatestTask() { self.actOnLatestTask(pause: false) }
+    private func actOnLatestTask(pause: Bool) {
+        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        do {
+            let ledger = try self.ledger()
+            guard let job = try ledger.jobs().last(where: { $0.state.isActive }) else {
+                self.taskStatus.text = self.text("TaskNoneActive")
+                self.updateAccountTools()
+                return
+            }
+            if pause { try ledger.pauseJob(id: job.id) } else { try ledger.cancelJob(id: job.id) }
+            self.refreshTaskCenter()
+        } catch {
+            self.taskStatus.text = self.text("TasksUnavailable")
+            self.updateAccountTools()
+        }
+    }
+    @objc private func exportAnalytics() {
+        guard self.moduleEnabled(.analytics) || self.moduleEnabled(.task) else {
+            self.taskStatus.text = self.text("ModuleOff")
+            self.updateAccountTools()
+            return
+        }
+        do {
+            let jobs = try self.ledger().jobs()
+            let csv = AnalyticsSummary.from(jobs: jobs).csv()
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("analytics.csv")
+            try Data(csv.utf8).write(to: url, options: .atomic)
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            self.present(share, in: .window(.root))
+        } catch {
+            self.taskStatus.text = self.text("TasksUnavailable")
+            self.updateAccountTools()
+        }
     }
 
     @objc private func syncInbox() {
@@ -1032,6 +1216,25 @@ final class SGBusinessToolsController: ViewController {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.story)
+        }
+        self.campaignHeading.text = self.text("Campaign")
+        self.campaignHeading.textColor = theme.list.itemPrimaryTextColor
+        self.campaignPurpose.placeholder = self.text("CampaignPurpose")
+        self.campaignPurpose.isEnabled = self.moduleEnabled(.campaign)
+        self.campaignTemplate.textColor = theme.list.itemPrimaryTextColor
+        self.campaignTemplate.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
+        self.campaignTemplate.isEditable = self.moduleEnabled(.campaign)
+        self.campaignStatus.textColor = theme.list.itemSecondaryTextColor
+        self.campaignStatus.isHidden = self.campaignStatus.text == nil
+        for (button, key) in [(self.campaignPreview, "CampaignPreview"), (self.campaignRun, "CampaignRun"), (self.campaignStop, "CampaignStop")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.campaign)
+        }
+        for (button, key) in [(self.taskPause, "TaskPause"), (self.taskCancel, "TaskCancel"), (self.taskExport, "TaskExport")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.task)
         }
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
