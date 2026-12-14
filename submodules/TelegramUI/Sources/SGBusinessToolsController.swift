@@ -57,6 +57,10 @@ final class SGBusinessToolsController: ViewController {
     private let taskHeading = UILabel()
     private let taskRefresh = UIButton(type: .system)
     private let taskStatus = UILabel()
+    private let automationHeading = UILabel()
+    private let automationNote = UILabel()
+    private let automationCreate = UIButton(type: .system)
+    private let automationStatus = UILabel()
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -242,6 +246,17 @@ final class SGBusinessToolsController: ViewController {
         self.taskRefresh.titleLabel?.adjustsFontForContentSizeCategory = true
         self.taskRefresh.titleLabel?.numberOfLines = 0
         self.taskRefresh.addTarget(self, action: #selector(refreshTaskCenter), for: .touchUpInside)
+        self.automationHeading.font = .preferredFont(forTextStyle: .headline)
+        self.automationHeading.accessibilityTraits.insert(.header)
+        for label in [self.automationNote, self.automationStatus] {
+            label.numberOfLines = 0
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.adjustsFontForContentSizeCategory = true
+        }
+        self.automationCreate.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.automationCreate.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.automationCreate.titleLabel?.numberOfLines = 0
+        self.automationCreate.addTarget(self, action: #selector(createWelcomeRule), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged] {
@@ -262,7 +277,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -442,6 +457,21 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
+    @objc private func createWelcomeRule() {
+        guard self.toolsActive else { return }
+        do {
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
+            var rule = AutomationRule(accountID: self.accountID, name: self.text("AutomationRuleName"), trigger: .welcome)
+            rule.replyText = self.text("AutomationWelcomeText")
+            rule.enabled = false
+            try AutomationStore(directory: directory, accountID: self.accountID).saveRule(rule)
+            self.automationStatus.text = self.text("AutomationCreated")
+        } catch {
+            self.automationStatus.text = self.text("TasksUnavailable")
+        }
+        self.updateAccountTools()
+    }
+
     @objc private func refreshTaskCenter() {
         guard self.toolsActive else { return }
         let accountID = self.accountID
@@ -559,6 +589,15 @@ final class SGBusinessToolsController: ViewController {
         self.taskRefresh.tintColor = theme.list.itemAccentColor
         self.taskRefresh.setTitle(self.text("TasksRefresh"), for: .normal)
         self.taskRefresh.isEnabled = self.toolsActive
+        self.automationHeading.text = self.text("Automation")
+        self.automationHeading.textColor = theme.list.itemPrimaryTextColor
+        self.automationNote.text = self.text("AutomationNote")
+        self.automationNote.textColor = theme.list.itemSecondaryTextColor
+        self.automationStatus.textColor = theme.list.itemSecondaryTextColor
+        self.automationStatus.isHidden = self.automationStatus.text == nil
+        self.automationCreate.tintColor = theme.list.itemAccentColor
+        self.automationCreate.setTitle(self.text("AutomationCreate"), for: .normal)
+        self.automationCreate.isEnabled = self.toolsActive
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")

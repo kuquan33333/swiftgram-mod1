@@ -257,3 +257,9 @@
 "BusinessTools.Tasks" = "Trung tâm tác vụ và thống kê";
 "BusinessTools.TasksRefresh" = "Làm mới tác vụ";
 "BusinessTools.TasksUnavailable" = "Không đọc được dữ liệu tác vụ.";
+"BusinessTools.Automation" = "Bot và tự động hóa";
+"BusinessTools.AutomationNote" = "Tự động hóa trên máy chạy khi app mở và không đảm bảo 24/7. Cloud tắt mặc định. AI chỉ soạn nháp trừ khi anh bật tự gửi rõ ràng.";
+"BusinessTools.AutomationCreate" = "Tạo rule chào (mặc định tắt)";
+"BusinessTools.AutomationRuleName" = "Chào khách";
+"BusinessTools.AutomationWelcomeText" = "Xin chào, cảm ơn anh/chị đã nhắn tin.";
+"BusinessTools.AutomationCreated" = "Đã lưu rule chào và để tắt. Duyệt lại trước khi bật.";

@@ -36,3 +36,4 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Phase 5 AI/Content core + UI draft | `swift test -Xswiftc -warnings-as-errors`; parse UI | **38/38 pass, exit 0**; parse OK |
 | 2026-12-14 | Phase 6 Publish/Story core + UI post | `swift test -Xswiftc -warnings-as-errors`; parse UI | **40/40 pass, exit 0**; parse OK |
 | 2026-12-14 | Phase 7 Campaign/Task/Analytics | `swift test -Xswiftc -warnings-as-errors`; parse UI | **41/41 pass, exit 0**; parse OK |
+| 2026-12-14 | Phase 8 Automation/Bot core + NSE audit | `swift test -Xswiftc -warnings-as-errors`; parse UI | **43/43 pass, exit 0**; parse OK |

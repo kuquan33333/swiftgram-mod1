@@ -465,3 +465,9 @@
 "BusinessTools.Tasks" = "Task Center and analytics";
 "BusinessTools.TasksRefresh" = "Refresh tasks";
 "BusinessTools.TasksUnavailable" = "Task data unavailable.";
+"BusinessTools.Automation" = "Bot and automation";
+"BusinessTools.AutomationNote" = "Local automation runs in the foreground and is not guaranteed 24/7. Cloud automation is off by default. AI replies are drafts unless you explicitly enable auto-send.";
+"BusinessTools.AutomationCreate" = "Create welcome rule (off by default)";
+"BusinessTools.AutomationRuleName" = "Welcome";
+"BusinessTools.AutomationWelcomeText" = "Hello, thank you for messaging us.";
+"BusinessTools.AutomationCreated" = "Welcome rule saved and left off. Review it before enabling.";

@@ -103,3 +103,10 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Task Center model: pause/resume/cancel/retry theo state, unknown cần đối soát; UI đọc ledger thật + recoverInterrupted + analytics.
 - Analytics: succeeded/failed/unknown/cancelled tách biệt, success rate chỉ trên kết quả đã biết, export CSV, reply rate.
 - Test 41/41 Linux; UI parse OK; worker gửi thật + native QA còn lại.
+
+## Phase 8 (2026-12-14)
+- Audit NSE: `Telegram/NotificationService` dùng App Group + Postbox/TelegramCore, BUILD không có SGToolsCore. Quyết định: không sửa NSE trong phase này để không phá thông báo; NSE automation là best-effort/experimental/tắt mặc định, cần thiết kế App Group store + device QA riêng.
+- Core `AutomationCore`: rule keyword/welcome/away/followUp/autoTag, scripted/AI draft/AI auto-send (cần ủy quyền rõ)/hybrid, quiet hours, peer scope, manual takeover, emergency stop, chống loop/trùng/outgoing/bot/service/wrong-account, log có giới hạn, mode foreground/NSE/native/cloud (cloud tắt mặc định, local không 24/7).
+- Bot Manager model: chỉ bot của user, validate username/token shape; token ở Keychain tầng UI, không lưu core.
+- UI: ghi rõ giới hạn, tạo welcome rule mặc định tắt.
+- Test 43/43 Linux; UI parse OK; foreground worker nối event native + device QA còn lại.

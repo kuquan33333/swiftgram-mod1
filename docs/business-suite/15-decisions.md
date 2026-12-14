@@ -23,3 +23,6 @@
 - Không Actions giữa các phase; một lượt Actions tổng ở Phase 10 sau audit Phase 9; nếu fail, sửa trên nhánh và báo cáo, không tự chạy lượt hai.
 - Checkpoint nhỏ: code + test thật + cập nhật 08/12/13/14/15 + commit/push. Không báo hoàn thành khi mới viết code.
 - Repository là nguồn sự thật tiến độ; chat không phải nguồn sự thật.
+
+## NSE automation (2026-12-14)
+NotificationService hiện không phụ thuộc SGToolsCore và xử lý thông báo thật qua App Group/Postbox. Không chèn automation vào NSE khi chưa có App Group store dùng chung, khóa Postbox, giới hạn thời gian extension và QA trên iPhone thật. Foreground là mode chính; Telegram Business native và cloud webhook là đường 24/7 hợp lệ; cloud tắt mặc định và không deploy khi chưa được duyệt.
