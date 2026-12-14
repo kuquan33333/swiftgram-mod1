@@ -471,3 +471,10 @@
 "BusinessTools.AutomationRuleName" = "Welcome";
 "BusinessTools.AutomationWelcomeText" = "Hello, thank you for messaging us.";
 "BusinessTools.AutomationCreated" = "Welcome rule saved and left off. Review it before enabling.";
+"BusinessTools.Flags" = "Feature switches";
+"BusinessTools.FlagsMaster" = "Master switch";
+"BusinessTools.KillSwitch" = "Emergency stop all modules";
+"BusinessTools.KillSwitchDone" = "All modules stopped. Choices kept for review.";
+"BusinessTools.Purge" = "Erase Business Suite data for this account";
+"BusinessTools.PurgeConfirm" = "Tap again to confirm erase";
+"BusinessTools.PurgeDone" = "Business Suite data erased for this account. Telegram data untouched.";

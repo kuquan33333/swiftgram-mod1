@@ -116,3 +116,8 @@ Audit tại `16-phase9-audit.md`: 43/43 test, parse UI OK, BUILD glob + Bazel te
 
 ## Phase 10 chuẩn bị (2026-12-14)
 Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram API của repo. Connector hiện không có quyền dispatch Actions nên lượt chạy tổng cần owner bấm Run workflow trên `upgrade/business-suite` theo `17-phase10-actions-iphone-checklist.md`. Chưa chạy Actions, chưa có IPA, chưa QA iPhone.
+
+## Tích hợp sâu 1 — flags/lifecycle (2026-12-14, sau audit độc lập fec382e)
+- `ToolsFlagsStore` bền vững + UI master/module switches, kill switch hủy AI/group task đang chạy, moduleEnabled gate.
+- `AccountLifecycle.prepareLogout` hủy job active, `purge` xóa mọi store Business Suite đúng account, không chạm dữ liệu Telegram; UI xóa 2 bước xác nhận.
+- Test 45/45 Linux; UI parse OK. Actions vẫn chưa chạy theo lệnh owner.

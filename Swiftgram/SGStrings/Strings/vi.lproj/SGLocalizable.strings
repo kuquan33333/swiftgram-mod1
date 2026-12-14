@@ -263,3 +263,10 @@
 "BusinessTools.AutomationRuleName" = "Chào khách";
 "BusinessTools.AutomationWelcomeText" = "Xin chào, cảm ơn anh/chị đã nhắn tin.";
 "BusinessTools.AutomationCreated" = "Đã lưu rule chào và để tắt. Duyệt lại trước khi bật.";
+"BusinessTools.Flags" = "Công tắc tính năng";
+"BusinessTools.FlagsMaster" = "Công tắc tổng";
+"BusinessTools.KillSwitch" = "Dừng khẩn cấp mọi module";
+"BusinessTools.KillSwitchDone" = "Đã dừng mọi module. Lựa chọn được giữ để duyệt lại.";
+"BusinessTools.Purge" = "Xóa dữ liệu Business Suite của tài khoản này";
+"BusinessTools.PurgeConfirm" = "Bấm lần nữa để xác nhận xóa";
+"BusinessTools.PurgeDone" = "Đã xóa dữ liệu Business Suite của tài khoản này. Dữ liệu Telegram không bị chạm.";

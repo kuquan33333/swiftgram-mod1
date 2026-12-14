@@ -61,6 +61,13 @@ final class SGBusinessToolsController: ViewController {
     private let automationNote = UILabel()
     private let automationCreate = UIButton(type: .system)
     private let automationStatus = UILabel()
+    private let flagsHeading = UILabel()
+    private let flagsStack = UIStackView()
+    private let killButton = UIButton(type: .system)
+    private let purgeButton = UIButton(type: .system)
+    private let flagsStatus = UILabel()
+    private var flags = ToolsFeatureFlags()
+    private var purgeArmed = false
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -140,7 +147,7 @@ final class SGBusinessToolsController: ViewController {
         self.heading.font = .preferredFont(forTextStyle: .largeTitle)
         self.descriptionLabel.font = .preferredFont(forTextStyle: .body)
         self.summary.font = .preferredFont(forTextStyle: .body)
-        for label in [self.heading, self.descriptionLabel, self.summary] {
+        for label in [self.heading, self.descriptionLabel, self.flagsHeading, self.flagsStack, self.killButton, self.purgeButton, self.flagsStatus, self.summary] {
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
         }
@@ -171,6 +178,21 @@ final class SGBusinessToolsController: ViewController {
         self.crmStatus.numberOfLines = 0
         self.crmStatus.font = .preferredFont(forTextStyle: .footnote)
         self.crmStatus.adjustsFontForContentSizeCategory = true
+        self.flagsHeading.font = .preferredFont(forTextStyle: .headline)
+        self.flagsHeading.accessibilityTraits.insert(.header)
+        self.flagsStack.axis = .vertical
+        self.flagsStack.spacing = 6
+        self.flagsStatus.numberOfLines = 0
+        self.flagsStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.flagsStatus.adjustsFontForContentSizeCategory = true
+        for button in [self.killButton, self.purgeButton] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.killButton.addTarget(self, action: #selector(activateKillSwitch), for: .touchUpInside)
+        self.purgeButton.addTarget(self, action: #selector(purgeAccountData), for: .touchUpInside)
+        self.loadFlags()
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
         for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
@@ -500,6 +522,99 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
+    private func flagsStore() throws -> ToolsFlagsStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsFlags-v1", isDirectory: true)
+        return ToolsFlagsStore(directory: directory)
+    }
+    private func loadFlags() {
+        self.flags = (try? self.flagsStore().flags()) ?? ToolsFeatureFlags()
+        self.rebuildFlagsStack()
+    }
+    private func rebuildFlagsStack() {
+        for view in self.flagsStack.arrangedSubviews { self.flagsStack.removeArrangedSubview(view); view.removeFromSuperview() }
+        let master = UISwitch()
+        master.isOn = self.flags.masterEnabled
+        master.accessibilityLabel = self.text("FlagsMaster")
+        master.addTarget(self, action: #selector(masterFlagChanged(_:)), for: .valueChanged)
+        self.flagsStack.addArrangedSubview(self.flagRow(title: self.text("FlagsMaster"), control: master))
+        for module in ToolsModule.allCases {
+            let toggle = UISwitch()
+            toggle.isOn = self.flags.enabledModules.contains(module)
+            toggle.accessibilityLabel = module.rawValue
+            toggle.tag = ToolsModule.allCases.firstIndex(of: module) ?? 0
+            toggle.addTarget(self, action: #selector(moduleFlagChanged(_:)), for: .valueChanged)
+            self.flagsStack.addArrangedSubview(self.flagRow(title: module.rawValue, control: toggle))
+        }
+    }
+    private func flagRow(title: String, control: UISwitch) -> UIStackView {
+        let label = UILabel()
+        label.text = title
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        let row = UIStackView(arrangedSubviews: [label, control])
+        row.axis = .horizontal
+        row.distribution = .equalSpacing
+        return row
+    }
+    private func saveFlags() {
+        do { try self.flagsStore().save(self.flags) } catch { self.flagsStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+    @objc private func masterFlagChanged(_ sender: UISwitch) {
+        self.flags.masterEnabled = sender.isOn
+        self.saveFlags()
+    }
+    @objc private func moduleFlagChanged(_ sender: UISwitch) {
+        let module = ToolsModule.allCases[sender.tag]
+        if sender.isOn { self.flags.enabledModules.insert(module) } else { self.flags.enabledModules.remove(module) }
+        self.saveFlags()
+    }
+    @objc private func activateKillSwitch() {
+        self.flags.killSwitch()
+        self.aiTask?.cancel()
+        self.groupDisposable?.dispose()
+        self.saveFlags()
+        self.rebuildFlagsStack()
+        self.flagsStatus.text = self.text("KillSwitchDone")
+        self.updateAccountTools()
+    }
+    @objc private func purgeAccountData() {
+        guard self.toolsActive else { return }
+        if !self.purgeArmed {
+            self.purgeArmed = true
+            self.updateAccountTools()
+            return
+        }
+        self.purgeArmed = false
+        let accountID = self.accountID
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var ok = false
+            do {
+                let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let directories = AccountLifecycle.Directories(
+                    ledger: base.appendingPathComponent("SGToolsLedger-v1", isDirectory: true),
+                    crm: base.appendingPathComponent("SGCRM-v1", isDirectory: true),
+                    inbox: base.appendingPathComponent("SGToolsInbox-v1", isDirectory: true),
+                    content: base.appendingPathComponent("SGToolsContent-v1", isDirectory: true),
+                    automation: base.appendingPathComponent("SGToolsAutomation-v1", isDirectory: true),
+                    groups: base.appendingPathComponent("SGToolsGroups-v1", isDirectory: true),
+                    aiUsage: base.appendingPathComponent("SGToolsAI-v1", isDirectory: true))
+                _ = try AccountLifecycle.prepareLogout(accountID: accountID, directories: directories)
+                try AccountLifecycle.purge(accountID: accountID, directories: directories)
+                ok = true
+            } catch { ok = false }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.flagsStatus.text = self.text(ok ? "PurgeDone" : "TasksUnavailable")
+                self.crmPanel?.reload()
+                self.updateAccountTools()
+            }
+        }
+    }
+    func moduleEnabled(_ module: ToolsModule) -> Bool {
+        self.toolsActive && self.flags.isEnabled(module)
+    }
+
     @objc private func refreshSummary() {
         self.generation += 1
         let generation = self.generation
@@ -598,6 +713,14 @@ final class SGBusinessToolsController: ViewController {
         self.automationCreate.tintColor = theme.list.itemAccentColor
         self.automationCreate.setTitle(self.text("AutomationCreate"), for: .normal)
         self.automationCreate.isEnabled = self.toolsActive
+        self.flagsHeading.text = self.text("Flags")
+        self.flagsHeading.textColor = theme.list.itemPrimaryTextColor
+        self.flagsStatus.textColor = theme.list.itemSecondaryTextColor
+        self.flagsStatus.isHidden = self.flagsStatus.text == nil
+        self.killButton.tintColor = theme.list.itemDestructiveColor
+        self.killButton.setTitle(self.text("KillSwitch"), for: .normal)
+        self.purgeButton.tintColor = theme.list.itemDestructiveColor
+        self.purgeButton.setTitle(self.text(self.purgeArmed ? "PurgeConfirm" : "Purge"), for: .normal)
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")

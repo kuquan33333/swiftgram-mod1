@@ -1,0 +1,99 @@
+import Foundation
+
+/// Feature flags persistence + account lifecycle (SEC-01, ACC-01).
+public final class ToolsFlagsStore {
+    private struct Snapshot: Codable {
+        var version = 1
+        var masterEnabled: Bool = false
+        var enabledModules: [String] = []
+    }
+    private static let lock = NSLock()
+    private let file: URL
+    public init(directory: URL) {
+        self.file = directory.appendingPathComponent("flags.json")
+    }
+    private func locked<T>(_ body: () throws -> T) rethrows -> T { Self.lock.lock(); defer { Self.lock.unlock() }; return try body() }
+    private func load() throws -> Snapshot {
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: file) }
+        catch let e as NSError where e.domain == NSCocoaErrorDomain && (e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError) {
+            return Snapshot()
+        }
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: 65537) ?? Data()
+        guard data.count <= 65536 else { throw CRMError.tooLarge }
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        guard snapshot.version == 1 else { throw CRMError.unsupportedVersion }
+        return snapshot
+    }
+    public func flags() throws -> ToolsFeatureFlags {
+        try locked {
+            let snapshot = try load()
+            return ToolsFeatureFlags(masterEnabled: snapshot.masterEnabled,
+                                     enabledModules: Set(snapshot.enabledModules.compactMap(ToolsModule.init(rawValue:))))
+        }
+    }
+    public func save(_ flags: ToolsFeatureFlags) throws {
+        try locked {
+            let snapshot = Snapshot(masterEnabled: flags.masterEnabled,
+                                    enabledModules: flags.enabledModules.map(\.rawValue).sorted())
+            let data = try JSONEncoder().encode(snapshot)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #if os(iOS)
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: file, options: .atomic)
+            #endif
+        }
+    }
+    /// Emergency stop: master off immediately, module choices preserved.
+    public func killSwitch() throws {
+        var flags = try flags()
+        flags.killSwitch()
+        try save(flags)
+    }
+    public func isEnabled(_ module: ToolsModule) -> Bool {
+        (try? flags())?.isEnabled(module) ?? false
+    }
+}
+
+/// Purges every Business Suite store for one account. Native Telegram data
+/// is never touched. Used on logout/account removal and manual erase.
+public enum AccountLifecycle {
+    public struct Directories {
+        public var ledger: URL
+        public var crm: URL
+        public var inbox: URL
+        public var content: URL
+        public var automation: URL
+        public var groups: URL
+        public var aiUsage: URL
+        public init(ledger: URL, crm: URL, inbox: URL, content: URL, automation: URL, groups: URL, aiUsage: URL) {
+            self.ledger = ledger; self.crm = crm; self.inbox = inbox; self.content = content
+            self.automation = automation; self.groups = groups; self.aiUsage = aiUsage
+        }
+    }
+    /// Cancels active jobs first (so nothing runs after logout), then purges.
+    /// Returns the number of jobs that were active.
+    @discardableResult
+    public static func prepareLogout(accountID: Int64, directories: Directories) throws -> Int {
+        let ledger = ToolsLedger(directory: directories.ledger, accountID: accountID)
+        let active = try ledger.jobs().filter { $0.state.isActive }
+        for job in active {
+            _ = try? ledger.apply(id: job.id, event: .cancel)
+        }
+        return active.count
+    }
+    public static func purge(accountID: Int64, directories: Directories) throws {
+        try ToolsLedger(directory: directories.ledger, accountID: accountID).purgeAccount()
+        try CRMStore(directory: directories.crm, accountID: accountID).purgeAccount()
+        try InboxStore(directory: directories.inbox, accountID: accountID).purgeAccount()
+        try ContentStore(directory: directories.content, accountID: accountID).purgeAccount()
+        try AutomationStore(directory: directories.automation, accountID: accountID).purgeAccount()
+        try GroupConfigStore(directory: directories.groups, accountID: accountID).purgeAccount()
+        let usage = directories.aiUsage.appendingPathComponent("ai-usage-\(accountID).json")
+        if FileManager.default.fileExists(atPath: usage.path) {
+            try FileManager.default.removeItem(at: usage)
+        }
+    }
+}
