@@ -7,6 +7,7 @@ final class SGCRMPanel: UIStackView {
     private let accountID: Int64
     private let allowed: () -> Bool
     private let text: (String) -> String
+    var openChat: ((CRMCustomer) -> Void)?
     private let query = UITextField()
     private let name = UITextField()
     private let username = UITextField()
@@ -25,6 +26,11 @@ final class SGCRMPanel: UIStackView {
     private let saveButton = UIButton(type: .system)
     private let deleteButton = UIButton(type: .system)
     private let confirmDelete = UIButton(type: .system)
+    private let purpose = UITextField()
+    private let historyInput = UITextField()
+    private let detail = UILabel()
+    private let mergeButton = UIButton(type: .system)
+    private var mergeCandidate: CRMCustomer?
     private var primaryColor: UIColor = .label
     private var accentColor: UIColor = .systemBlue
 
@@ -53,7 +59,30 @@ final class SGCRMPanel: UIStackView {
         configure(saveButton, key: "Save", action: { [weak self] in self?.save() })
         configure(deleteButton, key: "Delete", action: { [weak self] in self?.confirmDelete.isHidden = false })
         configure(confirmDelete, key: "ConfirmDelete", action: { [weak self] in self?.removeSelected() })
-        self.addArrangedSubview(saveButton); self.addArrangedSubview(deleteButton); self.addArrangedSubview(confirmDelete)
+        self.addArrangedSubview(saveButton)
+        for (field, key) in [(purpose, "ConsentPurpose"), (historyInput, "HistoryNote")] {
+            field.borderStyle = .roundedRect; field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true; field.placeholder = text(key)
+            field.accessibilityLabel = text(key)
+            self.addArrangedSubview(field)
+        }
+        purpose.text = "campaign"
+        self.addArrangedSubview(makeButton("ConsentGrant", action: { [weak self] in self?.setConsent(granted: true) }))
+        self.addArrangedSubview(makeButton("ConsentRevoke", action: { [weak self] in self?.setConsent(granted: false) }))
+        self.addArrangedSubview(makeButton("FollowUpTomorrow", action: { [weak self] in self?.setFollowUp(days: 1) }))
+        self.addArrangedSubview(makeButton("FollowUpWeek", action: { [weak self] in self?.setFollowUp(days: 7) }))
+        self.addArrangedSubview(makeButton("FollowUpClear", action: { [weak self] in self?.setFollowUp(days: nil) }))
+        self.addArrangedSubview(makeButton("HistoryAdd", action: { [weak self] in self?.addHistory() }))
+        self.addArrangedSubview(makeButton("OpenChat", action: { [weak self] in
+            guard let self, let selection = self.selection else { self?.status.text = self?.text("SelectCustomer"); return }
+            self.openChat?(selection)
+        }))
+        configure(mergeButton, key: "Merge", action: { [weak self] in self?.mergeSelected() })
+        self.addArrangedSubview(mergeButton)
+        detail.numberOfLines = 0; detail.font = .preferredFont(forTextStyle: .footnote)
+        detail.adjustsFontForContentSizeCategory = true
+        self.addArrangedSubview(detail)
+        self.addArrangedSubview(deleteButton); self.addArrangedSubview(confirmDelete)
         status.numberOfLines = 0; status.font = .preferredFont(forTextStyle: .footnote)
         status.adjustsFontForContentSizeCategory = true; self.addArrangedSubview(status)
         self.edit(nil)
@@ -90,6 +119,9 @@ final class SGCRMPanel: UIStackView {
         phone.text = customer?.phone; labels.text = customer?.labels.joined(separator: ", "); notes.text = customer?.notes ?? ""
         selectedStage = customer?.stage ?? .new; updateStage()
         deleteButton.isHidden = customer == nil; confirmDelete.isHidden = true
+        mergeCandidate = nil
+        renderDetail()
+        updateMergeMenu()
     }
     func clear() {
         generation += 1; busy = false; isUserInteractionEnabled = true
@@ -133,6 +165,7 @@ final class SGCRMPanel: UIStackView {
         }
         if page > 0 { results.addArrangedSubview(makeButton("Previous") { [weak self] in guard let self else { return }; self.page -= 1; self.render() }) }
         if end < records.count { results.addArrangedSubview(makeButton("Next") { [weak self] in guard let self else { return }; self.page += 1; self.render() }) }
+        updateMergeMenu()
     }
     private func save() {
         guard allowed(), !busy else { return }
@@ -144,6 +177,75 @@ final class SGCRMPanel: UIStackView {
         perform({ store in
             if existing == nil { try store.insert([candidate]) } else { _ = try store.update(candidate) }
         }) { [weak self] _ in self?.edit(nil); self?.reload() }
+    }
+    private func renderDetail() {
+        guard let customer = selection else { detail.text = nil; return }
+        var lines: [String] = []
+        if let followUp = customer.followUp {
+            lines.append(text("FollowUp") + ": " + DateFormatter.localizedString(from: followUp, dateStyle: .medium, timeStyle: .short))
+        }
+        for (purpose, consent) in customer.consent.sorted(by: { $0.key < $1.key }) {
+            lines.append(purpose + ": " + consent.status.rawValue)
+        }
+        for entry in customer.history.suffix(10) {
+            lines.append("• " + entry.kind + ": " + entry.text)
+        }
+        detail.text = lines.joined(separator: "\n")
+        detail.isHidden = lines.isEmpty
+    }
+    private func updateMergeMenu() {
+        guard let selection else { mergeButton.isHidden = true; return }
+        mergeButton.isHidden = false
+        let others = records.filter { $0.id != selection.id }
+        mergeButton.menu = UIMenu(children: others.prefix(30).map { other in
+            UIAction(title: other.name) { [weak self] _ in
+                guard let self else { return }
+                self.mergeCandidate = other
+                if let preview = try? CRMStore.mergePreview(primary: selection, duplicate: other) {
+                    self.detail.text = self.text("MergePreview") + ": " + preview.name + " · " + preview.labels.joined(separator: ", ")
+                    self.detail.isHidden = false
+                }
+            }
+        })
+        mergeButton.showsMenuAsPrimaryAction = mergeCandidate == nil
+    }
+    private func mergeSelected() {
+        guard allowed(), !busy, let selection, let candidate = mergeCandidate else {
+            status.text = text("MergePick")
+            return
+        }
+        perform({ store in
+            let fresh = try store.customers()
+            guard let primary = fresh.first(where: { $0.id == selection.id }),
+                  let duplicate = fresh.first(where: { $0.id == candidate.id }) else { throw CRMError.invalid }
+            return try store.merge(primaryID: primary.id, duplicateID: duplicate.id,
+                                   primaryRevision: primary.revision, duplicateRevision: duplicate.revision)
+        }) { [weak self] merged in self?.edit(merged); self?.reload() }
+    }
+    private func setConsent(granted: Bool) {
+        guard allowed(), !busy, let selection else { status.text = text("SelectCustomer"); return }
+        let purpose = (self.purpose.text ?? "campaign").trimmingCharacters(in: .whitespaces)
+        guard !purpose.isEmpty else { return }
+        let consent = CRMConsent(status: granted ? .granted : .revoked,
+                                 evidence: granted ? "manual-grant" : "manual-revoke")
+        perform({ try $0.setConsent(id: selection.id, revision: selection.revision, purpose: purpose, consent: consent) }) { [weak self] updated in
+            self?.edit(updated); self?.status.text = self?.text(granted ? "ConsentGranted" : "ConsentRevoked")
+        }
+    }
+    private func setFollowUp(days: Int?) {
+        guard allowed(), !busy, var selection else { status.text = text("SelectCustomer"); return }
+        selection.followUp = days.map { Date().addingTimeInterval(TimeInterval($0 * 86400)) }
+        let candidate = selection
+        perform({ try $0.update(candidate) }) { [weak self] updated in self?.edit(updated) }
+    }
+    private func addHistory() {
+        guard allowed(), !busy, let selection else { status.text = text("SelectCustomer"); return }
+        let note = (historyInput.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        perform({ try $0.appendHistory(id: selection.id, revision: selection.revision,
+                                       entry: CRMHistoryEntry(kind: "note", text: note)) }) { [weak self] updated in
+            self?.historyInput.text = nil; self?.edit(updated)
+        }
     }
     private func removeSelected() {
         guard allowed(), !busy, let selected = selection else { return }

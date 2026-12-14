@@ -363,6 +363,26 @@ final class SGBusinessToolsController: ViewController {
         }, text: { [weak self] key in
             self?.crmText(key) ?? key
         })
+        panel.openChat = { [weak self] customer in
+            guard let self, self.toolsActive else { return }
+            if let peerID = customer.peerID {
+                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: PeerId(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                self.present(chat, in: .window(.root))
+                return
+            }
+            guard case .username(let name) = GroupLink.parse(customer.username) else {
+                self.crmStatus.text = self.crmText("NoChatLink")
+                self.updateAccountTools()
+                return
+            }
+            self.groupDisposable?.dispose()
+            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+                |> deliverOnMainQueue).start(next: { [weak self] result in
+                guard let self, self.toolsActive, case .result(let peer) = result, let peer else { return }
+                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                self.present(chat, in: .window(.root))
+            })
+        }
         self.crmPanel = panel
         self.crmHost.addArrangedSubview(panel)
         self.crmButton.setTitle(self.crmText("Close"), for: .normal)
