@@ -123,3 +123,15 @@ extension P0RegressionTests {
         XCTAssertEqual(try TakeoverStore(directory: dir, accountID: 1).peers(), [])
     }
 }
+extension P0RegressionTests {
+    func testAccountGateIsolation() {
+        let gate = AccountGate()
+        XCTAssertTrue(gate.allows(accountID: 1))
+        gate.invalidate(accountID: 1)
+        gate.invalidate(accountID: 1)
+        XCTAssertFalse(gate.allows(accountID: 1))
+        XCTAssertTrue(gate.allows(accountID: 2))
+        gate.reactivate(accountID: 1)
+        XCTAssertTrue(gate.allows(accountID: 1))
+    }
+}

@@ -114,3 +114,14 @@ public struct BackupPreview: Equatable {
                              looksLikeNativeBackup: native)
     }
 }
+
+/// Account invalidation gate: after invalidate, no new work for that
+/// account; other accounts unaffected. Idempotent.
+public final class AccountGate {
+    private var invalidated: Set<Int64> = []
+    private let lock = NSLock()
+    public init() {}
+    public func invalidate(accountID: Int64) { lock.lock(); invalidated.insert(accountID); lock.unlock() }
+    public func reactivate(accountID: Int64) { lock.lock(); invalidated.remove(accountID); lock.unlock() }
+    public func allows(accountID: Int64) -> Bool { lock.lock(); defer { lock.unlock() }; return !invalidated.contains(accountID) }
+}
