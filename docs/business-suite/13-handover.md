@@ -50,3 +50,6 @@
 ## Sau mỗi checkpoint
 
 Cập nhật 08-status, 12-master-checklist, 13-handover (mục trạng thái/việc tiếp theo), 14-test-ledger, 15-decisions nếu có quyết định mới; ghi commit SHA, file thay đổi, test command + kết quả, blocker/deferred; xác minh main SHA không đổi.
+
+## Cập nhật 2026-12-14 sau audit độc lập fec382e
+HEAD mới nhất xem `18-deep-integration-audit.md`. Không chạy Actions cho đến khi owner áp patch workflow test (integration 403) và đồng ý lượt tổng.

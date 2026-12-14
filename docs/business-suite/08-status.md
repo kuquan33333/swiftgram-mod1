@@ -131,3 +131,6 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 - Bot Manager: Bot API chính thức getMe/setWebhook/deleteWebhook, token không log, webhook HTTPS + secret, detach xóa token. Automation UI: tạo/bật keyword rule, test evaluate + log. Nguồn sự kiện tin đến foreground native chưa có API public an toàn đã xác minh; rule engine sẵn sàng nối khi có event source được duyệt.
 - Workflow Actions tổng: thêm bước chạy `//Swiftgram/SGToolsCore:SGToolsCoreTests` qua Make.py test trước build IPA, upload test.log/build.log luôn. Chưa chạy Actions theo lệnh owner.
 - Backup ZIP preview an toàn (không giải nén ra đĩa, không nhập credential), quick reply UI lưu InboxStore.
+
+## Audit tích hợp sâu (2026-12-14)
+HEAD `3e9b7d9`, 47/47 test, parse OK, main nguyên. Chi tiết `18-deep-integration-audit.md`. Chỉ còn native-pending: Actions/IPA/iPhone, event source automation, một số UI phụ (mapping cột, admin rights, album/poll, retry) và patch workflow cần quyền workflows.

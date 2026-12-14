@@ -38,3 +38,4 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Phase 7 Campaign/Task/Analytics | `swift test -Xswiftc -warnings-as-errors`; parse UI | **41/41 pass, exit 0**; parse OK |
 | 2026-12-14 | Phase 8 Automation/Bot core + NSE audit | `swift test -Xswiftc -warnings-as-errors`; parse UI | **43/43 pass, exit 0**; parse OK |
 | 2026-12-14 | Flags/lifecycle integration | `swift test -Xswiftc -warnings-as-errors`; parse UI | **45/45 pass, exit 0**; parse OK |
+| 2026-12-14 | Tích hợp sâu flags/CRM/inbox/group/content/story/campaign/bot/backup | `swift test -Xswiftc -warnings-as-errors`; parse UI | **47/47 pass, exit 0**; parse OK |
