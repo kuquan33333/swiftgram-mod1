@@ -197,9 +197,7 @@ extension CRMStore {
             let rank: [CRMStage: Int] = [.new: 0, .lead: 1, .consulting: 2, .purchased: 3, .vip: 4]
             result.sort { (rank[$0.stage] ?? 0) < (rank[$1.stage] ?? 0) }
         }
-        let start = min(max(0, offset), result.count)
-        let end = min(start + max(0, limit), result.count)
-        return Array(result[start..<end])
+        return Array(result[CRMReviewPolicy.pageRange(count: result.count, offset: offset, limit: limit)])
     }
     public func allLabels() throws -> [String] {
         try locked { Array(Set(try load().customers.flatMap(\.labels))).sorted() }
@@ -260,11 +258,15 @@ extension CRMStore {
         }
     }
     /// Preview of a merge without writing: labels union, notes/history combined,
-    /// revoked consent always wins, higher pipeline stage wins.
+    /// revoked consent always wins; grants never move from the duplicate.
+    /// Keep the linked record as primary; never silently change its identity.
     public static func mergePreview(primary: CRMCustomer, duplicate: CRMCustomer) throws -> CRMCustomer {
         guard primary.accountID == duplicate.accountID, primary.id != duplicate.id else { throw CRMError.invalid }
+        guard CRMReviewPolicy.allowsMerge(primaryPeerID: primary.peerID, duplicatePeerID: duplicate.peerID) else { throw CRMError.invalid }
         var merged = primary
-        if merged.peerID == nil { merged.peerID = duplicate.peerID }
+        if !CRMReviewPolicy.retainsPrimaryGrant(peerID: primary.peerID) {
+            merged.consent = merged.consent.filter { $0.value.status == .revoked }
+        }
         if merged.username.isEmpty { merged.username = duplicate.username }
         if merged.phone.isEmpty { merged.phone = duplicate.phone }
         merged.labels = Array(Set(primary.labels + duplicate.labels)).sorted()
@@ -273,16 +275,10 @@ extension CRMStore {
         let rank: [CRMStage: Int] = [.new: 0, .lead: 1, .consulting: 2, .purchased: 3, .vip: 4]
         if (rank[duplicate.stage] ?? 0) > (rank[primary.stage] ?? 0) { merged.stage = duplicate.stage }
         merged.followUp = [primary.followUp, duplicate.followUp].compactMap { $0 }.min()
-        for (purpose, consent) in duplicate.consent {
-            if let existing = merged.consent[purpose] {
-                if consent.status == .revoked || existing.status == .revoked {
-                    merged.consent[purpose] = consent.status == .revoked ? consent : existing
-                } else if consent.recordedAt > existing.recordedAt {
-                    merged.consent[purpose] = consent
-                }
-            } else {
-                merged.consent[purpose] = consent
-            }
+        for (purpose, consent) in duplicate.consent where consent.status == .revoked {
+            if let existing = merged.consent[purpose], existing.status == .revoked,
+               existing.recordedAt >= consent.recordedAt { continue }
+            merged.consent[purpose] = consent
         }
         merged.history = (primary.history + duplicate.history).sorted { $0.at < $1.at }
         return try merged.validated()
