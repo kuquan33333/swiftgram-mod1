@@ -620,3 +620,14 @@
 
 "BusinessTools.MediaImporting" = "Importing into this account's local media library…";
 "BusinessTools.MediaRejected" = "Not imported";
+
+"BusinessCRM.ConsentEvidence" = "Consent evidence (source/date)";
+"BusinessCRM.ConsentEvidenceRequired" = "Link the customer to a reviewed chat and record evidence of consent before granting permission.";
+"BusinessCRM.LinkedPeer" = "Linked chat";
+"BusinessCRM.LinkPreview" = "Review chat link";
+"BusinessCRM.LinkConfirm" = "Confirm reviewed chat link";
+"BusinessCRM.LinkSaveUsername" = "Save the customer's username before reviewing the link.";
+"BusinessCRM.LinkInvalid" = "Cannot verify this chat or the review is outdated.";
+"BusinessCRM.LinkReview" = "Verify this is the intended customer";
+"BusinessCRM.LinkSafety" = "Changing the linked chat clears old granted permissions. Review consent again.";
+"BusinessCRM.LinkDone" = "Chat link saved.";

@@ -699,6 +699,19 @@ final class SGBusinessToolsController: ViewController {
                 self.present(chat, in: .window(.root))
             })
         }
+        panel.resolveLink = { [weak self, weak panel] username, completion in
+            guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm),
+                  case .username(let name) = GroupLink.parse(username) else { completion(nil, nil); return }
+            self.groupDisposable?.dispose()
+            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+                |> deliverOnMainQueue).start(next: { [weak self, weak panel] result in
+                guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm) else { return }
+                guard case .result(let peer) = result else { return }
+                guard let peer, peer.id.namespace == Namespaces.Peer.CloudUser,
+                      peer.id != self.context.account.peerId else { completion(nil, nil); return }
+                completion(peer.id.toInt64(), peer.debugDisplayTitle)
+            })
+        }
         self.crmPanel = panel
         self.crmHost.addArrangedSubview(panel)
         self.crmButton.setTitle(self.crmText("Close"), for: .normal)

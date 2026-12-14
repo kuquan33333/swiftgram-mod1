@@ -224,6 +224,27 @@ extension CRMStore {
             return s.customers[i]
         }
     }
+    /// A confirmed native peer binding is a separate operation from editing
+    /// a name/username. A changed identity never inherits an earlier grant.
+    @discardableResult public func linkReviewedPeer(id: UUID, revision: Int, peerID: Int64, now: Date = Date()) throws -> CRMCustomer {
+        guard peerID != 0 else { throw CRMError.invalid }
+        return try locked {
+            var snapshot = try load()
+            guard let index = snapshot.customers.firstIndex(where: { $0.id == id }) else { throw CRMError.missing }
+            guard snapshot.customers[index].revision == revision else { throw CRMError.stale }
+            guard !snapshot.customers.contains(where: { $0.id != id && $0.peerID == peerID }) else { throw CRMError.duplicate }
+            var customer = snapshot.customers[index]
+            if customer.peerID == peerID { return customer }
+            customer.peerID = peerID
+            customer.consent = customer.consent.filter { $0.value.status == .revoked }
+            customer.revision += 1
+            customer.updatedAt = now
+            snapshot.customers[index] = customer
+            try save(snapshot)
+            return customer
+        }
+    }
+
     @discardableResult public func setConsent(id: UUID, revision: Int, purpose: String, consent: CRMConsent, now: Date = Date()) throws -> CRMCustomer {
         try locked {
             var s = try load()

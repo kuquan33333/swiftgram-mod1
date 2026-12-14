@@ -412,3 +412,14 @@
 
 "BusinessTools.MediaImporting" = "Đang nhập vào kho media cục bộ của tài khoản…";
 "BusinessTools.MediaRejected" = "Không nhập được";
+
+"BusinessCRM.ConsentEvidence" = "Bằng chứng đồng ý (nguồn/ngày)";
+"BusinessCRM.ConsentEvidenceRequired" = "Liên kết hội thoại đã xác minh và ghi bằng chứng khách đồng ý trước khi cấp quyền.";
+"BusinessCRM.LinkedPeer" = "Hội thoại đã liên kết";
+"BusinessCRM.LinkPreview" = "Xem trước liên kết hội thoại";
+"BusinessCRM.LinkConfirm" = "Xác nhận liên kết đã kiểm tra";
+"BusinessCRM.LinkSaveUsername" = "Lưu username của khách trước khi xem liên kết.";
+"BusinessCRM.LinkInvalid" = "Không xác minh được hội thoại hoặc bản xem trước đã cũ.";
+"BusinessCRM.LinkReview" = "Xác minh đúng khách cần liên kết";
+"BusinessCRM.LinkSafety" = "Đổi hội thoại sẽ xóa các quyền đã cấp cũ. Cần duyệt lại sự đồng ý.";
+"BusinessCRM.LinkDone" = "Đã lưu liên kết hội thoại.";

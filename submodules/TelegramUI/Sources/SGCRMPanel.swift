@@ -8,6 +8,10 @@ final class SGCRMPanel: UIStackView {
     private let allowed: () -> Bool
     private let text: (String) -> String
     var openChat: ((CRMCustomer) -> Void)?
+    var resolveLink: ((String, @escaping (Int64?, String?) -> Void) -> Void)?
+    private var reviewedLink: (customer: CRMCustomer, peerID: Int64)?
+    private let confirmLink = UIButton(type: .system)
+    private let consentEvidence = UITextField()
     private let query = UITextField()
     private let name = UITextField()
     private let username = UITextField()
@@ -60,7 +64,7 @@ final class SGCRMPanel: UIStackView {
         configure(deleteButton, key: "Delete", action: { [weak self] in self?.confirmDelete.isHidden = false })
         configure(confirmDelete, key: "ConfirmDelete", action: { [weak self] in self?.removeSelected() })
         self.addArrangedSubview(saveButton)
-        for (field, key) in [(purpose, "ConsentPurpose"), (historyInput, "HistoryNote")] {
+        for (field, key) in [(purpose, "ConsentPurpose"), (consentEvidence, "ConsentEvidence"), (historyInput, "HistoryNote")] {
             field.borderStyle = .roundedRect; field.font = .preferredFont(forTextStyle: .body)
             field.adjustsFontForContentSizeCategory = true; field.placeholder = text(key)
             field.accessibilityLabel = text(key)
@@ -77,6 +81,9 @@ final class SGCRMPanel: UIStackView {
             guard let self, let selection = self.selection else { self?.status.text = self?.text("SelectCustomer"); return }
             self.openChat?(selection)
         }))
+        self.addArrangedSubview(makeButton("LinkPreview", action: { [weak self] in self?.previewPeerLink() }))
+        configure(confirmLink, key: "LinkConfirm", action: { [weak self] in self?.confirmPeerLink() })
+        self.addArrangedSubview(confirmLink)
         configure(mergeButton, key: "Merge", action: { [weak self] in self?.mergeSelected() })
         self.addArrangedSubview(mergeButton)
         detail.numberOfLines = 0; detail.font = .preferredFont(forTextStyle: .footnote)
@@ -91,7 +98,7 @@ final class SGCRMPanel: UIStackView {
 
     func applyColors(primary: UIColor, accent: UIColor) {
         primaryColor = primary; accentColor = accent
-        for field in [query, name, username, phone, labels] { field.textColor = primary }
+        for field in [query, name, username, phone, labels, purpose, consentEvidence, historyInput] { field.textColor = primary }
         notes.textColor = primary; notes.layer.borderColor = primary.withAlphaComponent(0.3).cgColor
         status.textColor = primary
         for view in arrangedSubviews { (view as? UIButton)?.tintColor = accent; (view as? UILabel)?.textColor = primary }
@@ -115,6 +122,7 @@ final class SGCRMPanel: UIStackView {
         }); stage.showsMenuAsPrimaryAction = true
     }
     private func edit(_ customer: CRMCustomer?) {
+        reviewedLink = nil; confirmLink.isHidden = true; consentEvidence.text = nil
         selection = customer; name.text = customer?.name; username.text = customer?.username
         phone.text = customer?.phone; labels.text = customer?.labels.joined(separator: ", "); notes.text = customer?.notes ?? ""
         selectedStage = customer?.stage ?? .new; updateStage()
@@ -181,6 +189,7 @@ final class SGCRMPanel: UIStackView {
     private func renderDetail() {
         guard let customer = selection else { detail.text = nil; return }
         var lines: [String] = []
+        if let peer = customer.peerID { lines.append(text("LinkedPeer") + ": " + String(peer)) }
         if let followUp = customer.followUp {
             lines.append(text("FollowUp") + ": " + DateFormatter.localizedString(from: followUp, dateStyle: .medium, timeStyle: .short))
         }
@@ -215,19 +224,49 @@ final class SGCRMPanel: UIStackView {
             return
         }
         perform({ store in
-            let fresh = try store.customers()
-            guard let primary = fresh.first(where: { $0.id == selection.id }),
-                  let duplicate = fresh.first(where: { $0.id == candidate.id }) else { throw CRMError.invalid }
-            return try store.merge(primaryID: primary.id, duplicateID: duplicate.id,
-                                   primaryRevision: primary.revision, duplicateRevision: duplicate.revision)
+            return try store.merge(primaryID: selection.id, duplicateID: candidate.id,
+                                   primaryRevision: selection.revision, duplicateRevision: candidate.revision)
         }) { [weak self] merged in self?.edit(merged); self?.reload() }
     }
+    private func previewPeerLink() {
+        guard allowed(), !busy, let selected = selection, let resolve = resolveLink else { status.text = text("SelectCustomer"); return }
+        reviewedLink = nil; confirmLink.isHidden = true
+        let savedUsername = selected.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !savedUsername.isEmpty, (username.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == savedUsername else {
+            status.text = text("LinkSaveUsername"); return
+        }
+        let token = generation
+        resolve(savedUsername) { [weak self] peerID, displayName in
+            guard let self, self.allowed(), self.generation == token, !self.busy,
+                  self.selection == selected, (self.username.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == savedUsername else { return }
+            guard let peerID, let displayName else { self.status.text = self.text("LinkInvalid"); return }
+            self.reviewedLink = (selected, peerID)
+            self.confirmLink.isHidden = false
+            self.status.text = self.text("LinkReview") + ": " + displayName + " · " + String(peerID)
+                + "\n" + self.text("LinkSafety")
+        }
+    }
+
+    private func confirmPeerLink() {
+        guard allowed(), !busy, let reviewed = reviewedLink, selection == reviewed.customer,
+              (username.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == reviewed.customer.username.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            reviewedLink = nil; confirmLink.isHidden = true; status.text = text("LinkInvalid"); return
+        }
+        reviewedLink = nil; confirmLink.isHidden = true
+        perform({ try $0.linkReviewedPeer(id: reviewed.customer.id, revision: reviewed.customer.revision, peerID: reviewed.peerID) }) { [weak self] updated in
+            self?.edit(updated)
+            self?.status.text = self?.text("LinkDone")
+        }
+    }
+
     private func setConsent(granted: Bool) {
         guard allowed(), !busy, let selection else { status.text = text("SelectCustomer"); return }
         let purpose = (self.purpose.text ?? "campaign").trimmingCharacters(in: .whitespaces)
         guard !purpose.isEmpty else { return }
+        let evidence = (self.consentEvidence.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if granted && (selection.peerID == nil || evidence.isEmpty) { status.text = text("ConsentEvidenceRequired"); return }
         let consent = CRMConsent(status: granted ? .granted : .revoked,
-                                 evidence: granted ? "manual-grant" : "manual-revoke")
+                                 evidence: evidence.isEmpty ? "manual-revoke" : evidence)
         perform({ try $0.setConsent(id: selection.id, revision: selection.revision, purpose: purpose, consent: consent) }) { [weak self] updated in
             self?.edit(updated); self?.status.text = self?.text(granted ? "ConsentGranted" : "ConsentRevoked")
         }
