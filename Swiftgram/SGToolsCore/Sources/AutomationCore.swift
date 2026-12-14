@@ -83,6 +83,7 @@ public struct AutomationEngine {
         if event.isOutgoing { return .skip(.outgoing) }
         if event.isBot { return .skip(.bot) }
         if event.isService { return .skip(.service) }
+        if event.isGroup && rule.peerScope.isEmpty { return .skip(.groupScope) }
         if manualTakeoverPeers.contains(event.peerID) { return .skip(.manualTakeover) }
         if !rule.peerScope.isEmpty && !rule.peerScope.contains(event.peerID) { return .skip(.peerScope) }
         if let start = rule.quietStartHour, let end = rule.quietEndHour {

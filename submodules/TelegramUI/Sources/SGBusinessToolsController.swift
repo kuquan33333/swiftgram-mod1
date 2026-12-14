@@ -37,6 +37,8 @@ final class SGBusinessToolsController: ViewController {
     private let groupManaged = UIButton(type: .system)
     private let groupStatus = UILabel()
     private var groupDisposable: Disposable?
+    private var automationDisposable: Disposable?
+    private var automationEngine = AutomationEngine()
     private let aiHeading = UILabel()
     private let aiProvider = UISegmentedControl(items: ["OpenAI", "Gemini", "Claude", "DeepSeek", "API"])
     private let aiModel = UITextField()
@@ -172,7 +174,7 @@ final class SGBusinessToolsController: ViewController {
         })
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose(); self.aiTask?.cancel() }
+    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose(); self.automationDisposable?.dispose(); self.aiTask?.cancel() }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
 
@@ -247,6 +249,7 @@ final class SGBusinessToolsController: ViewController {
         self.killButton.addTarget(self, action: #selector(activateKillSwitch), for: .touchUpInside)
         self.purgeButton.addTarget(self, action: #selector(purgeAccountData), for: .touchUpInside)
         self.loadFlags()
+        self.startAutomationCoordinator()
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
         for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
@@ -1058,6 +1061,52 @@ final class SGBusinessToolsController: ViewController {
             self.inboxStatus.text = self.text("QuickReplySaved") + ": " + String(count)
         } catch { self.inboxStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
+    }
+
+    /// Foreground coordinator: real incoming messages from the native
+    /// state manager. Not dependent on the Tools tab being visible after
+    /// first load; gated by automation/inbox flags at event time.
+    func startAutomationCoordinator() {
+        guard self.automationDisposable == nil else { return }
+        self.automationDisposable = (self.context.account.stateManager.notificationMessages
+            |> deliverOnMainQueue).start(next: { [weak self] messageList in
+            guard let self else { return }
+            for (messages, _, _, _) in messageList {
+                for message in messages {
+                    self.handleIncomingMessage(message)
+                }
+            }
+        })
+    }
+    private func handleIncomingMessage(_ message: Message) {
+        guard message.flags.contains(.incoming) else { return }
+        let peerID = message.id.peerId.toInt64()
+        let messageID = Int64(message.id.id)
+        if self.moduleEnabled(.inbox) {
+            _ = try? self.inboxStore().recordInbound(peerID: peerID, messageID: messageID,
+                                                      at: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
+        }
+        guard self.moduleEnabled(.automation) else { return }
+        guard let rules = try? self.automationStore().rules().filter({ $0.enabled }) else { return }
+        let event = IncomingEvent(accountID: self.accountID, peerID: peerID, messageID: messageID,
+                                  text: message.text, isOutgoing: false,
+                                  isBot: false, isService: message.text.isEmpty, isGroup: message.id.peerId.namespace != Namespaces.Peer.CloudUser,
+                                  date: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
+        for rule in rules {
+            let decision = self.automationEngine.evaluate(rule: rule, event: event)
+            let outcome: String
+            switch decision {
+            case .reply(let text):
+                outcome = "reply"
+                let account = self.context.account
+                _ = enqueueMessages(account: account, peerId: message.id.peerId,
+                                    messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start()
+            case .aiDraftNeeded: outcome = "ai-draft"
+            case .tag(let tag): outcome = "tag:" + tag
+            case .skip(let reason): outcome = "skip:" + reason.rawValue
+            }
+            _ = try? self.automationStore().appendLog(AutomationLogEntry(ruleID: rule.id, peerID: peerID, outcome: outcome))
+        }
     }
 
     @objc private func syncInbox() {
