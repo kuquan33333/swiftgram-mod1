@@ -115,6 +115,22 @@ public final class CRMStore {
             try save(snapshot)
         }
     }
+    /// Confirm a reviewed offline CSV batch against the latest snapshot, atomically.
+    /// A duplicate introduced after preview rejects the entire batch; never merge or grant consent.
+    public func insertImported(_ customers: [CRMCustomer]) throws {
+        try locked {
+            var snapshot = try load()
+            guard customers.count <= Self.maximumCustomers - snapshot.customers.count else { throw CRMError.tooLarge }
+            guard customers.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
+            for customer in customers {
+                guard customer.revision == 0, customer.source == "csv", customer.peerID == nil, customer.consent.isEmpty else { throw CRMError.invalid }
+                let candidate = try customer.validated()
+                guard !snapshot.customers.contains(where: { $0.id == candidate.id || candidate.suggestsDuplicate(of: $0) }) else { throw CRMError.duplicate }
+                snapshot.customers.append(candidate)
+            }
+            if !customers.isEmpty { try save(snapshot) }
+        }
+    }
     @discardableResult public func update(_ customer: CRMCustomer, now: Date = Date()) throws -> CRMCustomer {
         try locked {
             guard customer.accountID == accountID else { throw CRMError.wrongAccount }
