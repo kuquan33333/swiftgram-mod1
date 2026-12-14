@@ -91,3 +91,9 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Content Studio core: draft/template/calendar/media refs/link/poll/buttons/preview, hashtag normalize, store account-scoped bounded.
 - UI: chọn provider, model/base URL/key (Keychain WhenUnlockedThisDeviceOnly), tạo draft qua URLSession có timeout/hủy khi đóng, lưu draft. Chưa test provider thật (không có key/cost approval), native QA deferred.
 - Test 38/38 Linux; UI parse OK.
+
+## Phase 6 (2026-12-14)
+- Audit: `enqueueMessages` native, scheduled messages server-side tồn tại; Story native qua PendingStoryManager/Stories (UI đầy đủ cần native QA).
+- Core `PublishCore`: plan đa đích kiểm tra quyền post/trùng/account, lịch immediate/serverScheduled/localQueue phân biệt rõ (local không hứa 24/7), job 1 item/đích với idempotency ổn định, Story eligibility Premium/boost/quyền, edit/delete/forward policy.
+- UI: đăng text lên @kênh/@nhóm công khai qua resolve + `enqueueMessages`. Đa đích UI, media/album, lịch UI, Story UI còn lại.
+- Test 40/40 Linux; UI parse OK; native QA deferred.

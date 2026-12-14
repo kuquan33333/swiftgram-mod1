@@ -249,3 +249,8 @@
 "BusinessTools.AIError" = "Yêu cầu AI thất bại.";
 "BusinessTools.AIDraftTitle" = "Bản nháp AI";
 "BusinessTools.AISaved" = "Đã lưu bản nháp. Chưa gửi đi đâu.";
+"BusinessTools.Publish" = "Đăng lên nhóm hoặc kênh";
+"BusinessTools.PublishDestination" = "@kenh hoặc @nhom";
+"BusinessTools.PublishNow" = "Đăng ngay";
+"BusinessTools.PublishInvalid" = "Nhập @username công khai và nội dung bài.";
+"BusinessTools.PublishQueued" = "Đã xếp hàng đăng lên";

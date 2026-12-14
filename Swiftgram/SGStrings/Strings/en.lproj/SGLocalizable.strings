@@ -457,3 +457,8 @@
 "BusinessTools.AIError" = "AI request failed.";
 "BusinessTools.AIDraftTitle" = "AI draft";
 "BusinessTools.AISaved" = "Draft saved. Nothing was sent.";
+"BusinessTools.Publish" = "Publish to group or channel";
+"BusinessTools.PublishDestination" = "@channel or @group";
+"BusinessTools.PublishNow" = "Publish now";
+"BusinessTools.PublishInvalid" = "Enter a public @username and post text.";
+"BusinessTools.PublishQueued" = "Post queued for";

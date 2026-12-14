@@ -49,6 +49,11 @@ final class SGBusinessToolsController: ViewController {
     private var aiTask: URLSessionDataTask?
     private var aiBusy = false
     private var aiOutput = ""
+    private let publishHeading = UILabel()
+    private let publishDestination = UITextField()
+    private let publishText = UITextView()
+    private let publishButton = UIButton(type: .system)
+    private let publishStatus = UILabel()
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -206,6 +211,25 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.numberOfLines = 0
         }
         self.aiProviderChanged()
+        self.publishHeading.font = .preferredFont(forTextStyle: .headline)
+        self.publishHeading.accessibilityTraits.insert(.header)
+        self.publishDestination.borderStyle = .roundedRect
+        self.publishDestination.font = .preferredFont(forTextStyle: .body)
+        self.publishDestination.adjustsFontForContentSizeCategory = true
+        self.publishDestination.autocorrectionType = .no
+        self.publishDestination.autocapitalizationType = .none
+        self.publishText.font = .preferredFont(forTextStyle: .body)
+        self.publishText.adjustsFontForContentSizeCategory = true
+        self.publishText.layer.borderWidth = 1
+        self.publishText.layer.cornerRadius = 8
+        self.publishText.heightAnchor.constraint(equalToConstant: 90).isActive = true
+        self.publishStatus.numberOfLines = 0
+        self.publishStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.publishStatus.adjustsFontForContentSizeCategory = true
+        self.publishButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.publishButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.publishButton.titleLabel?.numberOfLines = 0
+        self.publishButton.addTarget(self, action: #selector(publishPost), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged] {
@@ -226,7 +250,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -476,6 +500,18 @@ final class SGBusinessToolsController: ViewController {
         self.aiProvider.isEnabled = self.toolsActive && !self.aiBusy
         for field in [self.aiModel, self.aiBaseURL, self.aiKey] { field.isEnabled = self.toolsActive && !self.aiBusy }
         self.aiInput.isEditable = self.toolsActive && !self.aiBusy
+        self.publishHeading.text = self.text("Publish")
+        self.publishHeading.textColor = theme.list.itemPrimaryTextColor
+        self.publishDestination.placeholder = self.text("PublishDestination")
+        self.publishText.textColor = theme.list.itemPrimaryTextColor
+        self.publishText.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
+        self.publishStatus.textColor = theme.list.itemSecondaryTextColor
+        self.publishStatus.isHidden = self.publishStatus.text == nil
+        self.publishButton.tintColor = theme.list.itemAccentColor
+        self.publishButton.setTitle(self.text("PublishNow"), for: .normal)
+        self.publishButton.isEnabled = self.toolsActive
+        self.publishDestination.isEnabled = self.toolsActive
+        self.publishText.isEditable = self.toolsActive
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
@@ -628,6 +664,35 @@ final class SGBusinessToolsController: ViewController {
             self.aiStatus.text = self.text("AIError")
         }
         self.updateAccountTools()
+    }
+
+    @objc private func publishPost() {
+        guard self.toolsActive else { return }
+        let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, case .username(let name) = GroupLink.parse(self.publishDestination.text ?? "") else {
+            self.publishStatus.text = self.text("PublishInvalid")
+            self.updateAccountTools()
+            return
+        }
+        self.publishStatus.text = self.text("GroupChecking")
+        self.updateAccountTools()
+        self.groupDisposable?.dispose()
+        self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+            |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, self.toolsActive, case .result(let peer) = result else { return }
+            guard let peer else {
+                self.publishStatus.text = self.text("GroupNotFound")
+                self.updateAccountTools()
+                return
+            }
+            let account = self.context.account
+            self.groupDisposable = (enqueueMessages(account: account, peerId: peer.id, messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
+                |> deliverOnMainQueue).start(completed: { [weak self] in
+                guard let self else { return }
+                self.publishStatus.text = self.text("PublishQueued") + " " + peer.debugDisplayTitle
+                self.updateAccountTools()
+            })
+        })
     }
 
     @objc private func checkGroupLink() {
