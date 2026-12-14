@@ -11,8 +11,8 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | CRM-01 | panel consent evidence/follow-up/merge/open chat/review link | CRMStore revisioned binding and consent reset | explicit native peer review and confirmation | new regression added, not run | Implementation added; native QA and remaining requirements pending |
 | CRM-02 | mapping/import/export/backup/restore review | CSV/TXT/vCard/XLSX/ZIP and reviewed JSON restore | additive explicit confirmation, old grants not restored | two regression tests added, not run | Implementation added; native QA pending |
 | INB-01 | sync/status/quick reply | InboxStore dedupe | coordinator inbound | regression | Implemented |
-| GRP-01 | check/managed/create/invite/join/members/join-approval | GroupCore | native engine | unit | join list pending |
-| GRP-02 | welcome/moderation config | GroupConfigStore | partial | unit | Implementation pending |
+| GRP-01 | search, native info and join-request list | native permission checks | explicit native navigation; broader roster pending | source inspected, native QA not run | Implementation partial |
+| GRP-02 | native request administration handoff | existing InviteLinksUI | manual user decisions, server authorization | native QA pending | Implementation partial |
 | CNT-01 | separate local draft editor, open/edit/delete/template/media | ContentStore reviewed save/delete, account media library | local draft management; native media publishing pending | 2 regression tests added, not run | Implementation pending |
 | CNT-02 | local calendar date/time, remove plan, paginated dated entries | ContentStore | local planning only; native scheduling/repost pending | regression added, not run | Implementation pending |
 | STY-01 | local Story plan + explicit native personal Story editor | StoryPlanStore, native StoryCamera handoff | user-driven native upload path, draft transfer/channel eligibility pending | source inspected; native QA not run | Implementation partial |
@@ -64,3 +64,8 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 - Explicit account purge now includes StoryPlanStore, TakeoverStore, account metadata, and account-scoped AI/Bot Keychain entries. Keychain errors are reported rather than claiming complete success; native Telegram data and remote credentials/sessions are not revoked. Account lifecycle still requires app-level ownership and native logout/purge race testing. Legacy unscoped provider keys/shared media are not silently removed.
 - Story and takeover stores serialize reads/writes/purge and bound file reads. Story draft saves validate fields and size; reviewed delete API added. No new outgoing messaging capability.
 - PrivateExportFile exact blob e1cfa96c36370b2c3174ff77a5534e225b394788 compiled with swiftc -warnings-as-errors; isolated executable 9/9 checks passed. Added one purge and one export XCTest (full suite NOT RUN). iOS typecheck/QA pending. Git clone still fails DNS. No Actions/deployment.
+
+## Technical Lead: native group administration handoff (parent 7d9dcf3)
+- Added explicit native group/channel information and join-request list entry points. Uses existing InviteLinksUI.inviteRequestsController and SharedAccountContext.makePeerInfoController; TelegramUI BUILD already depends on InviteLinksUI. Locally checks membership and creator/invite admin rights before opening requests. The native UI/server handles actual authorization and user decisions. No new automated approval/invite workflow.
+- Group peer resolution callback now rechecks group module. channelsForStories list is labeled accurately, not advertised as all managed chats. All-group roster, private-link resolution, other group requirements and native integration QA remain pending.
+- Native signatures and rights checked against source at parent; iOS build/runtime not run. No Actions or deployment. Main untouched.

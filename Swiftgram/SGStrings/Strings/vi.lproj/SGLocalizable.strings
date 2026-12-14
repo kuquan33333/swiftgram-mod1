@@ -449,3 +449,9 @@
 
 "BusinessTools.PurgeLocalDone" = "Đã xóa dữ liệu cục bộ và thông tin xác thực lưu của tài khoản. Chưa thu hồi phiên hoặc khóa trên máy chủ."; 
 "BusinessTools.PurgeLocalPartial" = "Xóa cục bộ chưa hoàn tất. Có thể còn dữ liệu hoặc thông tin xác thực. Mở lại công cụ tài khoản và thử lại."; 
+
+"BusinessTools.GroupOpenRequests" = "Mở danh sách yêu cầu tham gia gốc";
+"BusinessTools.GroupOpenInfo" = "Mở thông tin nhóm/kênh";
+"BusinessTools.GroupAdminRequired" = "Cần là thành viên và có quyền quản trị lời mời của nhóm/kênh.";
+"BusinessTools.GroupStoryChannels" = "Kênh có thể dùng Story (không phải toàn bộ nhóm quản lý)";
+"BusinessTools.GroupNoStoryChannels" = "Không có kênh khả dụng cho Story.";

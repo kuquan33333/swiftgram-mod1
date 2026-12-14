@@ -11,6 +11,7 @@ import SGToolsCore
 import TelegramCore
 import SGProUI
 import LegacyMediaPickerUI
+import InviteLinksUI
 import Network
 import Security
 
@@ -91,6 +92,8 @@ final class SGBusinessToolsController: ViewController {
     private let groupJoin = UIButton(type: .system)
     private let groupMembers = UIButton(type: .system)
     private let groupJoinRequest = UIButton(type: .system)
+    private let groupOpenRequests = UIButton(type: .system)
+    private let groupOpenInfo = UIButton(type: .system)
     private let contentHeading = UILabel()
     private let contentTitle = UITextField()
     private let contentBody = UITextView()
@@ -616,7 +619,9 @@ final class SGBusinessToolsController: ViewController {
         self.groupJoinRequest.titleLabel?.numberOfLines = 0
         self.groupJoinRequest.addTarget(self, action: #selector(joinRequestTapped), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
-        for button in [self.groupCheck, self.groupManaged] {
+        self.groupOpenRequests.addTarget(self, action: #selector(openGroupRequests), for: .touchUpInside)
+        self.groupOpenInfo.addTarget(self, action: #selector(openGroupInfo), for: .touchUpInside)
+        for button in [self.groupCheck, self.groupManaged, self.groupOpenRequests, self.groupOpenInfo] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -1934,10 +1939,10 @@ final class SGBusinessToolsController: ViewController {
         self.groupSearch.isEnabled = self.toolsActive
         self.groupStatus.textColor = theme.list.itemSecondaryTextColor
         self.groupStatus.isHidden = self.groupStatus.text == nil
-        for (button, key) in [(self.groupCheck, "GroupCheck"), (self.groupManaged, "GroupManaged")] {
+        for (button, key) in [(self.groupCheck, "GroupCheck"), (self.groupManaged, "GroupStoryChannels"), (self.groupOpenRequests, "GroupOpenRequests"), (self.groupOpenInfo, "GroupOpenInfo")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.toolsActive
+            button.isEnabled = self.moduleEnabled(.group)
         }
         self.groupTitle.placeholder = self.text("GroupTitle")
         self.groupTitle.isEnabled = self.moduleEnabled(.group)
@@ -2309,7 +2314,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable?.dispose()
         self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
             |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, self.toolsActive, case .result(let peer) = result else { return }
+            guard let self, self.moduleEnabled(.group), case .result(let peer) = result else { return }
             guard let peer else {
                 self.groupStatus.text = self.text("GroupNotFound")
                 self.updateAccountTools()
@@ -2392,7 +2397,7 @@ final class SGBusinessToolsController: ViewController {
         [
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
-            [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest],
+            [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
@@ -2419,6 +2424,55 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func moduleBackTapped() {
         self.showModule(nil)
+    }
+
+    /// User-driven native administration for the currently resolved group.
+    /// The server retains final authorization; no approval runs in this tab.
+    @objc private func openGroupRequests() {
+        self.withSearchedPeer { [weak self] peer in
+            guard let self, self.moduleEnabled(.group) else { return }
+            let allowed: Bool
+            switch peer {
+            case let .channel(channel):
+                allowed = channel.participationStatus == .member &&
+                    (channel.flags.contains(.isCreator) || channel.adminRights?.rights.contains(.canInviteUsers) == true)
+            case let .group(group):
+                if group.membership != .Member || group.flags.contains(.deactivated) { allowed = false }
+                else {
+                    switch group.role {
+                    case .creator: allowed = true
+                    case let .admin(rights, _): allowed = rights.rights.contains(.canInviteUsers)
+                    case .member: allowed = false
+                    }
+                }
+            default: allowed = false
+            }
+            guard allowed else {
+                self.groupStatus.text = self.text("GroupAdminRequired")
+                self.updateAccountTools()
+                return
+            }
+            self.push(inviteRequestsController(context: self.context, peerId: peer.id))
+        }
+    }
+
+    @objc private func openGroupInfo() {
+        self.withSearchedPeer { [weak self] peer in
+            guard let self, self.moduleEnabled(.group) else { return }
+            switch peer {
+            case .channel, .group: break
+            default:
+                self.groupStatus.text = self.text("GroupInvalidLink")
+                self.updateAccountTools()
+                return
+            }
+            guard let controller = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
+                self.groupStatus.text = self.text("TasksUnavailable")
+                self.updateAccountTools()
+                return
+            }
+            self.push(controller)
+        }
     }
 
     @objc private func joinRequestTapped() {
@@ -2476,10 +2530,10 @@ final class SGBusinessToolsController: ViewController {
             |> deliverOnMainQueue).start(next: { [weak self] peers in
             guard let self, self.moduleEnabled(.group) else { return }
             if peers.isEmpty {
-                self.groupStatus.text = self.text("GroupNoneManaged")
+                self.groupStatus.text = self.text("GroupNoStoryChannels")
             } else {
                 let names = peers.prefix(20).map { $0.debugDisplayTitle }
-                self.groupStatus.text = self.text("GroupManagedCount") + ": " + String(peers.count) + "\n" + names.joined(separator: "\n")
+                self.groupStatus.text = self.text("GroupStoryChannels") + ": " + String(peers.count) + "\n" + names.joined(separator: "\n")
             }
             self.updateAccountTools()
         })

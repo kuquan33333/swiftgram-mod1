@@ -657,3 +657,9 @@
 
 "BusinessTools.PurgeLocalDone" = "Local account data and stored provider credentials erased. Remote sessions and keys are not revoked."; 
 "BusinessTools.PurgeLocalPartial" = "Local erase was incomplete. Some data or credentials may remain. Reopen account tools and retry."; 
+
+"BusinessTools.GroupOpenRequests" = "Open native join requests";
+"BusinessTools.GroupOpenInfo" = "Open group/channel information";
+"BusinessTools.GroupAdminRequired" = "Current group membership and invite administration rights are required.";
+"BusinessTools.GroupStoryChannels" = "Channels available for Stories (not all managed chats)";
+"BusinessTools.GroupNoStoryChannels" = "No channels available for Stories.";
