@@ -3,6 +3,15 @@ name: Build Modded IPA
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'QA scope'
+        type: choice
+        required: true
+        default: test_and_build
+        options:
+          - core_only
+          - native_tests
+          - test_and_build
       configuration:
         description: 'Build configuration'
         type: choice
@@ -10,14 +19,9 @@ on:
         options:
           - release_arm64
           - debug_arm64
-  push:
-    tags:
-      - 'v*'
-
-# Tag builds publish the IPA as a release, which needs write access to contents
-# (new repositories give GITHUB_TOKEN read-only access by default).
+# Upgrade branch: manual QA only. No push, PR, tag or scheduled runs.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -29,17 +33,6 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Check required secrets
-        env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: |
-          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
-            echo "::error::Missing TELEGRAM_API_ID / TELEGRAM_API_HASH repository secrets."
-            echo "::error::Create your own application at https://my.telegram.org/apps and add the two secrets in repo Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-
       - name: Checkout source
         uses: actions/checkout@v4
         with:
@@ -59,7 +52,35 @@ jobs:
           cp -R "$GITHUB_WORKSPACE" /Users/Shared/
           mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
 
+      - name: Run local preflight (localization, Swift syntax, core XCTest)
+        run: |
+          set -o pipefail
+          cd /Users/Shared/telegram-ios
+          python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee preflight.log
+
+      - name: Check required secrets for native build
+        if: inputs.mode != 'core_only'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          missing=0
+          if [ -z "$TELEGRAM_API_ID" ]; then
+            echo "::error::Missing TELEGRAM_API_ID repository secret."
+            missing=1
+          fi
+          if [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "::error::Missing TELEGRAM_API_HASH repository secret."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Add your own Telegram application credentials in repository Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
       - name: Restore Bazel cache
+        id: restore_bazel_cache
+        if: inputs.mode != 'core_only'
         uses: actions/cache/restore@v4
         with:
           path: /private/var/tmp/_bazel_containerhost
@@ -69,11 +90,13 @@ jobs:
             bazel-${{ runner.os }}-
 
       - name: Import fake codesigning certificates
+        if: inputs.mode != 'core_only'
         run: |
           cd /Users/Shared/telegram-ios
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
       - name: Generate build configuration
+        if: inputs.mode != 'core_only'
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -101,6 +124,7 @@ jobs:
           echo "Configuration written (bundle app.swiftgram.mod, fake team C67CF9S4VU)."
 
       - name: Run Business Suite tests
+        if: inputs.mode != 'core_only'
         run: |
           set -o pipefail
           cd /Users/Shared/telegram-ios
@@ -112,6 +136,7 @@ jobs:
             --target="//Swiftgram/SGToolsCore:SGToolsCoreTests" 2>&1 | tee test.log | tail -200
 
       - name: Build
+        if: inputs.mode == 'test_and_build'
         env:
           BUILD_CONFIG: ${{ inputs.configuration || 'release_arm64' }}
         run: |
@@ -136,13 +161,15 @@ jobs:
             --outputBuildArtifactsPath="build/artifacts" 2>&1 | tee build.log | tail -200
 
       - name: Save Bazel cache
-        if: always()
+        if: always() && steps.restore_bazel_cache.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /private/var/tmp/_bazel_containerhost
           key: bazel-${{ runner.os }}-${{ hashFiles('versions.json') }}-${{ github.sha }}
 
       - name: Collect artifacts
+        if: inputs.mode == 'test_and_build'
         run: |
           cd /Users/Shared/telegram-ios
           # Make.py --outputBuildArtifactsPath already placed Swiftgram.ipa (+DSYMs) here
@@ -153,6 +180,7 @@ jobs:
           fi
 
       - name: Upload IPA artifact
+        if: inputs.mode == 'test_and_build'
         uses: actions/upload-artifact@v4
         with:
           name: SwiftgramMod-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}
@@ -160,24 +188,22 @@ jobs:
             /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa
             /Users/Shared/telegram-ios/build/artifacts/Swiftgram.DSYMs.zip
           if-no-files-found: error
+          retention-days: 3
 
-      - name: Upload logs
-        if: always()
+      - name: Upload logs (optional; live job log remains available)
+        if: always() && inputs.mode != 'core_only'
+        id: log_artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: SwiftgramMod-logs-${{ github.run_number }}
           path: |
+            /Users/Shared/telegram-ios/preflight.log
             /Users/Shared/telegram-ios/test.log
             /Users/Shared/telegram-ios/build.log
           if-no-files-found: ignore
+          retention-days: 1
 
-      - name: Release (tag builds only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Swiftgram Mod ${{ env.APP_VERSION }} (${{ env.BUILD_NUMBER }})
-          files: |
-            /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Report optional log upload failure
+        if: always() && steps.log_artifact.outcome == 'failure'
+        run: echo '::warning::Log artifact upload failed; read the live job log. Check GitHub artifact storage quota.'

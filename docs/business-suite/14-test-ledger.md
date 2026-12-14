@@ -74,3 +74,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Read-only Task Center | 323 unique EN/VI keys, no parity mismatch | Static only; native integration NOT RUN |
 
 | 2026-12-14 | ToolsFlagsStore exact blob 5924045 | swiftc -warnings-as-errors, isolated 17 assertions | PASS 17/17; 2 FeatureStopTests added NOT RUN; native integration NOT RUN |
+
+| 2026-12-14 | GitHub Actions #2, 69af400 | macOS preflight: 80/80 XCTest, syntax parse, 328 EN/VI keys each, 184 direct calls | PASS core; native skipped (both secrets absent), optional artifact quota failure | https://github.com/kuquan33333/swiftgram-mod1/actions/runs/49289879124 |
