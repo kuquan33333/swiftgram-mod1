@@ -7,7 +7,7 @@ Baseline: `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca`. Branch: `upgrade/business-
 | 0 | Đặc tả/audit kiến trúc | Branch tạo từ baseline; docs; đọc file ở 01; environment probes ở 07; chưa build |
 | 1 | Implemented foundation; native integration pending | 09-phase1.md; local XCTest 6/6, syntax parse UI only |
 | 2 | Partial implementation; native QA and unsupported formats pending | 10-phase2.md; 11/11 XCTest on Linux |
-| 3 | Partial: CRM local core / CSV; no native integration | 11-phase3a.md; isolated 6/6 XCTest; 11-phase3b.md import transaction 3/3 |
+| 3 | Partial: CRM local core / CSV; no native integration | 11-phase3a.md; isolated 6/6 XCTest; 11-phase3b.md import transaction 3/3; 11-phase3c.md initial native panel, QA pending |
 | 4–9 | Chưa triển khai | Backlog 02/06 |
 | 10 | Chưa chạy | Actions và physical-device acceptance deferred |
 
@@ -49,3 +49,6 @@ See [11-phase3a.md](11-phase3a.md). CRM core and CSV preview/export added withou
 
 ## Phase 3B evidence — import transaction
 See [11-phase3b.md](11-phase3b.md). Atomic confirm-time revalidation added; isolated 3/3 XCTest. Native integration remains pending. No Actions.
+
+## Phase 3C evidence — native CRM panel
+See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validation pending. CSV picker/export, chat routing and inbox still pending. No Actions.

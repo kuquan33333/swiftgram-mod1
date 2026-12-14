@@ -394,3 +394,28 @@
 "BusinessTools.TestAccount" = "Test";
 "BusinessTools.ProductionAccount" = "Production";
 "BusinessTools.CurrentAccount" = "Current";
+
+/* Business Suite Phase 3B CRM */
+"BusinessCRM.Title" = "Customer CRM";
+"BusinessCRM.Close" = "Close CRM";
+"BusinessCRM.Search" = "Search customers";
+"BusinessCRM.Name" = "Customer name";
+"BusinessCRM.Username" = "Telegram username";
+"BusinessCRM.Phone" = "Phone (optional)";
+"BusinessCRM.Labels" = "Labels, separated by commas";
+"BusinessCRM.Notes" = "Notes";
+"BusinessCRM.Stage" = "Customer stage";
+"BusinessCRM.New" = "New customer";
+"BusinessCRM.Save" = "Save customer";
+"BusinessCRM.Delete" = "Delete customer";
+"BusinessCRM.ConfirmDelete" = "Confirm permanent deletion";
+"BusinessCRM.Loading" = "Loading CRM…";
+"BusinessCRM.Error" = "Operation could not be confirmed. Refresh before retrying; check the fields or stale data.";
+"BusinessCRM.Results" = "Customers found";
+"BusinessCRM.Previous" = "Previous page";
+"BusinessCRM.Next" = "Next page";
+"BusinessCRM.new" = "New";
+"BusinessCRM.lead" = "Lead";
+"BusinessCRM.consulting" = "Consulting";
+"BusinessCRM.purchased" = "Purchased";
+"BusinessCRM.vip" = "VIP";

@@ -19,6 +19,9 @@ final class SGBusinessToolsController: ViewController {
     private var accountsDisposable: Disposable?
     private var accounts: [AccountWithInfo] = []
     private var primaryID: Int64?
+    private let crmButton = UIButton(type: .system)
+    private let crmHost = UIStackView()
+    private var crmPanel: SGCRMPanel?
     private let accountHeading = UILabel()
     private let accountRows = UIStackView()
     private let accountSettings = UIButton(type: .system)
@@ -104,6 +107,11 @@ final class SGBusinessToolsController: ViewController {
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
         }
+        self.crmHost.axis = .vertical; self.crmHost.spacing = 12
+        self.crmButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.crmButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.crmButton.titleLabel?.numberOfLines = 0
+        self.crmButton.addTarget(self, action: #selector(toggleCRM), for: .touchUpInside)
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
         self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
@@ -117,7 +125,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.accountHeading, self.accountRows, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.accountHeading, self.accountRows, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -153,6 +161,40 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        self.closeCRM()
+    }
+
+    private func crmText(_ key: String) -> String {
+        i18n("BusinessCRM." + key, self.presentationData.strings.baseLanguageCode)
+    }
+
+    private func closeCRM() {
+        if let panel = self.crmPanel {
+            panel.clear()
+            self.crmHost.removeArrangedSubview(panel)
+            panel.removeFromSuperview()
+        }
+        self.crmPanel = nil
+        self.crmButton.setTitle(self.crmText("Title"), for: .normal)
+    }
+
+    @objc private func toggleCRM() {
+        guard self.toolsActive else { return }
+        if self.crmPanel != nil { self.closeCRM(); return }
+        let panel = SGCRMPanel(accountID: self.accountID, allowed: { [weak self] in
+            self?.toolsActive == true
+        }, text: { [weak self] key in
+            self?.crmText(key) ?? key
+        })
+        self.crmPanel = panel
+        self.crmHost.addArrangedSubview(panel)
+        self.crmButton.setTitle(self.crmText("Close"), for: .normal)
+        panel.applyColors(primary: self.presentationData.theme.list.itemPrimaryTextColor, accent: self.presentationData.theme.list.itemAccentColor)
+        panel.reload()
+    }
+
     @objc private func refreshSummary() {
         self.generation += 1
         let generation = self.generation
@@ -180,6 +222,11 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         let theme = self.presentationData.theme
+        if !self.toolsActive { self.closeCRM() }
+        self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
+        self.crmButton.tintColor = theme.list.itemAccentColor
+        self.crmButton.isEnabled = self.toolsActive
+        self.crmPanel?.applyColors(primary: theme.list.itemPrimaryTextColor, accent: theme.list.itemAccentColor)
         self.accountHeading.text = self.text("Accounts")
         self.accountHeading.textColor = theme.list.itemPrimaryTextColor
         for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
@@ -225,6 +272,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func switchAccount(_ id: Int64) {
         guard self.toolsActive, ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
+        self.closeCRM()
         self.pendingProxy = nil
         self.context.sharedContext.switchToAccount(id: info.account.id, fromSettingsController: nil, withChatListController: nil)
     }

@@ -186,3 +186,28 @@
 "BusinessTools.TestAccount" = "Thử nghiệm";
 "BusinessTools.ProductionAccount" = "Chính thức";
 "BusinessTools.CurrentAccount" = "Hiện tại";
+
+/* Business Suite Phase 3B CRM */
+"BusinessCRM.Title" = "Quản lý khách hàng CRM";
+"BusinessCRM.Close" = "Đóng CRM";
+"BusinessCRM.Search" = "Tìm khách hàng";
+"BusinessCRM.Name" = "Tên khách hàng";
+"BusinessCRM.Username" = "Tên người dùng Telegram";
+"BusinessCRM.Phone" = "Số điện thoại (không bắt buộc)";
+"BusinessCRM.Labels" = "Nhãn, phân cách bằng dấu phẩy";
+"BusinessCRM.Notes" = "Ghi chú";
+"BusinessCRM.Stage" = "Trạng thái khách";
+"BusinessCRM.New" = "Thêm khách hàng";
+"BusinessCRM.Save" = "Lưu khách hàng";
+"BusinessCRM.Delete" = "Xóa khách hàng";
+"BusinessCRM.ConfirmDelete" = "Xác nhận xóa vĩnh viễn";
+"BusinessCRM.Loading" = "Đang xử lý CRM…";
+"BusinessCRM.Error" = "Chưa xác nhận được thao tác. Hãy làm mới trước khi thử lại; kiểm tra các trường hoặc dữ liệu đã thay đổi.";
+"BusinessCRM.Results" = "Số khách tìm thấy";
+"BusinessCRM.Previous" = "Trang trước";
+"BusinessCRM.Next" = "Trang sau";
+"BusinessCRM.new" = "Khách mới";
+"BusinessCRM.lead" = "Tiềm năng";
+"BusinessCRM.consulting" = "Đang tư vấn";
+"BusinessCRM.purchased" = "Đã mua";
+"BusinessCRM.vip" = "VIP";

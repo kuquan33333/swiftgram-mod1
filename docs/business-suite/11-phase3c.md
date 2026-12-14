@@ -1,0 +1,8 @@
+# Phase 3C — Native local CRM panel (partial)
+
+Parent: 4caf504d0442229cb1172982e88d3ec237f13581. Date: 2026-12-14. Branch: upgrade/business-suite.
+
+- Added SGCRMPanel and a collapsible entry in the existing Business Tools controller. No edits to root navigation, other tabs, Postbox or native transport. Feature flag and current primary account guard reused. Data only loads on explicit open; new UI cleared/removed on disappear, account change or switch. A previously authorized in-flight local write can finish for its original account; stale UI callbacks ignored. No guarantee of logout purge or screenshot protection.
+- Basic local list (30 rows displayed per page; bounded snapshot read), explicit search, manual create/edit/delete (second confirmation), stage, username/phone, labels and notes. Async disk operations, optimistic revision guard, account-isolated CRMStore. No actual Telegram contact creation or messages. Local data file protection/backup exclusion requested by existing store; not verified on iOS. Use synthetic test data until native QA.
+- VI/EN localization, native UIKit controls, basic app theme colors. This is a functional initial panel, not final UI/UX. No chat routing, consent editor, follow-up, import/export picker, merge, inbox or XLSX/TXT/vCard yet.
+- Linux swiftc -frontend -parse SGCRMPanel.swift passed (syntax only); blob 4369fff28a6c2526405de7f33c3895b053645169. Parent edits made at unique anchors on verified source; native typecheck, integration, layout, theme, VoiceOver, keyboard and account/logout lifecycle untested. Verify in final native gate, do not mark Phase 3 complete. No Actions.
