@@ -135,17 +135,37 @@ public final class StoryPlanStore {
         try data.write(to: file, options: .atomic)
         #endif
     }
-    public func save(_ plan: StoryPlan) throws {
+    private func validate(_ plan: StoryPlan) throws {
         guard plan.accountID == accountID else { throw CRMError.wrongAccount }
         guard plan.caption.utf8.count <= 2048, [6, 12, 24, 48].contains(plan.durationHours),
               ["contacts", "closeFriends", "everyone", "selected"].contains(plan.privacy),
               plan.mediaRefs.count <= 10, plan.mediaRefs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 1024 && !$0.contains("/") && !$0.contains("\\") }),
               plan.link.map({ URL(string: $0)?.scheme == "https" }) ?? true else { throw CRMError.invalid }
+    }
+    public func save(_ plan: StoryPlan) throws {
+        try validate(plan)
         try locked {
             var plans = try readPlans()
             plans.removeAll { $0.id == plan.id }
             plans.append(plan)
             guard plans.count <= 200 else { throw CRMError.tooLarge }
+            try writePlans(plans)
+        }
+    }
+    public func saveReviewed(_ plan: StoryPlan, replacing baseline: StoryPlan?) throws {
+        try validate(plan)
+        guard baseline.map({ $0.accountID == accountID && $0.id == plan.id }) ?? true else { throw CRMError.wrongAccount }
+        try locked {
+            var plans = try readPlans()
+            let index = plans.firstIndex(where: { $0.id == plan.id })
+            if let baseline {
+                guard let index, plans[index] == baseline else { throw CRMError.stale }
+                plans[index] = plan
+            } else {
+                guard index == nil else { throw CRMError.duplicate }
+                guard plans.count < 200 else { throw CRMError.tooLarge }
+                plans.append(plan)
+            }
             try writePlans(plans)
         }
     }

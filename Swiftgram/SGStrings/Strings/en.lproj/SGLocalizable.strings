@@ -663,3 +663,13 @@
 "BusinessTools.GroupAdminRequired" = "Current group membership and invite administration rights are required.";
 "BusinessTools.GroupStoryChannels" = "Channels available for Stories (not all managed chats)";
 "BusinessTools.GroupNoStoryChannels" = "No channels available for Stories.";
+
+"BusinessTools.StoryNew" = "New local Story draft";
+"BusinessTools.StoryList" = "List local Story drafts";
+"BusinessTools.StoryAttach" = "Use current Content Studio media selection";
+"BusinessTools.StoryClearMedia" = "Remove media references from this draft";
+"BusinessTools.StoryUntitled" = "Story without caption";
+"BusinessTools.StoryUnsupportedCount" = "Other plans not editable here";
+"BusinessTools.StoryContacts" = "Contacts";
+"BusinessTools.StoryCloseFriends" = "Close friends";
+"BusinessTools.StoryEveryone" = "Everyone";

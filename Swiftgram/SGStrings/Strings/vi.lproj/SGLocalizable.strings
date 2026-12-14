@@ -455,3 +455,13 @@
 "BusinessTools.GroupAdminRequired" = "Cần là thành viên và có quyền quản trị lời mời của nhóm/kênh.";
 "BusinessTools.GroupStoryChannels" = "Kênh có thể dùng Story (không phải toàn bộ nhóm quản lý)";
 "BusinessTools.GroupNoStoryChannels" = "Không có kênh khả dụng cho Story.";
+
+"BusinessTools.StoryNew" = "Bản nháp Story cục bộ mới";
+"BusinessTools.StoryList" = "Danh sách bản nháp Story cục bộ";
+"BusinessTools.StoryAttach" = "Dùng media đang chọn trong Content Studio";
+"BusinessTools.StoryClearMedia" = "Bỏ liên kết media khỏi bản nháp";
+"BusinessTools.StoryUntitled" = "Story chưa có chú thích";
+"BusinessTools.StoryUnsupportedCount" = "Kế hoạch khác chưa sửa được tại đây";
+"BusinessTools.StoryContacts" = "Danh bạ";
+"BusinessTools.StoryCloseFriends" = "Bạn thân";
+"BusinessTools.StoryEveryone" = "Mọi người";

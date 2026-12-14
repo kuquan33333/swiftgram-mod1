@@ -122,6 +122,17 @@ final class SGBusinessToolsController: ViewController {
     private let storyCheck = UIButton(type: .system)
     private let storySave = UIButton(type: .system)
     private let storyOpen = UIButton(type: .system)
+    private let storyNew = UIButton(type: .system)
+    private let storyList = UIButton(type: .system)
+    private let storyNext = UIButton(type: .system)
+    private let storyAttach = UIButton(type: .system)
+    private let storyClearMedia = UIButton(type: .system)
+    private let storyDelete = UIButton(type: .system)
+    private let storyRows = UIStackView()
+    private var reviewedStory: StoryPlan?
+    private var storyMediaRefs: [String] = []
+    private var storyPage = 0
+    private var storyDeleteArmed = false
     var openNativeStory: (() -> Bool)?
     private let storyStatus = UILabel()
     private let campaignHeading = UILabel()
@@ -264,6 +275,10 @@ final class SGBusinessToolsController: ViewController {
         self.accountLabel.text = nil
         self.accountGroup.text = nil
         self.storyCaption.text = nil
+        self.reviewedStory = nil
+        self.storyMediaRefs = []
+        self.storyDeleteArmed = false
+        for view in self.storyRows.arrangedSubviews { self.storyRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.storyStatus.text = nil
         self.state = .disabled
         if self.isNodeLoaded {
@@ -504,7 +519,10 @@ final class SGBusinessToolsController: ViewController {
         self.storyStatus.numberOfLines = 0
         self.storyStatus.font = .preferredFont(forTextStyle: .footnote)
         self.storyStatus.adjustsFontForContentSizeCategory = true
-        for button in [self.storyCheck, self.storySave, self.storyOpen] {
+        self.storyRows.axis = .vertical
+        self.storyRows.spacing = 8
+        self.storyNext.isHidden = true
+        for button in [self.storyCheck, self.storySave, self.storyOpen, self.storyNew, self.storyList, self.storyNext, self.storyAttach, self.storyClearMedia, self.storyDelete] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -512,6 +530,12 @@ final class SGBusinessToolsController: ViewController {
         self.storyCheck.addTarget(self, action: #selector(checkStory), for: .touchUpInside)
         self.storySave.addTarget(self, action: #selector(saveStoryDraft), for: .touchUpInside)
         self.storyOpen.addTarget(self, action: #selector(openStoryComposer), for: .touchUpInside)
+        self.storyNew.addTarget(self, action: #selector(newStoryDraft), for: .touchUpInside)
+        self.storyList.addTarget(self, action: #selector(listStoryDrafts), for: .touchUpInside)
+        self.storyNext.addTarget(self, action: #selector(nextStoryPage), for: .touchUpInside)
+        self.storyAttach.addTarget(self, action: #selector(attachStoryMedia), for: .touchUpInside)
+        self.storyClearMedia.addTarget(self, action: #selector(clearStoryMedia), for: .touchUpInside)
+        self.storyDelete.addTarget(self, action: #selector(deleteStoryDraft), for: .touchUpInside)
         self.campaignHeading.font = .preferredFont(forTextStyle: .headline)
         self.campaignHeading.accessibilityTraits.insert(.header)
         self.campaignPurpose.borderStyle = .roundedRect
@@ -1142,8 +1166,9 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func currentStoryPlan() -> StoryPlan {
-        var plan = StoryPlan(accountID: self.accountID)
+        var plan = self.reviewedStory ?? StoryPlan(accountID: self.accountID)
         plan.caption = self.storyCaption.text ?? ""
+        plan.mediaRefs = self.storyMediaRefs
         plan.privacy = ["contacts", "closeFriends", "everyone"][max(0, min(2, self.storyPrivacy.selectedSegmentIndex))]
         plan.durationHours = [6, 12, 24, 48][max(0, min(3, self.storyDuration.selectedSegmentIndex))]
         return plan
@@ -1174,15 +1199,104 @@ final class SGBusinessToolsController: ViewController {
             self.updateAccountTools()
         }
     }
+    private func storyStore() throws -> StoryPlanStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
+        return StoryPlanStore(directory: directory, accountID: self.accountID)
+    }
     @objc private func saveStoryDraft() {
-        guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
         let plan = self.currentStoryPlan()
-        var fullPlan = plan
-        fullPlan.mediaRefs = self.contentMediaRefs
         do {
-            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
-            try StoryPlanStore(directory: directory, accountID: self.accountID).save(fullPlan)
-            self.storyStatus.text = self.text("StorySaved")
+            try self.storyStore().saveReviewed(plan, replacing: self.reviewedStory)
+            self.reviewedStory = plan
+            self.storyDeleteArmed = false
+            self.storyStatus.text = self.text("StorySaved") + "\n" + self.text("StoryManualHandoff")
+        } catch { self.storyStatus.text = self.text("ContentReviewError") }
+        self.updateAccountTools()
+    }
+    @objc private func newStoryDraft() {
+        guard self.moduleEnabled(.story) else { return }
+        self.reviewedStory = nil
+        self.storyMediaRefs = []
+        self.storyDeleteArmed = false
+        self.storyCaption.text = nil
+        self.storyPrivacy.selectedSegmentIndex = 0
+        self.storyDuration.selectedSegmentIndex = 2
+        self.storyStatus.text = self.text("StoryManualHandoff")
+        self.updateAccountTools()
+    }
+    @objc private func attachStoryMedia() {
+        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
+        self.storyMediaRefs = self.contentMediaRefs
+        self.storyStatus.text = self.text("ContentMediaCount") + ": " + String(self.storyMediaRefs.count)
+        self.updateAccountTools()
+    }
+    @objc private func clearStoryMedia() {
+        guard self.moduleEnabled(.story) else { return }
+        self.storyMediaRefs = []
+        self.storyStatus.text = self.text("ContentMediaCount") + ": 0"
+        self.updateAccountTools()
+    }
+    @objc private func deleteStoryDraft() {
+        guard self.moduleEnabled(.story), let reviewed = self.reviewedStory else { return }
+        if !self.storyDeleteArmed {
+            self.storyDeleteArmed = true
+            self.storyStatus.text = self.text("ContentDeleteReview")
+            self.updateAccountTools()
+            return
+        }
+        self.storyDeleteArmed = false
+        do {
+            try self.storyStore().deleteReviewed(reviewed)
+            self.newStoryDraft()
+            self.listStoryDrafts()
+        } catch { self.storyStatus.text = self.text("ContentReviewError") }
+        self.updateAccountTools()
+    }
+    @objc private func nextStoryPage() {
+        guard self.moduleEnabled(.story) else { return }
+        self.storyPage += 1
+        self.listStoryDrafts()
+    }
+    @objc private func listStoryDrafts() {
+        guard self.moduleEnabled(.story) else { return }
+        for view in self.storyRows.arrangedSubviews { self.storyRows.removeArrangedSubview(view); view.removeFromSuperview() }
+        self.storyNext.isHidden = true
+        do {
+            let all = try self.storyStore().load()
+            let privacy = ["contacts", "closeFriends", "everyone"]
+            let durations = [6, 12, 24, 48]
+            let plans = Array(all.reversed().filter { $0.peerID == nil && privacy.contains($0.privacy) && durations.contains($0.durationHours) })
+            let pages = max(1, (plans.count + 19) / 20)
+            self.storyPage %= pages
+            let lower = self.storyPage * 20
+            for plan in plans[lower..<min(plans.count, lower + 20)] {
+                let button = UIButton(type: .system)
+                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                button.titleLabel?.adjustsFontForContentSizeCategory = true
+                button.titleLabel?.numberOfLines = 0
+                button.contentHorizontalAlignment = .leading
+                button.tintColor = self.presentationData.theme.list.itemAccentColor
+                let caption = plan.caption.isEmpty ? self.text("StoryUntitled") : String(plan.caption.prefix(80))
+                button.setTitle(caption + " · " + String(plan.mediaRefs.count), for: .normal)
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, self.moduleEnabled(.story), let privacyIndex = privacy.firstIndex(of: plan.privacy),
+                          let durationIndex = durations.firstIndex(of: plan.durationHours) else { return }
+                    self.reviewedStory = plan
+                    self.storyDeleteArmed = false
+                    self.storyCaption.text = plan.caption
+                    self.storyPrivacy.selectedSegmentIndex = privacyIndex
+                    self.storyDuration.selectedSegmentIndex = durationIndex
+                    self.storyMediaRefs = plan.mediaRefs
+                    self.storyStatus.text = self.text("StoryManualHandoff")
+                    self.updateAccountTools()
+                }, for: .touchUpInside)
+                self.storyRows.addArrangedSubview(button)
+            }
+            self.storyNext.isHidden = pages <= 1
+            self.storyStatus.text = self.text("StoryList") + ": " + String(plans.count)
+                + " · " + String(self.storyPage + 1) + "/" + String(pages)
+                + "\n" + self.text("StoryUnsupportedCount") + ": " + String(all.count - plans.count)
         } catch { self.storyStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
@@ -2037,15 +2151,22 @@ final class SGBusinessToolsController: ViewController {
         self.storyCaption.placeholder = self.text("StoryCaption")
         self.storyCaption.isEnabled = self.moduleEnabled(.story)
         self.storyPrivacy.isEnabled = self.moduleEnabled(.story)
+        self.storyPrivacy.setTitle(self.text("StoryContacts"), forSegmentAt: 0)
+        self.storyPrivacy.setTitle(self.text("StoryCloseFriends"), forSegmentAt: 1)
+        self.storyPrivacy.setTitle(self.text("StoryEveryone"), forSegmentAt: 2)
         self.storyDuration.isEnabled = self.moduleEnabled(.story)
+        self.storyRows.isUserInteractionEnabled = self.moduleEnabled(.story)
         self.storyStatus.textColor = theme.list.itemSecondaryTextColor
         self.storyStatus.isHidden = self.storyStatus.text == nil
-        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative")] {
+        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative"), (self.storyNew, "StoryNew"), (self.storyList, "StoryList"), (self.storyNext, "ContentNext"), (self.storyAttach, "StoryAttach"), (self.storyClearMedia, "StoryClearMedia"), (self.storyDelete, self.storyDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.story)
         }
         self.storyOpen.isEnabled = self.moduleEnabled(.story) && self.openNativeStory != nil
+        self.storyDelete.isHidden = self.reviewedStory == nil
+        self.storyAttach.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && !self.contentMediaRefs.isEmpty
+        self.storyClearMedia.isHidden = self.storyMediaRefs.isEmpty
         self.campaignHeading.text = self.text("Campaign")
         self.campaignHeading.textColor = theme.list.itemPrimaryTextColor
         self.campaignPurpose.placeholder = self.text("CampaignPurpose")
@@ -2398,7 +2519,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyOpen, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],

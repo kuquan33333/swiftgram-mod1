@@ -107,3 +107,7 @@ HEAD fe4b50f, 58/58. Dashboard module screens, account gate wiring automation, t
 - Added explicit native group/channel information and join-request list entry points. Uses existing InviteLinksUI.inviteRequestsController and SharedAccountContext.makePeerInfoController; TelegramUI BUILD already depends on InviteLinksUI. Locally checks membership and creator/invite admin rights before opening requests. The native UI/server handles actual authorization and user decisions. No new automated approval/invite workflow.
 - Group peer resolution callback now rechecks group module. channelsForStories list is labeled accurately, not advertised as all managed chats. All-group roster, private-link resolution, other group requirements and native integration QA remain pending.
 - Native signatures and rights checked against source at parent; iOS build/runtime not run. No Actions or deployment. Main untouched.
+
+## Technical Lead: reviewed local Story draft management (parent 4897b13)
+- Added local personal Story draft create/open/edit/delete with reviewed snapshot equality, pagination, separate media references, explicit attach/clear from Content Studio, localized privacy labels and count of plans not editable in this screen. Native Story handoff remains user-driven; no automatic transfer or posting. Existing files retained on draft deletion. Channel plans and selected-recipient privacy are not silently converted.
+- Added StoryReviewTests (one XCTest, not run here); full suite and native typecheck/build/device QA still pending. Main unchanged; no Actions.
