@@ -123,6 +123,8 @@ final class SGBusinessToolsController: ViewController {
     private let ruleReply = UITextField()
     private let ruleCreate = UIButton(type: .system)
     private let ruleTest = UIButton(type: .system)
+    private let ruleList = UIButton(type: .system)
+    private let ruleDelete = UIButton(type: .system)
     private let backupPreview = UIButton(type: .system)
     private let quickReplyTitle = UITextField()
     private let quickReplyText = UITextField()
@@ -438,6 +440,13 @@ final class SGBusinessToolsController: ViewController {
         self.botDetach.addTarget(self, action: #selector(detachBot), for: .touchUpInside)
         self.ruleCreate.addTarget(self, action: #selector(createKeywordRule), for: .touchUpInside)
         self.ruleTest.addTarget(self, action: #selector(testKeywordRule), for: .touchUpInside)
+        for button in [self.ruleList, self.ruleDelete] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.ruleList.addTarget(self, action: #selector(listRules), for: .touchUpInside)
+        self.ruleDelete.addTarget(self, action: #selector(deleteLatestRule), for: .touchUpInside)
         for field in [self.quickReplyTitle, self.quickReplyText] {
             field.borderStyle = .roundedRect
             field.font = .preferredFont(forTextStyle: .body)
@@ -508,7 +517,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -1110,6 +1119,19 @@ final class SGBusinessToolsController: ViewController {
         } catch { self.botStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
+    @objc private func listRules() {
+        guard self.moduleEnabled(.automation) else { return }
+        let rules = (try? self.automationStore().rules()) ?? []
+        self.automationStatus.text = rules.isEmpty ? self.text("RuleNone")
+            : rules.map { ($0.enabled ? "● " : "○ ") + $0.name }.joined(separator: "\n")
+        self.updateAccountTools()
+    }
+    @objc private func deleteLatestRule() {
+        guard self.moduleEnabled(.automation),
+              let rule = try? self.automationStore().rules().last else { return }
+        _ = try? self.automationStore().deleteRule(id: rule.id)
+        self.listRules()
+    }
     @objc private func testKeywordRule() {
         guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         do {
@@ -1601,7 +1623,7 @@ final class SGBusinessToolsController: ViewController {
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.bot)
         }
-        for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest")] {
+        for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest"), (self.ruleList, "RuleList"), (self.ruleDelete, "RuleDelete")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.automation)
