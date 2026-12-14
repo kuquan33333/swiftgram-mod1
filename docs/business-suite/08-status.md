@@ -147,3 +147,6 @@ Automation scope đóng mặc định + isBot thật + auto-tag CRM + AI draft t
 
 ## 2026-12-14 tối
 HEAD 213293f, 57/57. CRM backup, takeover bền, cancel theo item.
+
+## Dashboard module screens
+Nav mở màn hình module riêng (chỉ hiện nhóm đó + nút quay lại), không còn anchor cuộn. HEAD 1668241, 57/57.
