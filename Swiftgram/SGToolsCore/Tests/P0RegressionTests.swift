@@ -135,3 +135,10 @@ extension P0RegressionTests {
         XCTAssertTrue(gate.allows(accountID: 1))
     }
 }
+extension P0RegressionTests {
+    func testPollValidation() {
+        XCTAssertTrue(PollPlan(question: "Q?", options: ["A", "B"]).isValid)
+        XCTAssertFalse(PollPlan(question: "", options: ["A", "B"]).isValid)
+        XCTAssertFalse(PollPlan(question: "Q?", options: ["A"]).isValid)
+    }
+}

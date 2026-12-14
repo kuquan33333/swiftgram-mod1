@@ -132,3 +132,15 @@ public final class StoryPlanStore {
         return plans
     }
 }
+
+public struct PollPlan: Codable, Equatable {
+    public var question: String
+    public var options: [String]
+    public var allowsMultiple: Bool = false
+    public init(question: String, options: [String]) { self.question = question; self.options = options }
+    public var isValid: Bool {
+        !question.trimmingCharacters(in: .whitespaces).isEmpty && question.count <= 300
+            && (2...10).contains(options.count)
+            && options.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0.count <= 100 }
+    }
+}
