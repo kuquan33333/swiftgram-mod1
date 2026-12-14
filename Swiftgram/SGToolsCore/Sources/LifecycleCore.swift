@@ -69,9 +69,10 @@ public enum AccountLifecycle {
         public var groups: URL
         public var aiUsage: URL
         public var media: URL?
-        public init(ledger: URL, crm: URL, inbox: URL, content: URL, automation: URL, groups: URL, aiUsage: URL, media: URL? = nil) {
+        public var metadata: URL?
+        public init(ledger: URL, crm: URL, inbox: URL, content: URL, automation: URL, groups: URL, aiUsage: URL, media: URL? = nil, metadata: URL? = nil) {
             self.ledger = ledger; self.crm = crm; self.inbox = inbox; self.content = content
-            self.automation = automation; self.groups = groups; self.aiUsage = aiUsage; self.media = media
+            self.automation = automation; self.groups = groups; self.aiUsage = aiUsage; self.media = media; self.metadata = metadata
         }
     }
     /// After the execution owner has stopped, record uncertainty and stop
@@ -86,6 +87,9 @@ public enum AccountLifecycle {
         try InboxStore(directory: directories.inbox, accountID: accountID).purgeAccount()
         try ContentStore(directory: directories.content, accountID: accountID).purgeAccount()
         try AutomationStore(directory: directories.automation, accountID: accountID).purgeAccount()
+        try TakeoverStore(directory: directories.automation, accountID: accountID).purgeAccount()
+        try StoryPlanStore(directory: directories.content, accountID: accountID).purgeAccount()
+        if let metadata = directories.metadata { try ToolsAccountMetaStore(directory: metadata).remove(accountID: accountID) }
         try GroupConfigStore(directory: directories.groups, accountID: accountID).purgeAccount()
         if let media = directories.media {
             try AccountMediaLibrary(base: media, accountID: accountID).purge()

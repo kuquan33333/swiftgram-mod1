@@ -103,19 +103,31 @@ public enum PostEditPolicy {
 }
 
 public final class StoryPlanStore {
+    private static let lock = NSLock()
     private let file: URL
     public let accountID: Int64
     public init(directory: URL, accountID: Int64) {
         self.accountID = accountID
         self.file = directory.appendingPathComponent("story-plans-\(accountID).json")
     }
-    public func save(_ plan: StoryPlan) throws {
-        guard plan.accountID == accountID else { throw CRMError.wrongAccount }
-        var plans = try load()
-        plans.removeAll { $0.id == plan.id }
-        plans.append(plan)
-        guard plans.count <= 200 else { throw CRMError.tooLarge }
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        Self.lock.lock(); defer { Self.lock.unlock() }; return try body()
+    }
+    private func readPlans() throws -> [StoryPlan] {
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: file) }
+        catch let e as NSError where e.domain == NSCocoaErrorDomain && (e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError) { return [] }
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: 1024 * 1024 + 1) ?? Data()
+        guard data.count <= 1024 * 1024 else { throw CRMError.tooLarge }
+        let plans = try JSONDecoder().decode([StoryPlan].self, from: data)
+        guard plans.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
+        guard plans.count <= 200, Set(plans.map(\.id)).count == plans.count else { throw CRMError.invalid }
+        return plans
+    }
+    private func writePlans(_ plans: [StoryPlan]) throws {
         let data = try JSONEncoder().encode(plans)
+        guard data.count <= 1024 * 1024 else { throw CRMError.tooLarge }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
         try data.write(to: file, options: [.atomic, .completeFileProtection])
@@ -123,13 +135,34 @@ public final class StoryPlanStore {
         try data.write(to: file, options: .atomic)
         #endif
     }
-    public func load() throws -> [StoryPlan] {
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        let data = try Data(contentsOf: file)
-        guard data.count <= 1024 * 1024 else { throw CRMError.tooLarge }
-        let plans = try JSONDecoder().decode([StoryPlan].self, from: data)
-        guard plans.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
-        return plans
+    public func save(_ plan: StoryPlan) throws {
+        guard plan.accountID == accountID else { throw CRMError.wrongAccount }
+        guard plan.caption.utf8.count <= 2048, [6, 12, 24, 48].contains(plan.durationHours),
+              ["contacts", "closeFriends", "everyone", "selected"].contains(plan.privacy),
+              plan.mediaRefs.count <= 10, plan.mediaRefs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 1024 && !$0.contains("/") && !$0.contains("\\") }),
+              plan.link.map({ URL(string: $0)?.scheme == "https" }) ?? true else { throw CRMError.invalid }
+        try locked {
+            var plans = try readPlans()
+            plans.removeAll { $0.id == plan.id }
+            plans.append(plan)
+            guard plans.count <= 200 else { throw CRMError.tooLarge }
+            try writePlans(plans)
+        }
+    }
+    public func load() throws -> [StoryPlan] { try locked { try readPlans() } }
+    public func deleteReviewed(_ plan: StoryPlan) throws {
+        guard plan.accountID == accountID else { throw CRMError.wrongAccount }
+        try locked {
+            var plans = try readPlans()
+            guard let index = plans.firstIndex(where: { $0.id == plan.id }), plans[index] == plan else { throw CRMError.stale }
+            plans.remove(at: index)
+            try writePlans(plans)
+        }
+    }
+    public func purgeAccount() throws {
+        try locked {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
     }
 }
 

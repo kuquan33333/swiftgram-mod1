@@ -23,7 +23,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | AUT-02 | cloud receiver mẫu | worker.js | chưa deploy | — | Implementation pending |
 | JOB-01 | task pause/cancel/retry/export | two-phase ledger cancellation | worker confirmation and receipt/retry pending | regression prior | Implementation pending |
 | ANL-01 | analytics CSV | AnalyticsSummary | ledger thật | unit | Implemented |
-| SEC-01 | Security controls, reachable kill switch | flags, account invalidation, account-scoped provider keys | local stop and stale provider callback guard | native QA pending | Implementation pending: all worker/callback coverage, purge |
+| SEC-01 | flags, kill switch, explicit erase | account gate, protected export, account-scoped cleanup | controller-level stop + local purge, native lifecycle incomplete | 9 isolated export checks pass; full suite/native pending | Implementation partial |
 
 ## Independent audit checkpoint after 1f53cdb
 - Native UI static fixes: corrected nonexistent scrollView reference and mixed UILabel/UIView list; module section containers now hide/show as a whole (not separate status labels), dashboard starts with sections hidden, Security includes flags and purge, emergency stop remains visible. This is still one native controller, not separate navigation controllers.
@@ -58,3 +58,9 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 
 ## Technical Lead: native Story editor handoff (parent 6e1d030)
 - Business Suite opens the existing TelegramRootController.openStoryCamera with explicit personal target and native transition coordinator; the user selects media and confirms posting in Telegram. Existing native upload pipeline is reused, not modified. Local plans are not automatically transferred. Local preliminary checks use context.isPremium and do not infer channel permissions from channel count. Channel selection/rights, local draft transfer, native receipt and device QA remain pending. Native typecheck/build not run; no Actions. Main untouched.
+
+## Technical Lead: private export and local erasure coverage (parent 26ba629)
+- CRM JSON/CSV/XLSX and Analytics CSV use per-export UUID directories, protected iOS writes, cleanup on share completion, and cleanup when a CRM export result can no longer be presented. Copies saved by the user and orphan exports after a crash are not automatically erased.
+- Explicit account purge now includes StoryPlanStore, TakeoverStore, account metadata, and account-scoped AI/Bot Keychain entries. Keychain errors are reported rather than claiming complete success; native Telegram data and remote credentials/sessions are not revoked. Account lifecycle still requires app-level ownership and native logout/purge race testing. Legacy unscoped provider keys/shared media are not silently removed.
+- Story and takeover stores serialize reads/writes/purge and bound file reads. Story draft saves validate fields and size; reviewed delete API added. No new outgoing messaging capability.
+- PrivateExportFile exact blob e1cfa96c36370b2c3174ff77a5534e225b394788 compiled with swiftc -warnings-as-errors; isolated executable 9/9 checks passed. Added one purge and one export XCTest (full suite NOT RUN). iOS typecheck/QA pending. Git clone still fails DNS. No Actions/deployment.

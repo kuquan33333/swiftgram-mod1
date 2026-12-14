@@ -58,3 +58,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Technical Lead local Content Studio | ContentReviewTests (2 XCTest) | Added, NOT RUN; native UI not typechecked |
 
 | 2026-12-14 | Native Story handoff | AccountContext interface + TelegramRootController call path reviewed | Native typecheck/build/device QA NOT RUN |
+
+| 2026-12-14 | PrivateExportFile exact blob e1cfa96 | swiftc -warnings-as-errors PrivateExportFile.swift main.swift; execute | 9/9 isolated checks PASS; 2 new XCTest cases not run in full suite |

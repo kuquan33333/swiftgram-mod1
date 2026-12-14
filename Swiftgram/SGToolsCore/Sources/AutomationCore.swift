@@ -275,28 +275,45 @@ private extension UInt8 {
 
 /// Persistent manual-takeover peers per account (survives restart).
 public final class TakeoverStore {
+    private static let lock = NSLock()
     private let file: URL
     public let accountID: Int64
     public init(directory: URL, accountID: Int64) {
         self.accountID = accountID
         self.file = directory.appendingPathComponent("takeover-\(accountID).json")
     }
-    public func peers() throws -> Set<Int64> {
-        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        let data = try Data(contentsOf: file)
-        guard data.count <= 256 * 1024 else { throw CRMError.tooLarge }
-        return Set(try JSONDecoder().decode([Int64].self, from: data))
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        Self.lock.lock(); defer { Self.lock.unlock() }; return try body()
     }
+    private func readPeers() throws -> Set<Int64> {
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: file) }
+        catch let e as NSError where e.domain == NSCocoaErrorDomain && (e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError) { return [] }
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: 256 * 1024 + 1) ?? Data()
+        guard data.count <= 256 * 1024 else { throw CRMError.tooLarge }
+        let peers = try JSONDecoder().decode([Int64].self, from: data)
+        guard peers.count <= 10000 else { throw CRMError.tooLarge }
+        return Set(peers)
+    }
+    public func peers() throws -> Set<Int64> { try locked { try readPeers() } }
     public func set(_ peerID: Int64, takenOver: Bool) throws {
-        var current = try peers()
-        if takenOver { current.insert(peerID) } else { current.remove(peerID) }
-        guard current.count <= 10000 else { throw CRMError.tooLarge }
-        let data = try JSONEncoder().encode(Array(current).sorted())
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        #if os(iOS)
-        try data.write(to: file, options: [.atomic, .completeFileProtection])
-        #else
-        try data.write(to: file, options: .atomic)
-        #endif
+        try locked {
+            var current = try readPeers()
+            if takenOver { current.insert(peerID) } else { current.remove(peerID) }
+            guard current.count <= 10000 else { throw CRMError.tooLarge }
+            let data = try JSONEncoder().encode(Array(current).sorted())
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #if os(iOS)
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: file, options: .atomic)
+            #endif
+        }
+    }
+    public func purgeAccount() throws {
+        try locked {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
     }
 }

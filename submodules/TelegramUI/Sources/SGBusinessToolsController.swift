@@ -258,6 +258,10 @@ final class SGBusinessToolsController: ViewController {
         for view in self.contentDraftRows.arrangedSubviews { self.contentDraftRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.pendingProxies.removeAll()
         self.proxyTestResults.removeAll()
+        self.accountLabel.text = nil
+        self.accountGroup.text = nil
+        self.storyCaption.text = nil
+        self.storyStatus.text = nil
         self.state = .disabled
         if self.isNodeLoaded {
             self.closeCRM()
@@ -895,11 +899,10 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func backupCRM() {
         guard self.moduleEnabled(.crm), let data = try? self.crmStore().backupData() else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("crm-backup-" + UUID().uuidString + ".json")
         do {
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            let url = try PrivateExportFile.create(data, fileExtension: "json")
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            share.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url) }
+            share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
             self.present(share, in: .window(.root))
         } catch {
             self.crmStatus.text = self.crmText("Error")
@@ -920,20 +923,23 @@ final class SGBusinessToolsController: ViewController {
                 let customers = try store.customers()
                 let data = xlsx ? try CRMImport.exportXLSX(customers, accountID: accountID)
                                 : try CRMCSV.export(customers, accountID: accountID)
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(xlsx ? "crm-export.xlsx" : "crm-export.csv")
-                try data.write(to: url, options: .atomic)
-                fileURL = url
+                fileURL = try PrivateExportFile.create(data, fileExtension: xlsx ? "xlsx" : "csv")
             } catch { fileURL = nil }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self else {
+                    if let fileURL { try? PrivateExportFile.remove(fileURL) }
+                    return
+                }
                 self.crmBusy = false
                 self.updateAccountTools()
                 guard self.moduleEnabled(.crm), let fileURL else {
+                    if let fileURL { try? PrivateExportFile.remove(fileURL) }
                     self.crmStatus.text = self.crmText("Error")
                     self.updateAccountTools()
                     return
                 }
                 let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+                share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(fileURL) }
                 self.present(share, in: .window(.root))
             }
         }
@@ -1352,9 +1358,9 @@ final class SGBusinessToolsController: ViewController {
         do {
             let jobs = try self.ledger().jobs()
             let csv = AnalyticsSummary.from(jobs: jobs).csv()
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("analytics.csv")
-            try Data(csv.utf8).write(to: url, options: .atomic)
+            let url = try PrivateExportFile.create(Data(csv.utf8), fileExtension: "csv")
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
             self.present(share, in: .window(.root))
         } catch {
             self.taskStatus.text = self.text("TasksUnavailable")
@@ -1816,6 +1822,22 @@ final class SGBusinessToolsController: ViewController {
         self.rebuildFlagsStack()
         self.updateAccountTools()
     }
+    /// Explicit local erasure only; deleting a stored credential is not
+    /// revoking a remote bot, API key or Telegram login session.
+    private static func eraseLocalProviderCredentials(accountID: Int64) -> Bool {
+        var identities: [(String, String)] = [("sg-business-bot", String(accountID))]
+        identities += AIProvider.allCases.map { ("sg-business-ai", "\(accountID):\($0.rawValue)") }
+        var ok = true
+        for (service, account) in identities {
+            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                        kSecAttrService as String: service,
+                                        kSecAttrAccount as String: account]
+            let result = SecItemDelete(query as CFDictionary)
+            if result != errSecSuccess && result != errSecItemNotFound { ok = false }
+        }
+        return ok
+    }
+
     @objc private func purgeAccountData() {
         guard self.toolsActive, !self.mediaBusy, !self.crmBusy, !self.campaignRunning else { return }
         if !self.purgeArmed {
@@ -1840,14 +1862,19 @@ final class SGBusinessToolsController: ViewController {
                     automation: base.appendingPathComponent("SGToolsAutomation-v1", isDirectory: true),
                     groups: base.appendingPathComponent("SGToolsGroups-v1", isDirectory: true),
                     aiUsage: base.appendingPathComponent("SGToolsAI-v1", isDirectory: true),
-                    media: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true))
+                    media: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true),
+                    metadata: base.appendingPathComponent("SGToolsMeta-v1", isDirectory: true))
                 _ = try AccountLifecycle.prepareLogout(accountID: accountID, directories: directories)
                 try AccountLifecycle.purge(accountID: accountID, directories: directories)
                 ok = true
             } catch { ok = false }
+            let keysRemoved = Self.eraseLocalProviderCredentials(accountID: accountID)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.flagsStatus.text = self.text(ok ? "PurgeDone" : "TasksUnavailable")
+                self.accountMeta.removeValue(forKey: accountID)
+                self.accountLabel.text = nil
+                self.accountGroup.text = nil
+                self.flagsStatus.text = self.text(ok && keysRemoved ? "PurgeLocalDone" : "PurgeLocalPartial")
                 self.crmPanel?.reload()
                 self.updateAccountTools()
             }
@@ -2467,7 +2494,7 @@ final class SGBusinessToolsController: ViewController {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let loaded = (try? self?.metaStore().all()) ?? nil
             DispatchQueue.main.async { [weak self] in
-                guard let self, let loaded else { return }
+                guard let self, self.accountGate.allows(accountID: self.accountID), let loaded else { return }
                 self.accountMeta = loaded
                 if let current = loaded[self.accountID] {
                     if (self.accountLabel.text ?? "").isEmpty { self.accountLabel.text = current.label }

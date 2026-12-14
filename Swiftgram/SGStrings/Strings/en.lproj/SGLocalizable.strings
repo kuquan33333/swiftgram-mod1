@@ -654,3 +654,6 @@
 "BusinessTools.StoryOpenNative" = "Open Telegram Story editor (manual)";
 "BusinessTools.StoryLocalValid" = "Local fields pass the preliminary check; Telegram still verifies eligibility.";
 "BusinessTools.StoryManualHandoff" = "Local drafts are not transferred automatically. Select media, privacy and duration in Telegram and review before posting.";
+
+"BusinessTools.PurgeLocalDone" = "Local account data and stored provider credentials erased. Remote sessions and keys are not revoked."; 
+"BusinessTools.PurgeLocalPartial" = "Local erase was incomplete. Some data or credentials may remain. Reopen account tools and retry."; 
