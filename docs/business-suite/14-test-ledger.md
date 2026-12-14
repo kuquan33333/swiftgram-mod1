@@ -45,3 +45,4 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Independent audit: AutomationDeliveryClaims isolated exact source blob | `swiftc -warnings-as-errors AutomationDeliveryClaims.swift main.swift` + executable | 9 assertions pass; 3 added XCTest cases and full suite pending; no iOS parse/build |
 | 2026-12-14 | tiếp quản d05b17f | swift test warnings-as-errors | **54/54 pass** |
 | 2026-12-14 | cancel hai giai đoạn + takeover | swift test warnings-as-errors | **55/55**, rồi **57/57 pass** |
+| 2026-12-14 | dashboard/gate/poll | swift test warnings-as-errors | **59/59 pass** |
