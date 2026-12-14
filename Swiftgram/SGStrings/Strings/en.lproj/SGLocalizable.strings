@@ -633,3 +633,20 @@
 "BusinessCRM.LinkDone" = "Chat link saved.";
 
 "BusinessTools.CampaignUncertain" = "Local work stopped. Some delivery outcomes remain unconfirmed; do not resend.";
+
+"BusinessTools.ContentFutureDate" = "Choose a future local planning date.";
+"BusinessTools.ContentLocalPlan" = "Saved to local calendar. This does not schedule a Telegram message.";
+"BusinessTools.ContentLocalOnly" = "Local plans only — not scheduled sends.";
+"BusinessTools.ContentReviewError" = "Draft changed or could not be saved. Reload the list before retrying.";
+"BusinessTools.ContentEditorNew" = "New draft (clear editor)";
+"BusinessTools.ContentUnplan" = "Remove local plan and save";
+"BusinessTools.ContentDelete" = "Delete selected draft/template";
+"BusinessTools.ContentDeleteConfirm" = "Confirm deletion";
+"BusinessTools.ContentDeleteReview" = "Review selection, then confirm deletion. Media files are retained.";
+"BusinessTools.ContentDeleted" = "Selected item deleted.";
+"BusinessTools.ContentNext" = "Next page (cycles to first)";
+"BusinessTools.ContentLoadDraft" = "Open draft (replaces editor)";
+"BusinessTools.ContentLoadTemplate" = "Use template (replaces editor)";
+"BusinessTools.ContentTemplateLoaded" = "Template loaded as a new draft. Save separately to keep changes.";
+"BusinessTools.ContentBody" = "Draft text";
+"BusinessTools.ContentLocalDate" = "Local planning date and time";

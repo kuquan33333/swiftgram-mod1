@@ -238,7 +238,11 @@ public final class ContentStore {
         guard data.count <= Self.maximumBytes else { throw CRMError.tooLarge }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.version == 1 else { throw CRMError.unsupportedVersion }
-        guard snapshot.accountID == accountID else { throw CRMError.wrongAccount }
+        guard snapshot.accountID == accountID,
+              snapshot.drafts.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
+        guard snapshot.drafts.count <= 1000, snapshot.templates.count <= 200,
+              Set(snapshot.drafts.map(\.id)).count == snapshot.drafts.count,
+              Set(snapshot.templates.map(\.id)).count == snapshot.templates.count else { throw CRMError.invalid }
         return snapshot
     }
     private func save(_ snapshot: Snapshot) throws {
@@ -271,6 +275,50 @@ public final class ContentStore {
             try save(snapshot)
         }
     }
+    /// Save an explicitly selected draft without silently overwriting a
+    /// newer editor's changes. A nil baseline means create only.
+    @discardableResult public func saveReviewedDraft(_ draft: ContentDraft, replacing baseline: ContentDraft?) throws -> ContentDraft {
+        guard draft.accountID == accountID, baseline.map({ $0.accountID == accountID && $0.id == draft.id }) ?? true else { throw CRMError.wrongAccount }
+        return try locked {
+            var snapshot = try load()
+            let index = snapshot.drafts.firstIndex(where: { $0.id == draft.id })
+            if let baseline {
+                guard let index, snapshot.drafts[index] == baseline else { throw CRMError.stale }
+            } else {
+                guard index == nil else { throw CRMError.duplicate }
+                guard snapshot.drafts.count < 1000 else { throw CRMError.tooLarge }
+            }
+            var saved = try draft.validated()
+            saved.updatedAt = Date()
+            if let index { snapshot.drafts[index] = saved }
+            else { snapshot.drafts.append(saved) }
+            try save(snapshot)
+            return saved
+        }
+    }
+
+    /// Delete only the version the user reviewed.
+    public func deleteReviewedDraft(_ baseline: ContentDraft) throws {
+        guard baseline.accountID == accountID else { throw CRMError.wrongAccount }
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.drafts.firstIndex(where: { $0.id == baseline.id }),
+                  snapshot.drafts[index] == baseline else { throw CRMError.stale }
+            snapshot.drafts.remove(at: index)
+            try save(snapshot)
+        }
+    }
+
+    public func deleteReviewedTemplate(_ baseline: ContentTemplate) throws {
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.templates.firstIndex(where: { $0.id == baseline.id }),
+                  snapshot.templates[index] == baseline else { throw CRMError.stale }
+            snapshot.templates.remove(at: index)
+            try save(snapshot)
+        }
+    }
+
     public func deleteDraft(id: UUID) throws {
         try locked { var s = try load(); s.drafts.removeAll { $0.id == id }; try save(s) }
     }

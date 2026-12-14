@@ -93,6 +93,17 @@ final class SGBusinessToolsController: ViewController {
     private let groupJoinRequest = UIButton(type: .system)
     private let contentHeading = UILabel()
     private let contentTitle = UITextField()
+    private let contentBody = UITextView()
+    private let contentDate = UIDatePicker()
+    private let contentNew = UIButton(type: .system)
+    private let contentUnplan = UIButton(type: .system)
+    private let contentDelete = UIButton(type: .system)
+    private let contentDraftRows = UIStackView()
+    private let contentNext = UIButton(type: .system)
+    private var reviewedDraft: ContentDraft?
+    private var reviewedTemplate: ContentTemplate?
+    private var contentDeleteArmed = false
+    private var contentPage = 0
     private let contentSave = UIButton(type: .system)
     private let contentTemplate = UIButton(type: .system)
     private let contentMedia = UIButton(type: .system)
@@ -237,6 +248,12 @@ final class SGBusinessToolsController: ViewController {
         self.pendingImport.removeAll()
         self.pendingRestore = nil
         self.contentMediaRefs.removeAll()
+        self.reviewedDraft = nil
+        self.reviewedTemplate = nil
+        self.contentDeleteArmed = false
+        self.contentTitle.text = nil
+        self.contentBody.text = ""
+        for view in self.contentDraftRows.arrangedSubviews { self.contentDraftRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.pendingProxies.removeAll()
         self.proxyTestResults.removeAll()
         self.state = .disabled
@@ -444,7 +461,17 @@ final class SGBusinessToolsController: ViewController {
         self.contentStatus.numberOfLines = 0
         self.contentStatus.font = .preferredFont(forTextStyle: .footnote)
         self.contentStatus.adjustsFontForContentSizeCategory = true
-        for button in [self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList] {
+        self.contentBody.font = .preferredFont(forTextStyle: .body)
+        self.contentBody.adjustsFontForContentSizeCategory = true
+        self.contentBody.layer.borderWidth = 1
+        self.contentBody.layer.cornerRadius = 8
+        self.contentBody.heightAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+        self.contentDate.datePickerMode = .dateAndTime
+        self.contentDate.date = Date().addingTimeInterval(86400)
+        self.contentDraftRows.axis = .vertical
+        self.contentDraftRows.spacing = 8
+        self.contentNext.isHidden = true
+        for button in [self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentNew, self.contentUnplan, self.contentDelete, self.contentNext] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -454,6 +481,10 @@ final class SGBusinessToolsController: ViewController {
         self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
         self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
         self.contentList.addTarget(self, action: #selector(listContent), for: .touchUpInside)
+        self.contentNew.addTarget(self, action: #selector(newContentDraft), for: .touchUpInside)
+        self.contentUnplan.addTarget(self, action: #selector(unplanContentDraft), for: .touchUpInside)
+        self.contentDelete.addTarget(self, action: #selector(deleteSelectedContent), for: .touchUpInside)
+        self.contentNext.addTarget(self, action: #selector(nextContentPage), for: .touchUpInside)
         self.storyHeading.font = .preferredFont(forTextStyle: .headline)
         self.storyHeading.accessibilityTraits.insert(.header)
         self.storyCaption.borderStyle = .roundedRect
@@ -915,15 +946,21 @@ final class SGBusinessToolsController: ViewController {
     }
     private func currentDraft(plannedAt: Date?) -> ContentDraft? {
         let title = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = (self.publishText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard self.moduleEnabled(.content), !title.isEmpty, !text.isEmpty else { return nil }
-        var draft = ContentDraft(accountID: self.accountID, title: title, text: text)
+        let text = (self.contentBody.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard self.moduleEnabled(.content), !self.mediaBusy, !title.isEmpty, !text.isEmpty || !self.contentMediaRefs.isEmpty else { return nil }
+        var draft = self.reviewedDraft ?? ContentDraft(accountID: self.accountID, title: title, text: text)
+        draft.title = title
+        draft.text = text
         draft.mediaRefs = self.contentMediaRefs
         draft.plannedAt = plannedAt
         return draft
     }
-    @objc private func saveContentDraft() { self.saveContent(plannedAt: nil) }
-    @objc private func planContentDraft() { self.saveContent(plannedAt: Date().addingTimeInterval(86400)) }
+    @objc private func saveContentDraft() { self.saveContent(plannedAt: self.reviewedDraft?.plannedAt) }
+    @objc private func planContentDraft() {
+        guard self.contentDate.date > Date() else { self.contentStatus.text = self.text("ContentFutureDate"); self.updateAccountTools(); return }
+        self.saveContent(plannedAt: self.contentDate.date)
+    }
+    @objc private func unplanContentDraft() { self.saveContent(plannedAt: nil) }
     private func saveContent(plannedAt: Date?) {
         guard let draft = self.currentDraft(plannedAt: plannedAt) else {
             self.contentStatus.text = self.text("ContentInvalid")
@@ -931,24 +968,60 @@ final class SGBusinessToolsController: ViewController {
             return
         }
         do {
-            try self.contentStore().saveDraft(draft)
-            self.contentStatus.text = draft.preview + "\n" + self.text(plannedAt == nil ? "ContentSaved" : "ContentPlanned")
+            self.reviewedDraft = try self.contentStore().saveReviewedDraft(draft, replacing: self.reviewedDraft)
+            self.reviewedTemplate = nil
+            self.contentDeleteArmed = false
+            self.contentStatus.text = draft.preview + "\n" + self.text(plannedAt == nil ? "ContentSaved" : "ContentLocalPlan")
         } catch {
-            self.contentStatus.text = self.text("TasksUnavailable")
+            self.contentStatus.text = self.text("ContentReviewError")
         }
         self.updateAccountTools()
     }
     @objc private func saveContentTemplate() {
-        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.content) else { return }
         let name = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = self.publishText.text ?? ""
+        let text = self.contentBody.text ?? ""
         guard !name.isEmpty, !text.isEmpty else { self.contentStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return }
         do {
+            // Saving a template is explicitly a new copy; no silent overwrite.
             try self.contentStore().saveTemplate(ContentTemplate(name: name, text: text))
             self.contentStatus.text = self.text("ContentTemplateSaved")
         } catch { self.contentStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
+    @objc private func newContentDraft() {
+        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        self.reviewedDraft = nil
+        self.reviewedTemplate = nil
+        self.contentDeleteArmed = false
+        self.contentTitle.text = nil
+        self.contentBody.text = ""
+        self.contentMediaRefs = []
+        self.contentDate.date = Date().addingTimeInterval(86400)
+        self.contentStatus.text = self.text("ContentEditorNew")
+        self.updateAccountTools()
+    }
+    @objc private func deleteSelectedContent() {
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.reviewedDraft != nil || self.reviewedTemplate != nil else { return }
+        guard self.contentDeleteArmed else {
+            self.contentDeleteArmed = true
+            self.contentStatus.text = self.text("ContentDeleteReview")
+            self.updateAccountTools()
+            return
+        }
+        self.contentDeleteArmed = false
+        do {
+            let store = try self.contentStore()
+            if let draft = self.reviewedDraft { try store.deleteReviewedDraft(draft) }
+            else if let template = self.reviewedTemplate { try store.deleteReviewedTemplate(template) }
+            self.newContentDraft()
+            self.contentPage = 0
+            self.listContent()
+            self.contentStatus.text = self.text("ContentDeleted")
+        } catch { self.contentStatus.text = self.text("ContentReviewError") }
+        self.updateAccountTools()
+    }
+
     @objc private func pickContentMedia() {
         guard self.moduleEnabled(.content), !self.mediaBusy else { return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.image", "public.movie", "public.data"], completion: { [weak self] urls in
@@ -982,18 +1055,74 @@ final class SGBusinessToolsController: ViewController {
         })
         self.present(picker, in: .window(.root))
     }
+    @objc private func nextContentPage() {
+        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        self.contentPage += 1
+        self.listContent()
+    }
     @objc private func listContent() {
-        guard self.moduleEnabled(.content) else { self.contentStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        for view in self.contentDraftRows.arrangedSubviews { self.contentDraftRows.removeArrangedSubview(view); view.removeFromSuperview() }
+        self.contentNext.isHidden = true
         do {
             let store = try self.contentStore()
             let drafts = try store.drafts()
             let templates = try store.templates()
-            let planned = try store.calendar(from: Date(), to: Date().addingTimeInterval(30 * 86400))
-            var lines = [self.text("ContentDrafts") + ": " + String(drafts.count)
-                         + " · " + self.text("ContentTemplates") + ": " + String(templates.count)
-                         + " · " + self.text("ContentPlannedCount") + ": " + String(planned.count)]
-            lines += drafts.prefix(10).map { $0.title }
-            self.contentStatus.text = lines.joined(separator: "\n")
+            let planned = drafts.filter { $0.plannedAt != nil }.sorted { ($0.plannedAt ?? .distantFuture) < ($1.plannedAt ?? .distantFuture) }
+            // Calendar entries are local reminders, not scheduled Telegram sends.
+            let ordered = planned + drafts.filter { $0.plannedAt == nil }
+            let total = ordered.count + templates.count
+            let pages = max(1, (total + 19) / 20)
+            self.contentPage %= pages
+            let lower = self.contentPage * 20
+            let upper = min(total, lower + 20)
+            for index in lower..<upper {
+                let button = UIButton(type: .system)
+                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                button.titleLabel?.adjustsFontForContentSizeCategory = true
+                button.titleLabel?.numberOfLines = 0
+                button.contentHorizontalAlignment = .leading
+                button.tintColor = self.presentationData.theme.list.itemAccentColor
+                if index < ordered.count {
+                    let draft = ordered[index]
+                    let date = draft.plannedAt.map { " · " + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? ""
+                    button.setTitle(self.text("ContentLoadDraft") + ": " + draft.title + date, for: .normal)
+                    button.addAction(UIAction { [weak self] _ in
+                        guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
+                        self.reviewedDraft = draft
+                        self.reviewedTemplate = nil
+                        self.contentDeleteArmed = false
+                        self.contentTitle.text = draft.title
+                        self.contentBody.text = draft.text
+                        self.contentMediaRefs = draft.mediaRefs
+                        self.contentDate.date = draft.plannedAt ?? Date().addingTimeInterval(86400)
+                        self.contentStatus.text = draft.preview
+                        self.updateAccountTools()
+                    }, for: .touchUpInside)
+                } else {
+                    let template = templates[index - ordered.count]
+                    button.setTitle(self.text("ContentLoadTemplate") + ": " + template.name, for: .normal)
+                    button.addAction(UIAction { [weak self] _ in
+                        guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
+                        self.reviewedDraft = nil
+                        self.reviewedTemplate = template
+                        self.contentDeleteArmed = false
+                        self.contentTitle.text = template.name
+                        self.contentBody.text = template.text
+                        self.contentMediaRefs = []
+                        self.contentDate.date = Date().addingTimeInterval(86400)
+                        self.contentStatus.text = self.text("ContentTemplateLoaded")
+                        self.updateAccountTools()
+                    }, for: .touchUpInside)
+                }
+                self.contentDraftRows.addArrangedSubview(button)
+            }
+            self.contentNext.isHidden = pages == 1
+            self.contentPage = self.contentPage % pages
+            self.contentStatus.text = self.text("ContentDrafts") + ": " + String(drafts.count)
+                + " · " + self.text("ContentTemplates") + ": " + String(templates.count)
+                + " · " + self.text("ContentPlannedCount") + ": " + String(planned.count)
+                + "\n" + self.text("ContentLocalOnly") + " · " + String(self.contentPage + 1) + "/" + String(pages)
         } catch { self.contentStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
@@ -1846,13 +1975,22 @@ final class SGBusinessToolsController: ViewController {
         self.contentHeading.textColor = theme.list.itemPrimaryTextColor
         self.contentTitle.placeholder = self.text("ContentTitle")
         self.contentTitle.isEnabled = self.moduleEnabled(.content)
+        self.contentBody.isEditable = self.moduleEnabled(.content) && !self.mediaBusy
+        self.contentBody.textColor = theme.list.itemPrimaryTextColor
+        self.contentBody.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
+        self.contentBody.accessibilityLabel = self.text("ContentBody")
+        self.contentDate.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
+        self.contentDate.accessibilityLabel = self.text("ContentLocalDate")
+        self.contentDraftRows.isUserInteractionEnabled = self.moduleEnabled(.content) && !self.mediaBusy
         self.contentStatus.textColor = theme.list.itemSecondaryTextColor
         self.contentStatus.isHidden = self.contentStatus.text == nil
-        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList")] {
+        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.content)
+            button.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
         }
+        self.contentDelete.isHidden = self.reviewedDraft == nil && self.reviewedTemplate == nil
+        self.contentUnplan.isHidden = self.reviewedDraft?.plannedAt == nil
         self.storyHeading.text = self.text("Story")
         self.storyHeading.textColor = theme.list.itemPrimaryTextColor
         self.storyCaption.placeholder = self.text("StoryCaption")
@@ -2218,7 +2356,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest],
-            [self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],

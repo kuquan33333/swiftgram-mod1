@@ -425,3 +425,20 @@
 "BusinessCRM.LinkDone" = "Đã lưu liên kết hội thoại.";
 
 "BusinessTools.CampaignUncertain" = "Đã dừng tác vụ cục bộ. Một số kết quả gửi chưa được xác nhận; không gửi lại.";
+
+"BusinessTools.ContentFutureDate" = "Chọn ngày giờ kế hoạch trong tương lai.";
+"BusinessTools.ContentLocalPlan" = "Đã lưu vào lịch nội dung cục bộ. Chưa lên lịch gửi Telegram.";
+"BusinessTools.ContentLocalOnly" = "Chỉ là kế hoạch cục bộ — chưa hẹn giờ gửi.";
+"BusinessTools.ContentReviewError" = "Bản nháp đã thay đổi hoặc không lưu được. Tải lại danh sách trước khi thử lại.";
+"BusinessTools.ContentEditorNew" = "Bản nháp mới (xóa nội dung đang soạn)";
+"BusinessTools.ContentUnplan" = "Bỏ lịch cục bộ và lưu";
+"BusinessTools.ContentDelete" = "Xóa bản nháp/mẫu đã chọn";
+"BusinessTools.ContentDeleteConfirm" = "Xác nhận xóa";
+"BusinessTools.ContentDeleteReview" = "Kiểm tra mục đã chọn rồi xác nhận xóa. File media được giữ lại.";
+"BusinessTools.ContentDeleted" = "Đã xóa mục đã chọn.";
+"BusinessTools.ContentNext" = "Trang tiếp theo (quay về đầu khi hết)";
+"BusinessTools.ContentLoadDraft" = "Mở bản nháp (thay nội dung đang soạn)";
+"BusinessTools.ContentLoadTemplate" = "Dùng mẫu (thay nội dung đang soạn)";
+"BusinessTools.ContentTemplateLoaded" = "Đã mở mẫu thành bản nháp mới. Lưu riêng để giữ thay đổi.";
+"BusinessTools.ContentBody" = "Nội dung bản nháp";
+"BusinessTools.ContentLocalDate" = "Ngày giờ kế hoạch cục bộ";

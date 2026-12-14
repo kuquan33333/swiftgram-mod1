@@ -13,8 +13,8 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | INB-01 | sync/status/quick reply | InboxStore dedupe | coordinator inbound | regression | Implemented |
 | GRP-01 | check/managed/create/invite/join/members/join-approval | GroupCore | native engine | unit | join list pending |
 | GRP-02 | welcome/moderation config | GroupConfigStore | partial | unit | Implementation pending |
-| CNT-01 | draft/template/media/calendar | ContentStore, account-scoped bounded media library | local import + draft; native publish pending | 10 isolated assertions pass; XCTest/native pending | Implementation pending |
-| CNT-02 | publish multi destination verify group/channel | PublishCore | enqueue, unknown receipt | unit | album/poll pending |
+| CNT-01 | separate local draft editor, open/edit/delete/template/media | ContentStore reviewed save/delete, account media library | local draft management; native media publishing pending | 2 regression tests added, not run | Implementation pending |
+| CNT-02 | local calendar date/time, remove plan, paginated dated entries | ContentStore | local planning only; native scheduling/repost pending | regression added, not run | Implementation pending |
 | STY-01 | caption/privacy/duration | StoryPlanStore | eligibility | unit | upload native pending |
 | CMP-01 | preview fingerprint/run/stop | CampaignWorker | consent recheck, unknown | regression | Implemented |
 | BOT-01 | token Keychain/getMe/webhook/detach | BotAPICore | Bot API | unit | cloud pending hardening |
@@ -51,3 +51,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 - State machine now blocks new in-flight items after pause/cancel and rejects concurrent item starts. Atomic cancel confirmation checks in-flight items and marks unissued items cancelled while preserving unknown. Pause followed by crash recovers unresolved items. Account quiescence records uncertain transport outcomes and cancels unissued work; does not assert remote revocation.
 - Local logout observer and kill switch stop tracked requests then persist quiescence; master OFF uses same stop path. Campaign completion UI reports unknown instead of done when only locally enqueued. Failure writing ledger stops further work. This is a partial controller-level integration, not complete app-level ownership or native receipt observation.
 - Added AccountQuiescenceTests (2 XCTest cases). Tests NOT RUN on this checkpoint; native UI not typechecked. No Actions. Main untouched. Full suite last reported 60/60 by Muse at earlier checkpoint; added tests not counted as passing.
+
+## Technical Lead: local Content Studio editor and calendar (parent 2df2e50)
+- CNT-01/CNT-02: separate local draft editor from publish text; reopen and edit reviewed drafts, preserve their identities and existing plan, create a new draft, select actual local date/time, remove local plan, load templates as new drafts, review/delete selected draft/template, paginate drafts/templates (20/page) with calendar entries sorted and dated. Explicit local calendar label, no automatic Telegram scheduling. Media remains retained on draft deletion. Template editing is via new copy, not overwrite.
+- ContentStore adds reviewed save/delete with optimistic equality checks and account/duplicate validation on snapshot load. Adds two ContentReviewTests; tests NOT RUN in this checkpoint. Native typecheck/build/device QA pending. Remaining: native Story/media/poll publishing, app-level service ownership, full lifecycle, group management, receipts/resume and other open requirements. No Actions, main untouched.
