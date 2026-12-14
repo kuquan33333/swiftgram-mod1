@@ -76,3 +76,9 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | ToolsFlagsStore exact blob 5924045 | swiftc -warnings-as-errors, isolated 17 assertions | PASS 17/17; 2 FeatureStopTests added NOT RUN; native integration NOT RUN |
 
 | 2026-12-14 | GitHub Actions #2, 69af400 | macOS preflight: 80/80 XCTest, syntax parse, 328 EN/VI keys each, 184 direct calls | PASS core; native skipped (both secrets absent), optional artifact quota failure | https://github.com/kuquan33333/swiftgram-mod1/actions/runs/49289879124 |
+
+## Native runner correction — 2026-12-14
+- Actions #3 attempt 3 (da6f71f): both Telegram secrets check PASS; macOS preflight 80/80 PASS; Bazel compiled and linked SGToolsCoreTests and signed the test bundle. Simulator launch FAILED before test execution: configured iOS 26.5 unavailable; runner reports 27.0, 27.1, 27.2. Native test results and application build still pending.
+- Set SGToolsCoreTestRunner os_version to 27.1, matching versions.json Xcode 27.1 and the reported available simulator runtimes. Preserve iPhone 17 device type and minimum_os_version 15.0. No production code change. Native execution of corrected runner not yet verified.
+- Artifact quota still exceeded (optional log upload only); live logs available. Full IPA artifact upload remains required and blocked until quota is available.
+- Evidence: https://github.com/kuquan33333/swiftgram-mod1/actions/runs/49293958583/attempts/3. New manual dispatch required to test changed commit; rerun old attempt would reuse old BUILD. No automatic Actions trigger.
