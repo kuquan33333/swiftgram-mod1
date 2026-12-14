@@ -51,10 +51,21 @@ public extension ToolsLedger {
     func pauseJob(id: UUID) throws {
         _ = try apply(id: id, event: .pause)
     }
+    /// Phase 1: request cancellation only. Running jobs stay in
+    /// cancelRequested until the worker reconciles in-flight items;
+    /// never confirm cancelled while remote outcome is unknown.
     func cancelJob(id: UUID) throws {
-        let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
+        _ = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
         _ = try apply(id: id, event: .cancel)
-        if job.state == .running {
+    }
+    /// Phase 2: worker confirms after stopping new work. Unknown
+    /// items keep the job unknown instead of cancelled.
+    func confirmCancelJob(id: UUID) throws {
+        let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
+        guard job.state == .cancelRequested else { return }
+        if job.items.contains(where: { $0.state == .unknown }) {
+            _ = try apply(id: id, event: .uncertain)
+        } else {
             _ = try apply(id: id, event: .confirmCancelled)
         }
     }

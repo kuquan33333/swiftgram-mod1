@@ -73,3 +73,20 @@ extension P0RegressionTests {
         XCTAssertEqual(engine.evaluate(rule: rule, event: event), .reply("hi"))
     }
 }
+extension P0RegressionTests {
+    func testCancelRunningIsTwoPhase() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let ledger = ToolsLedger(directory: dir, accountID: 1)
+        let auth = ToolsAuthorization(enabled: true, accountID: 1, active: true, capable: true,
+                                      permitted: true, consent: .granted, reviewed: true, restricted: false)
+        let job = ToolsJob(accountID: 1, kind: .campaign,
+                           items: [ToolsJobItem(targetRef: "1", idempotencyKey: "i1")],
+                           idempotencyKey: "k1", purpose: "campaign")
+        try ledger.insert(job)
+        _ = try ledger.startJob(id: job.id, authorization: auth)
+        try ledger.cancelJob(id: job.id)
+        XCTAssertEqual(try ledger.jobs().first?.state, .cancelRequested)
+        try ledger.confirmCancelJob(id: job.id)
+        XCTAssertEqual(try ledger.jobs().first?.state, .cancelled)
+    }
+}
