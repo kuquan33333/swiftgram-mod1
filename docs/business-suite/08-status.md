@@ -110,3 +110,6 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Bot Manager model: chỉ bot của user, validate username/token shape; token ở Keychain tầng UI, không lưu core.
 - UI: ghi rõ giới hạn, tạo welcome rule mặc định tắt.
 - Test 43/43 Linux; UI parse OK; foreground worker nối event native + device QA còn lại.
+
+## Phase 9 (2026-12-14)
+Audit tại `16-phase9-audit.md`: 43/43 test, parse UI OK, BUILD glob + Bazel test target mới, strings không trùng, không secret trong diff, main nguyên. Đủ gate Phase 10 một lượt Actions; chưa release-ready.
