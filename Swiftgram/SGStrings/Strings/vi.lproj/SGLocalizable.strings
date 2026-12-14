@@ -227,3 +227,13 @@
 "BusinessCRM.ImportInvalid" = "Dòng lỗi";
 "BusinessCRM.ImportInvalidFile" = "File không có khách hợp lệ. Chưa nhập dữ liệu nào.";
 "BusinessCRM.ImportDone" = "Đã nhập xong. Không tự cấp quyền nhận tin.";
+"BusinessTools.Groups" = "Nhóm và kênh";
+"BusinessTools.GroupSearch" = "@username hoặc link t.me";
+"BusinessTools.GroupCheck" = "Kiểm tra link công khai";
+"BusinessTools.GroupManaged" = "Kênh tôi quản lý";
+"BusinessTools.GroupChecking" = "Đang kiểm tra…";
+"BusinessTools.GroupNotFound" = "Không tìm thấy hoặc không công khai.";
+"BusinessTools.GroupInviteLink" = "Đã nhận diện link mời. Mở trong Telegram để xem trước khi tham gia.";
+"BusinessTools.GroupInvalidLink" = "Username hoặc link không hợp lệ.";
+"BusinessTools.GroupNoneManaged" = "Tài khoản này chưa có kênh quản lý.";
+"BusinessTools.GroupManagedCount" = "Số kênh quản lý";

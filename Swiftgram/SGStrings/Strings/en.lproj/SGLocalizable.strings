@@ -435,3 +435,13 @@
 "BusinessCRM.ImportInvalid" = "Invalid rows";
 "BusinessCRM.ImportInvalidFile" = "No valid customers in this file. Nothing was imported.";
 "BusinessCRM.ImportDone" = "Import complete. No consent was granted automatically.";
+"BusinessTools.Groups" = "Groups and channels";
+"BusinessTools.GroupSearch" = "@username or t.me link";
+"BusinessTools.GroupCheck" = "Check public link";
+"BusinessTools.GroupManaged" = "My managed channels";
+"BusinessTools.GroupChecking" = "Checking…";
+"BusinessTools.GroupNotFound" = "Not found or not public.";
+"BusinessTools.GroupInviteLink" = "Invite link recognized. Open it in Telegram to review before joining.";
+"BusinessTools.GroupInvalidLink" = "Invalid username or link.";
+"BusinessTools.GroupNoneManaged" = "No managed channels found for this account.";
+"BusinessTools.GroupManagedCount" = "Managed channels";

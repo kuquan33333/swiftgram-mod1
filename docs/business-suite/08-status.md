@@ -79,3 +79,9 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Inbox core `InboxStore`: entry account+peer, unanswered/inProgress/done, nhãn, follow-up, customer link, quick replies `{name}`, không sao chép lịch sử chat.
 - UI: import CRM qua Files picker theo đuôi file, preview số lượng/trùng/lỗi, xác nhận mới ghi; export CSV/XLSX qua share sheet. Consent UI, merge UI, inbox UI, mở chat/peer info còn lại.
 - Test: 33/33 Linux (5 test Phase 3 mới, gồm fixture XLSX deflate tạo bằng Python). UI parse syntax OK; native QA deferred.
+
+## Phase 4 (2026-12-14)
+- Audit API native tại HEAD: `engine.peers.adminedPublicChannels`, `channelsForStories`, `resolvePeerByName`, `createChannel/createSupergroup/createGroup`, `channelMembers`, `searchGroupMembers`, invitation links/join requests nội bộ trong TelegramCore.
+- Core `GroupCore`: parse link t.me/@username/invite hash, mô hình quyền theo hành động, thống kê tổng hợp (không thu gom thành viên), cấu hình welcome/moderation theo nhóm account-scoped, chính sách invite chỉ khi consent granted, duyệt join request mặc định manual review.
+- UI: kiểm tra link/username công khai qua `resolvePeerByName`, danh sách kênh quản lý qua `channelsForStories`. Tạo nhóm/kênh, admin/quyền, link mời, duyệt join, moderation native UI còn lại; không harvest dữ liệu thành viên.
+- Test 36/36 Linux; UI parse OK; native QA deferred T06/T13/T15.

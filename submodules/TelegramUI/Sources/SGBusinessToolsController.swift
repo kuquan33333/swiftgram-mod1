@@ -30,6 +30,12 @@ final class SGBusinessToolsController: ViewController {
     private let crmStatus = UILabel()
     private var pendingImport: [CRMCustomer] = []
     private var crmBusy = false
+    private let groupHeading = UILabel()
+    private let groupSearch = UITextField()
+    private let groupCheck = UIButton(type: .system)
+    private let groupManaged = UIButton(type: .system)
+    private let groupStatus = UILabel()
+    private var groupDisposable: Disposable?
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -80,7 +86,7 @@ final class SGBusinessToolsController: ViewController {
         })
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose() }
+    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose() }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
 
@@ -149,6 +155,23 @@ final class SGBusinessToolsController: ViewController {
             field.autocorrectionType = .no
         }
         self.accountSearch.addTarget(self, action: #selector(accountSearchChanged), for: .editingChanged)
+        self.groupSearch.borderStyle = .roundedRect
+        self.groupSearch.font = .preferredFont(forTextStyle: .body)
+        self.groupSearch.adjustsFontForContentSizeCategory = true
+        self.groupSearch.autocorrectionType = .no
+        self.groupSearch.autocapitalizationType = .none
+        self.groupHeading.font = .preferredFont(forTextStyle: .headline)
+        self.groupHeading.accessibilityTraits.insert(.header)
+        self.groupStatus.numberOfLines = 0
+        self.groupStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.groupStatus.adjustsFontForContentSizeCategory = true
+        self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
+        self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
+        for button in [self.groupCheck, self.groupManaged] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
         self.saveAccountMeta.addTarget(self, action: #selector(saveMeta), for: .touchUpInside)
         self.testProxy.addTarget(self, action: #selector(testPendingProxies), for: .touchUpInside)
         self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
@@ -162,7 +185,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -382,6 +405,18 @@ final class SGBusinessToolsController: ViewController {
         self.crmStatus.textColor = theme.list.itemSecondaryTextColor
         self.crmStatus.isHidden = self.crmStatus.text == nil
         self.crmPanel?.applyColors(primary: theme.list.itemPrimaryTextColor, accent: theme.list.itemAccentColor)
+        self.groupHeading.text = self.text("Groups")
+        self.groupHeading.textColor = theme.list.itemPrimaryTextColor
+        self.groupSearch.placeholder = self.text("GroupSearch")
+        self.groupSearch.textColor = theme.list.itemPrimaryTextColor
+        self.groupSearch.isEnabled = self.toolsActive
+        self.groupStatus.textColor = theme.list.itemSecondaryTextColor
+        self.groupStatus.isHidden = self.groupStatus.text == nil
+        for (button, key) in [(self.groupCheck, "GroupCheck"), (self.groupManaged, "GroupManaged")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.toolsActive
+        }
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
@@ -444,6 +479,54 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func accountSearchChanged() { self.updateAccountTools() }
+
+    @objc private func checkGroupLink() {
+        guard self.toolsActive else { return }
+        switch GroupLink.parse(self.groupSearch.text ?? "") {
+        case .username(let name):
+            self.groupStatus.text = self.text("GroupChecking")
+            self.updateAccountTools()
+            self.groupDisposable?.dispose()
+            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+                |> deliverOnMainQueue).start(next: { [weak self] result in
+                guard let self, self.toolsActive else { return }
+                switch result {
+                case .progress:
+                    break
+                case .result(let peer):
+                    if let peer {
+                        self.groupStatus.text = peer.debugDisplayTitle + " · @" + name
+                    } else {
+                        self.groupStatus.text = self.text("GroupNotFound")
+                    }
+                    self.updateAccountTools()
+                }
+            })
+        case .inviteHash:
+            self.groupStatus.text = self.text("GroupInviteLink")
+            self.updateAccountTools()
+        case .invalid:
+            self.groupStatus.text = self.text("GroupInvalidLink")
+            self.updateAccountTools()
+        }
+    }
+    @objc private func loadManagedChannels() {
+        guard self.toolsActive else { return }
+        self.groupStatus.text = self.text("GroupChecking")
+        self.updateAccountTools()
+        self.groupDisposable?.dispose()
+        self.groupDisposable = (self.context.engine.peers.channelsForStories()
+            |> deliverOnMainQueue).start(next: { [weak self] peers in
+            guard let self, self.toolsActive else { return }
+            if peers.isEmpty {
+                self.groupStatus.text = self.text("GroupNoneManaged")
+            } else {
+                let names = peers.prefix(20).map { $0.debugDisplayTitle }
+                self.groupStatus.text = self.text("GroupManagedCount") + ": " + String(peers.count) + "\n" + names.joined(separator: "\n")
+            }
+            self.updateAccountTools()
+        })
+    }
 
     private func metaStore() throws -> ToolsAccountMetaStore {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsMeta-v1", isDirectory: true)
