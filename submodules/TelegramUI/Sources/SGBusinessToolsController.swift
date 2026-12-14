@@ -87,6 +87,13 @@ final class SGBusinessToolsController: ViewController {
     private let contentList = UIButton(type: .system)
     private let contentStatus = UILabel()
     private var contentMediaRefs: [String] = []
+    private let storyHeading = UILabel()
+    private let storyCaption = UITextField()
+    private let storyPrivacy = UISegmentedControl(items: ["Contacts", "Close", "Everyone"])
+    private let storyDuration = UISegmentedControl(items: ["6h", "12h", "24h", "48h"])
+    private let storyCheck = UIButton(type: .system)
+    private let storySave = UIButton(type: .system)
+    private let storyStatus = UILabel()
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -327,6 +334,23 @@ final class SGBusinessToolsController: ViewController {
         self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
         self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
         self.contentList.addTarget(self, action: #selector(listContent), for: .touchUpInside)
+        self.storyHeading.font = .preferredFont(forTextStyle: .headline)
+        self.storyHeading.accessibilityTraits.insert(.header)
+        self.storyCaption.borderStyle = .roundedRect
+        self.storyCaption.font = .preferredFont(forTextStyle: .body)
+        self.storyCaption.adjustsFontForContentSizeCategory = true
+        self.storyPrivacy.selectedSegmentIndex = 0
+        self.storyDuration.selectedSegmentIndex = 2
+        self.storyStatus.numberOfLines = 0
+        self.storyStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.storyStatus.adjustsFontForContentSizeCategory = true
+        for button in [self.storyCheck, self.storySave] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.storyCheck.addTarget(self, action: #selector(checkStory), for: .touchUpInside)
+        self.storySave.addTarget(self, action: #selector(saveStoryDraft), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -360,7 +384,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -627,6 +651,45 @@ final class SGBusinessToolsController: ViewController {
             lines += drafts.prefix(10).map { $0.title }
             self.contentStatus.text = lines.joined(separator: "\n")
         } catch { self.contentStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+
+    private func currentStoryPlan() -> StoryPlan {
+        var plan = StoryPlan(accountID: self.accountID)
+        plan.caption = self.storyCaption.text ?? ""
+        plan.privacy = ["contacts", "closeFriends", "everyone"][max(0, min(2, self.storyPrivacy.selectedSegmentIndex))]
+        plan.durationHours = [6, 12, 24, 48][max(0, min(3, self.storyDuration.selectedSegmentIndex))]
+        return plan
+    }
+    @objc private func checkStory() {
+        guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let plan = self.currentStoryPlan()
+        self.groupDisposable?.dispose()
+        self.groupDisposable = (self.context.engine.peers.channelsForStories()
+            |> deliverOnMainQueue).start(next: { [weak self] peers in
+            guard let self, self.toolsActive else { return }
+            let eligibility = plan.eligibility(isPremium: false, channelCanPostStories: !peers.isEmpty)
+            let verdict: String
+            switch eligibility {
+            case .eligible: verdict = self.text("StoryEligible")
+            case .needsPremium: verdict = self.text("StoryNeedsPremium")
+            case .channelNeedsBoostOrRights: verdict = self.text("StoryNeedsRights")
+            case .invalid: verdict = self.text("StoryInvalid")
+            }
+            self.storyStatus.text = verdict + " · " + self.text("GroupManagedCount") + ": " + String(peers.count)
+                + "\n" + self.text("StoryNativeNote")
+            self.updateAccountTools()
+        })
+    }
+    @objc private func saveStoryDraft() {
+        guard self.moduleEnabled(.story) else { self.storyStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let plan = self.currentStoryPlan()
+        var draft = ContentDraft(accountID: self.accountID, title: self.text("StoryDraftTitle"), text: plan.caption)
+        draft.mediaRefs = self.contentMediaRefs
+        do {
+            try self.contentStore().saveDraft(draft)
+            self.storyStatus.text = self.text("StorySaved")
+        } catch { self.storyStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
 
@@ -956,6 +1019,19 @@ final class SGBusinessToolsController: ViewController {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.content)
+        }
+        self.storyHeading.text = self.text("Story")
+        self.storyHeading.textColor = theme.list.itemPrimaryTextColor
+        self.storyCaption.placeholder = self.text("StoryCaption")
+        self.storyCaption.isEnabled = self.moduleEnabled(.story)
+        self.storyPrivacy.isEnabled = self.moduleEnabled(.story)
+        self.storyDuration.isEnabled = self.moduleEnabled(.story)
+        self.storyStatus.textColor = theme.list.itemSecondaryTextColor
+        self.storyStatus.isHidden = self.storyStatus.text == nil
+        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave")] {
+            button.tintColor = theme.list.itemAccentColor
+            button.setTitle(self.text(key), for: .normal)
+            button.isEnabled = self.moduleEnabled(.story)
         }
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")

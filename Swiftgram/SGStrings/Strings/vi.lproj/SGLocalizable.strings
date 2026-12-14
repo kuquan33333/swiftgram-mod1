@@ -322,3 +322,14 @@
 "BusinessTools.ContentDrafts" = "Bản nháp";
 "BusinessTools.ContentTemplates" = "Mẫu";
 "BusinessTools.ContentPlannedCount" = "Lịch 30 ngày";
+"BusinessTools.Story" = "Story Studio";
+"BusinessTools.StoryCaption" = "Chú thích story";
+"BusinessTools.StoryCheck" = "Kiểm tra điều kiện story";
+"BusinessTools.StorySave" = "Lưu bản nháp story";
+"BusinessTools.StoryEligible" = "Đủ điều kiện với cài đặt hiện tại.";
+"BusinessTools.StoryNeedsPremium" = "Thời lượng hoặc link này cần Telegram Premium.";
+"BusinessTools.StoryNeedsRights" = "Story kênh cần boost hoặc quyền đăng.";
+"BusinessTools.StoryInvalid" = "Cài đặt story không hợp lệ.";
+"BusinessTools.StoryNativeNote" = "Đăng story từ camera story gốc; không hứa đăng story nền.";
+"BusinessTools.StoryDraftTitle" = "Bản nháp story";
+"BusinessTools.StorySaved" = "Đã lưu bản nháp story.";

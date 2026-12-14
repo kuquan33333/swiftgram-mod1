@@ -530,3 +530,14 @@
 "BusinessTools.ContentDrafts" = "Drafts";
 "BusinessTools.ContentTemplates" = "Templates";
 "BusinessTools.ContentPlannedCount" = "Planned 30 days";
+"BusinessTools.Story" = "Story Studio";
+"BusinessTools.StoryCaption" = "Story caption";
+"BusinessTools.StoryCheck" = "Check story eligibility";
+"BusinessTools.StorySave" = "Save story draft";
+"BusinessTools.StoryEligible" = "Eligible with current settings.";
+"BusinessTools.StoryNeedsPremium" = "This duration or link needs Telegram Premium.";
+"BusinessTools.StoryNeedsRights" = "Channel story needs boost or posting rights.";
+"BusinessTools.StoryInvalid" = "Invalid story settings.";
+"BusinessTools.StoryNativeNote" = "Post the story from the native story camera; background story posting is not promised.";
+"BusinessTools.StoryDraftTitle" = "Story draft";
+"BusinessTools.StorySaved" = "Story draft saved.";
