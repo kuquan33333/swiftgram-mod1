@@ -676,3 +676,28 @@
 
 "BusinessTools.AICustomPrivacy" = "Custom HTTPS server receives your entered text and key. Use only a trusted endpoint. The custom key is not saved.";
 "BusinessTools.AIKeySaveFailed" = "Could not securely save the provider key. Request not sent.";
+
+"BusinessTools.TaskRetryUnavailable" = "Retry unavailable until native outcome is verified";
+"BusinessTools.TaskReviewLoading" = "Reading local task records…";
+"BusinessTools.TaskReviewEmpty" = "No local task records.";
+"BusinessTools.TaskReviewItems" = "Items";
+"BusinessTools.TaskReviewRecorded" = "Recorded successful items";
+"BusinessTools.TaskReviewNoReceipt" = "Successful items without stored receipt";
+"BusinessTools.TaskReviewUnknown" = "Unconfirmed outcome — do not resend.";
+"BusinessTools.TaskReviewLocalOnly" = "Local ledger only. A recorded state or receipt does not replace native verification.";
+"BusinessTools.TaskKind_campaign" = "Campaign record";
+"BusinessTools.TaskKind_publish" = "Post record";
+"BusinessTools.TaskKind_story" = "Story record";
+"BusinessTools.TaskKind_invitation" = "Invitation record";
+"BusinessTools.TaskKind_reply" = "Reply record";
+"BusinessTools.TaskState_draft" = "Draft";
+"BusinessTools.TaskState_validated" = "Validated locally";
+"BusinessTools.TaskState_queued" = "Queued locally";
+"BusinessTools.TaskState_scheduled" = "Scheduled in ledger";
+"BusinessTools.TaskState_running" = "Running";
+"BusinessTools.TaskState_paused" = "Paused";
+"BusinessTools.TaskState_cancelRequested" = "Stop requested";
+"BusinessTools.TaskState_cancelled" = "Cancelled in ledger";
+"BusinessTools.TaskState_succeeded" = "Success recorded";
+"BusinessTools.TaskState_failed" = "Failure recorded";
+"BusinessTools.TaskState_unknown" = "Unconfirmed";

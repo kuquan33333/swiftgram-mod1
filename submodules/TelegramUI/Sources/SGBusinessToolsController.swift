@@ -79,6 +79,10 @@ final class SGBusinessToolsController: ViewController {
     private let taskHeading = UILabel()
     private let taskRefresh = UIButton(type: .system)
     private let taskStatus = UILabel()
+    private let taskReviewRows = UILabel()
+    private let taskReviewNext = UIButton(type: .system)
+    private var taskReviewPage = 0
+    private var taskReviewRequest: UUID?
     private let automationHeading = UILabel()
     private let automationNote = UILabel()
     private let automationCreate = UIButton(type: .system)
@@ -290,6 +294,7 @@ final class SGBusinessToolsController: ViewController {
         self.storyDeleteArmed = false
         for view in self.storyRows.arrangedSubviews { self.storyRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.storyStatus.text = nil
+        self.clearTaskReview()
         self.state = .disabled
         if self.isNodeLoaded {
             self.closeCRM()
@@ -476,6 +481,13 @@ final class SGBusinessToolsController: ViewController {
         self.taskRefresh.titleLabel?.adjustsFontForContentSizeCategory = true
         self.taskRefresh.titleLabel?.numberOfLines = 0
         self.taskRefresh.addTarget(self, action: #selector(refreshTaskCenter), for: .touchUpInside)
+        self.taskReviewRows.numberOfLines = 0
+        self.taskReviewRows.font = .preferredFont(forTextStyle: .footnote)
+        self.taskReviewRows.adjustsFontForContentSizeCategory = true
+        self.taskReviewNext.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.taskReviewNext.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.taskReviewNext.addTarget(self, action: #selector(nextTaskReviewPage), for: .touchUpInside)
+        self.taskReviewNext.isHidden = true
         self.automationHeading.font = .preferredFont(forTextStyle: .headline)
         self.automationHeading.accessibilityTraits.insert(.header)
         for label in [self.automationNote, self.automationStatus] {
@@ -1474,20 +1486,10 @@ final class SGBusinessToolsController: ViewController {
         }
     }
     @objc private func retryLatestFailedTask() {
-        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
-        do {
-            let ledger = try self.ledger()
-            guard let job = try ledger.jobs().last(where: { $0.state == .failed }) else {
-                self.taskStatus.text = self.text("TaskNoneFailed")
-                self.updateAccountTools()
-                return
-            }
-            _ = try ledger.apply(id: job.id, event: .retry)
-            self.refreshTaskCenter()
-        } catch {
-            self.taskStatus.text = self.text("TasksUnavailable")
-            self.updateAccountTools()
-        }
+        // A local failure is not proof that the server did not accept it.
+        // No requeue until an authorized native reconciliation path exists.
+        self.taskStatus.text = self.text("TaskRetryUnavailable")
+        self.updateAccountTools()
     }
     @objc private func exportAnalytics() {
         guard self.moduleEnabled(.analytics) || self.moduleEnabled(.task) else {
@@ -1868,29 +1870,67 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    private func clearTaskReview() {
+        self.taskReviewRequest = nil
+        self.taskReviewPage = 0
+        self.taskReviewRows.text = nil
+        self.taskReviewNext.isHidden = true
+        self.taskStatus.text = nil
+    }
+    @objc private func nextTaskReviewPage() {
+        guard self.moduleEnabled(.task), self.taskReviewRequest == nil else { return }
+        self.taskReviewPage += 1
+        self.refreshTaskCenter()
+    }
     @objc private func refreshTaskCenter() {
-        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.task) else { self.clearTaskReview(); self.updateAccountTools(); return }
+        let requestID = UUID()
+        self.taskReviewRequest = requestID
+        self.taskReviewRows.text = nil
+        self.taskStatus.text = self.text("TaskReviewLoading")
+        self.taskReviewNext.isHidden = true
+        self.updateAccountTools()
         let accountID = self.accountID
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var text: String?
+            let result: [ToolsJob]?
             do {
                 let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("SGToolsLedger-v1", isDirectory: true)
-                let ledger = ToolsLedger(directory: directory, accountID: accountID)
-                // Refresh is read-only: recovery runs once at load, never here.
-                let jobs = try ledger.jobs()
-                let analytics = AnalyticsSummary.from(jobs: jobs)
-                var lines = [String(format: "%d jobs · %d items · OK %d · fail %d · unknown %d",
-                                     analytics.jobs, analytics.items, analytics.succeeded, analytics.failed, analytics.unknown)]
-                for job in jobs.suffix(20) {
-                    let row = TaskCenterRow.from(job: job)
-                    lines.append(row.title + " · " + row.state.rawValue + " · " + row.itemSummary
-                                 + (row.needsReconciliation ? " · !" : ""))
-                }
-                text = lines.joined(separator: "\n")
-            } catch { text = nil }
+                // Read only. No job state changes, enqueue or reconciliation.
+                result = try ToolsLedger(directory: directory, accountID: accountID).jobs()
+            } catch { result = nil }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.toolsActive else { return }
-                self.taskStatus.text = text ?? self.text("TasksUnavailable")
+                guard let self, self.taskReviewRequest == requestID else { return }
+                self.taskReviewRequest = nil
+                guard self.moduleEnabled(.task) else { self.clearTaskReview(); self.updateAccountTools(); return }
+                guard let jobs = result else {
+                    self.taskStatus.text = self.text("TasksUnavailable")
+                    self.updateAccountTools()
+                    return
+                }
+                let ordered = jobs.sorted {
+                    if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+                let pages = max(1, (ordered.count + 19) / 20)
+                self.taskReviewPage %= pages
+                let lower = self.taskReviewPage * 20
+                var lines: [String] = []
+                for job in ordered[lower..<min(ordered.count, lower + 20)] {
+                    let uncertain = job.state == .unknown || job.items.contains(where: { $0.state == .unknown })
+                    let recorded = job.items.filter { $0.state == .succeeded }.count
+                    let missingReceipt = job.items.filter { $0.state == .succeeded && ($0.remoteReceipt?.isEmpty ?? true) }.count
+                    let kind = self.text("TaskKind_" + job.kind.rawValue)
+                    let state = self.text("TaskState_" + job.state.rawValue)
+                    lines.append(kind + " · " + String(job.id.uuidString.prefix(8)) + " · " + state
+                        + "\n" + self.text("TaskReviewItems") + ": " + String(job.items.count)
+                        + " · " + self.text("TaskReviewRecorded") + ": " + String(recorded)
+                        + " · " + self.text("TaskReviewNoReceipt") + ": " + String(missingReceipt)
+                        + (uncertain ? "\n" + self.text("TaskReviewUnknown") : ""))
+                }
+                self.taskReviewRows.text = lines.isEmpty ? self.text("TaskReviewEmpty") : lines.joined(separator: "\n\n")
+                self.taskReviewNext.isHidden = pages <= 1
+                self.taskStatus.text = self.text("Tasks") + ": " + String(ordered.count) + " · " + String(self.taskReviewPage + 1) + "/" + String(pages)
+                    + "\n" + self.text("TaskReviewLocalOnly")
                 self.updateAccountTools()
             }
         }
@@ -2063,6 +2103,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         let theme = self.presentationData.theme
+        if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
@@ -2138,7 +2179,12 @@ final class SGBusinessToolsController: ViewController {
         self.taskStatus.isHidden = self.taskStatus.text == nil
         self.taskRefresh.tintColor = theme.list.itemAccentColor
         self.taskRefresh.setTitle(self.text("TasksRefresh"), for: .normal)
-        self.taskRefresh.isEnabled = self.toolsActive
+        self.taskRefresh.isEnabled = self.moduleEnabled(.task)
+        self.taskReviewRows.textColor = theme.list.itemPrimaryTextColor
+        self.taskReviewRows.isHidden = self.taskReviewRows.text == nil
+        self.taskReviewNext.tintColor = theme.list.itemAccentColor
+        self.taskReviewNext.setTitle(self.text("ContentNext"), for: .normal)
+        self.taskReviewNext.isEnabled = self.moduleEnabled(.task) && self.taskReviewRequest == nil
         self.automationHeading.text = self.text("Automation")
         self.automationHeading.textColor = theme.list.itemPrimaryTextColor
         self.automationNote.text = self.text("AutomationNote")
@@ -2257,8 +2303,8 @@ final class SGBusinessToolsController: ViewController {
         self.crmMapping.placeholder = self.crmText("Mapping")
         self.crmMapping.isEnabled = self.moduleEnabled(.crm)
         self.taskRetry.tintColor = theme.list.itemAccentColor
-        self.taskRetry.setTitle(self.text("TaskRetry"), for: .normal)
-        self.taskRetry.isEnabled = self.moduleEnabled(.task)
+        self.taskRetry.setTitle(self.text("TaskRetryUnavailable"), for: .normal)
+        self.taskRetry.isEnabled = false
         let navKeys = ["Accounts", "CRM", "Groups", "Content", "Campaign", "Automation", "Analytics", "Security"]
         for (button, key) in zip(self.navButtons, navKeys) {
             button.tintColor = theme.list.itemAccentColor
@@ -2577,7 +2623,7 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
-            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
+            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskReviewRows, self.taskReviewNext, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]

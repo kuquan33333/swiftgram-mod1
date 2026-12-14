@@ -70,3 +70,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | Account-local storage and independent erase | 2 LifecycleTests added | NOT RUN; native integration pending |
 
 | 2026-12-14 | Metadata integrity / local preflight | 7/7 isolated Swift checks; 3/3 synthetic script checks; 299 EN/VI keys, 177 direct calls | PASS isolated/static; 2 new XCTest not run in full suite |
+
+| 2026-12-14 | Read-only Task Center | 323 unique EN/VI keys, no parity mismatch | Static only; native integration NOT RUN |

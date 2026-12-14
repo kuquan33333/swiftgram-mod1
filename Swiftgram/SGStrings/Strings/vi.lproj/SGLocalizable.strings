@@ -468,3 +468,28 @@
 
 "BusinessTools.AICustomPrivacy" = "Máy chủ HTTPS tùy chỉnh nhận nội dung và khóa bạn nhập. Chỉ dùng máy chủ đáng tin cậy. Khóa tùy chỉnh không được lưu.";
 "BusinessTools.AIKeySaveFailed" = "Không lưu được khóa nhà cung cấp một cách an toàn. Chưa gửi yêu cầu.";
+
+"BusinessTools.TaskRetryUnavailable" = "Chưa thể gửi lại khi kết quả gốc chưa được xác minh";
+"BusinessTools.TaskReviewLoading" = "Đang đọc nhật ký tác vụ cục bộ…";
+"BusinessTools.TaskReviewEmpty" = "Chưa có nhật ký tác vụ cục bộ.";
+"BusinessTools.TaskReviewItems" = "Mục";
+"BusinessTools.TaskReviewRecorded" = "Mục ghi nhận thành công";
+"BusinessTools.TaskReviewNoReceipt" = "Mục thành công chưa có biên nhận lưu";
+"BusinessTools.TaskReviewUnknown" = "Kết quả chưa xác nhận — không gửi lại.";
+"BusinessTools.TaskReviewLocalOnly" = "Chỉ là nhật ký cục bộ. Trạng thái hoặc biên nhận đã lưu không thay thế xác minh gốc.";
+"BusinessTools.TaskKind_campaign" = "Nhật ký chiến dịch";
+"BusinessTools.TaskKind_publish" = "Nhật ký bài đăng";
+"BusinessTools.TaskKind_story" = "Nhật ký Story";
+"BusinessTools.TaskKind_invitation" = "Nhật ký lời mời";
+"BusinessTools.TaskKind_reply" = "Nhật ký trả lời";
+"BusinessTools.TaskState_draft" = "Bản nháp";
+"BusinessTools.TaskState_validated" = "Đã kiểm tra cục bộ";
+"BusinessTools.TaskState_queued" = "Đang chờ cục bộ";
+"BusinessTools.TaskState_scheduled" = "Đã lên lịch trong nhật ký";
+"BusinessTools.TaskState_running" = "Đang xử lý";
+"BusinessTools.TaskState_paused" = "Tạm dừng";
+"BusinessTools.TaskState_cancelRequested" = "Đã yêu cầu dừng";
+"BusinessTools.TaskState_cancelled" = "Đã hủy trong nhật ký";
+"BusinessTools.TaskState_succeeded" = "Ghi nhận thành công";
+"BusinessTools.TaskState_failed" = "Ghi nhận lỗi";
+"BusinessTools.TaskState_unknown" = "Chưa xác nhận";
