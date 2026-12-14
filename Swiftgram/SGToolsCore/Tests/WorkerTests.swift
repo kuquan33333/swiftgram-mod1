@@ -21,6 +21,8 @@ final class WorkerTests: XCTestCase {
         XCTAssertTrue(CampaignWorker.isRestriction(errorText: "PEER_FLOOD"))
         XCTAssertFalse(CampaignWorker.isRestriction(errorText: "network timeout"))
         try ledger.cancelJob(id: job.id)
+        XCTAssertEqual(try ledger.jobs().first?.state, .cancelRequested)
+        try ledger.confirmCancelJob(id: job.id)
         XCTAssertEqual(try ledger.jobs().first?.state, .cancelled)
     }
 }
