@@ -370,7 +370,7 @@
 "BusinessTools.RuleTest" = "Thử rule bằng từ khóa";
 "BusinessTools.RuleInvalid" = "Nhập từ khóa và câu trả lời.";
 "BusinessTools.RuleCreated" = "Đã tạo và bật rule (foreground).";
-"BusinessTools.RuleNone" = "Chưa có rule từ khóa đang bật.";
+"BusinessTools.RuleNoneEnabled" = "Chưa có quy tắc từ khóa đang bật.";
 "BusinessTools.BackupPreview" = "Xem trước ZIP backup";
 "BusinessTools.BackupPreviewFailed" = "Không xem trước ZIP này an toàn được.";
 "BusinessTools.QuickReplyTitle" = "Tiêu đề trả lời nhanh";

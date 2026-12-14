@@ -1694,7 +1694,7 @@ final class SGBusinessToolsController: ViewController {
                 }
                 // Preview is not an actual delivery; never persist sample reply text as an event.
             }
-            self.botStatus.text = outcomes.isEmpty ? self.text("RuleNone") : outcomes.joined(separator: "\n")
+            self.botStatus.text = outcomes.isEmpty ? self.text("RuleNoneEnabled") : outcomes.joined(separator: "\n")
         } catch { self.botStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }

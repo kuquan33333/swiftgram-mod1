@@ -578,7 +578,7 @@
 "BusinessTools.RuleTest" = "Test rules with keyword text";
 "BusinessTools.RuleInvalid" = "Enter keyword and reply.";
 "BusinessTools.RuleCreated" = "Rule created and enabled (foreground).";
-"BusinessTools.RuleNone" = "No enabled keyword rules.";
+"BusinessTools.RuleNoneEnabled" = "No enabled keyword rules.";
 "BusinessTools.BackupPreview" = "Preview backup ZIP";
 "BusinessTools.BackupPreviewFailed" = "Cannot preview this ZIP safely.";
 "BusinessTools.QuickReplyTitle" = "Quick reply title";
