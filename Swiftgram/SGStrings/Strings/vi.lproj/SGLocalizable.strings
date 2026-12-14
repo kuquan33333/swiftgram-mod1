@@ -151,3 +151,17 @@
 "Settings.swipeForVideoPIP" = "Video PIP với Vuốt";
 "Settings.swipeForVideoPIP.Notice" = "Nếu được kích hoạt, việc vuốt video sẽ mở nó ở chế độ Hình trong hình.";
 "Settings.videoControlsInFooter" = "Điều khiển video ở dưới";
+
+
+/* Business Suite Phase 1 */
+"BusinessTools.Title" = "Công cụ";
+"BusinessTools.Enable" = "Công cụ kinh doanh (cần khởi động lại)";
+"BusinessTools.Description" = "Tổng hợp tác vụ cục bộ của tài khoản hiện tại. Chưa hỗ trợ gửi tin và tự động hóa trong giai đoạn này.";
+"BusinessTools.Refresh" = "Làm mới";
+"BusinessTools.Loading" = "Đang tải tác vụ…";
+"BusinessTools.Unavailable" = "Không đọc được dữ liệu tác vụ. Hãy thử làm mới; dữ liệu hiện có được giữ nguyên.";
+"BusinessTools.Disabled" = "Công cụ kinh doanh đã tắt.";
+"BusinessTools.Total" = "Tổng tác vụ";
+"BusinessTools.Active" = "Đang xử lý";
+"BusinessTools.Completed" = "Hoàn thành";
+"BusinessTools.Attention" = "Cần kiểm tra";

@@ -48,6 +48,7 @@ private enum SGControllerSection: Int32, SGItemListSection {
 private enum SGBoolSetting: String {
     case hidePhoneInSettings
     case showTabNames
+    case businessToolsEnabled
     case showContactsTab
     case showCallsTab
     case wideTabBar
@@ -192,6 +193,7 @@ private func SGControllerEntries(presentationData: PresentationData, callListSet
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .showContactsTab, value: callListSettings.showContactsTab, text: i18n("Settings.Tabs.ShowContacts", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .showCallsTab, value: callListSettings.showTab, text: strings.CallSettings_TabIcon, enabled: !SGSimpleSettings.shared.hideTabBar))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .showTabNames, value: SGSimpleSettings.shared.showTabNames, text: i18n("Settings.Tabs.ShowNames", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
+    entries.append(.toggle(id: id.count, section: .tabs, settingName: .businessToolsEnabled, value: SGSimpleSettings.shared.businessToolsEnabled, text: i18n("BusinessTools.Enable", lang), enabled: true))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .tabBarSearchEnabled, value: SGSimpleSettings.shared.tabBarSearchEnabled, text: i18n("Settings.Tabs.SearchButton", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .wideTabBar, value: SGSimpleSettings.shared.wideTabBar, text: i18n("Settings.Tabs.WideTabBar", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
     entries.append(.notice(id: id.count, section: .tabs, text: i18n("Settings.Tabs.WideTabBar.Notice", lang)))
@@ -420,6 +422,9 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
             askForRestart?()
         case .showTabNames:
             SGSimpleSettings.shared.showTabNames = value
+            askForRestart?()
+        case .businessToolsEnabled:
+            SGSimpleSettings.shared.businessToolsEnabled = value
             askForRestart?()
         case .showContactsTab:
             let _ = (

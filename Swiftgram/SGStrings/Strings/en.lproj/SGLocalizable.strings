@@ -359,3 +359,17 @@
 "DeletedLog.Media.poll" = "Poll";
 "DeletedLog.Media.location" = "Location";
 "DeletedLog.Media.contact" = "Contact";
+
+
+/* Business Suite Phase 1 */
+"BusinessTools.Title" = "Tools";
+"BusinessTools.Enable" = "Business Tools (restart required)";
+"BusinessTools.Description" = "Local task summary for the current account. Sending and automation are not available in this phase.";
+"BusinessTools.Refresh" = "Refresh";
+"BusinessTools.Loading" = "Loading tasks…";
+"BusinessTools.Unavailable" = "Task data is unavailable. Refresh to try again; existing data is preserved.";
+"BusinessTools.Disabled" = "Business Tools is disabled.";
+"BusinessTools.Total" = "Total tasks";
+"BusinessTools.Active" = "Active tasks";
+"BusinessTools.Completed" = "Completed";
+"BusinessTools.Attention" = "Needs attention";

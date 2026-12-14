@@ -84,6 +84,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var chatListController: ChatListController?
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
+    private var businessToolsController: SGBusinessToolsController?
     
     private var permissionsDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
@@ -230,6 +231,14 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         
+        if SGSimpleSettings.shared.businessToolsEnabled {
+            let tools = SGBusinessToolsController(context: self.context)
+            self.businessToolsController = tools
+            controllers.append(tools)
+        } else {
+            self.businessToolsController = nil
+        }
+        
         var restoreSettignsController: (ViewController & SettingsController)?
         if let sharedContext = self.context.sharedContext as? SharedAccountContextImpl {
             restoreSettignsController = sharedContext.switchingData.settingsController
@@ -277,6 +286,13 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         controllers.append(self.chatListController!)
         if showNewsTab, let newsController = self.newsController {
             controllers.append(newsController)
+        }
+        if SGSimpleSettings.shared.businessToolsEnabled {
+            let tools = self.businessToolsController ?? SGBusinessToolsController(context: self.context)
+            self.businessToolsController = tools
+            controllers.append(tools)
+        } else {
+            self.businessToolsController = nil
         }
         controllers.append(self.accountSettingsController!)
 

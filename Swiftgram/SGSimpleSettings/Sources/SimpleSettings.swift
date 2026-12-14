@@ -95,6 +95,7 @@ public class SGSimpleSettings {
     public enum Keys: String, CaseIterable {
         case hidePhoneInSettings
         case showTabNames
+        case businessToolsEnabled
         case startTelescopeWithRearCam
         case accountColorsSaturation
         case uploadSpeedBoost
@@ -271,6 +272,7 @@ public class SGSimpleSettings {
     public static let defaultValues: [String: Any] = [
         Keys.hidePhoneInSettings.rawValue: true,
         Keys.showTabNames.rawValue: true,
+        Keys.businessToolsEnabled.rawValue: false,
         Keys.startTelescopeWithRearCam.rawValue: false,
         Keys.accountColorsSaturation.rawValue: 100,
         Keys.uploadSpeedBoost.rawValue: false,
@@ -379,6 +381,9 @@ public class SGSimpleSettings {
     
     @UserDefault(key: Keys.showTabNames.rawValue)
     public var showTabNames: Bool
+
+    @UserDefault(key: Keys.businessToolsEnabled.rawValue)
+    public var businessToolsEnabled: Bool
     
     @UserDefault(key: Keys.startTelescopeWithRearCam.rawValue)
     public var startTelescopeWithRearCam: Bool

@@ -5,7 +5,8 @@ Baseline: `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca`. Branch: `upgrade/business-
 | Phase | Trạng thái | Evidence |
 |---|---|---|
 | 0 | Đặc tả/audit kiến trúc | Branch tạo từ baseline; docs; đọc file ở 01; environment probes ở 07; chưa build |
-| 1–9 | Chưa triển khai | Backlog 02/06 |
+| 1 | Implemented foundation; native integration pending | 09-phase1.md; local XCTest 6/6, syntax parse UI only |
+| 2–9 | Chưa triển khai | Backlog 02/06 |
 | 10 | Chưa chạy | Actions và physical-device acceptance deferred |
 
 ## Decisions
@@ -34,3 +35,6 @@ D09 No final version bump or release tag until native acceptance.
 
 ## Template for future phase
 Date / phase / commit parent / changed files / requirement IDs / test command+exit+counts / static review / deferred test IDs+why / defects+resolution / main SHA verification / next gate.
+
+## Phase 1 evidence
+See [09-phase1.md](09-phase1.md). T01/T02 foundation subset: 6 XCTest pass on Linux. T13/T15/T16 remain pending. No native build, no Actions. Full CRM storage, actual task runner, Telegram transport, receipts, and cross-process support are later-phase work.
