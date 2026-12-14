@@ -908,7 +908,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable = (self.context.engine.peers.channelsForStories()
             |> deliverOnMainQueue).start(next: { [weak self] peers in
             guard let self, self.toolsActive else { return }
-            let eligibility = plan.eligibility(isPremium: !peers.isEmpty, channelCanPostStories: !peers.isEmpty)
+            let eligibility = plan.eligibility(isPremium: self.context.isPremium, channelCanPostStories: !peers.isEmpty)
             let verdict: String
             switch eligibility {
             case .eligible: verdict = self.text("StoryEligible")
@@ -1019,7 +1019,7 @@ final class SGBusinessToolsController: ViewController {
             guard let item else {
                 self.campaignRunning = false
                 if stop == .completed { _ = try? ledger.finalizeJob(id: jobID) }
-                if stop == .cancelled { try? ledger.cancelJob(id: jobID) }
+                if stop == .cancelled { try? ledger.cancelJob(id: jobID); try? ledger.confirmCancelJob(id: jobID) }
                 self.campaignStatus.text = self.text(stop == .completed ? "CampaignDone" : "CampaignStopped")
                 self.updateAccountTools()
                 return
@@ -1067,7 +1067,7 @@ final class SGBusinessToolsController: ViewController {
                 self.updateAccountTools()
                 return
             }
-            if pause { try ledger.pauseJob(id: job.id) } else { try ledger.cancelJob(id: job.id) }
+            if pause { try ledger.pauseJob(id: job.id) } else { try ledger.cancelJob(id: job.id); try ledger.confirmCancelJob(id: job.id) }
             self.refreshTaskCenter()
         } catch {
             self.taskStatus.text = self.text("TasksUnavailable")
