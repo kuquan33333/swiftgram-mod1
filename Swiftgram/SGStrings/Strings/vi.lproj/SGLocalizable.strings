@@ -254,3 +254,6 @@
 "BusinessTools.PublishNow" = "Đăng ngay";
 "BusinessTools.PublishInvalid" = "Nhập @username công khai và nội dung bài.";
 "BusinessTools.PublishQueued" = "Đã xếp hàng đăng lên";
+"BusinessTools.Tasks" = "Trung tâm tác vụ và thống kê";
+"BusinessTools.TasksRefresh" = "Làm mới tác vụ";
+"BusinessTools.TasksUnavailable" = "Không đọc được dữ liệu tác vụ.";

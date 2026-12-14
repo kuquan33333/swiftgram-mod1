@@ -97,3 +97,9 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 - Core `PublishCore`: plan đa đích kiểm tra quyền post/trùng/account, lịch immediate/serverScheduled/localQueue phân biệt rõ (local không hứa 24/7), job 1 item/đích với idempotency ổn định, Story eligibility Premium/boost/quyền, edit/delete/forward policy.
 - UI: đăng text lên @kênh/@nhóm công khai qua resolve + `enqueueMessages`. Đa đích UI, media/album, lịch UI, Story UI còn lại.
 - Test 40/40 Linux; UI parse OK; native QA deferred.
+
+## Phase 7 (2026-12-14)
+- Campaign core: chỉ khách consent granted đúng purpose + có peer, recheck lúc chạy, skip có đếm lý do, template {name}, job idempotency theo khách; restriction dừng campaign, không rotate account/proxy.
+- Task Center model: pause/resume/cancel/retry theo state, unknown cần đối soát; UI đọc ledger thật + recoverInterrupted + analytics.
+- Analytics: succeeded/failed/unknown/cancelled tách biệt, success rate chỉ trên kết quả đã biết, export CSV, reply rate.
+- Test 41/41 Linux; UI parse OK; worker gửi thật + native QA còn lại.

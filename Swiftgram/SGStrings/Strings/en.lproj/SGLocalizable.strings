@@ -462,3 +462,6 @@
 "BusinessTools.PublishNow" = "Publish now";
 "BusinessTools.PublishInvalid" = "Enter a public @username and post text.";
 "BusinessTools.PublishQueued" = "Post queued for";
+"BusinessTools.Tasks" = "Task Center and analytics";
+"BusinessTools.TasksRefresh" = "Refresh tasks";
+"BusinessTools.TasksUnavailable" = "Task data unavailable.";
