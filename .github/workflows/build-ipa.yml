@@ -24,17 +24,6 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Check required secrets
-        env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: |
-          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
-            echo "::error::Missing TELEGRAM_API_ID / TELEGRAM_API_HASH repository secrets."
-            echo "::error::Create your own application at https://my.telegram.org/apps and add the two secrets in repo Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-
       - name: Checkout source
         uses: actions/checkout@v4
         with:
@@ -53,6 +42,31 @@ jobs:
           sudo mkdir -p /Users/Shared
           cp -R "$GITHUB_WORKSPACE" /Users/Shared/
           mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
+
+      - name: Run local preflight (localization, Swift syntax, core XCTest)
+        run: |
+          set -o pipefail
+          cd /Users/Shared/telegram-ios
+          python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee preflight.log
+
+      - name: Check required secrets for native build
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          missing=0
+          if [ -z "$TELEGRAM_API_ID" ]; then
+            echo "::error::Missing TELEGRAM_API_ID repository secret."
+            missing=1
+          fi
+          if [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "::error::Missing TELEGRAM_API_HASH repository secret."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Add your own Telegram application credentials in repository Settings > Secrets and variables > Actions."
+            exit 1
+          fi
 
       - name: Restore Bazel cache
         uses: actions/cache/restore@v4
@@ -94,12 +108,6 @@ jobs:
           # Own bundle id (fake profiles: build-system/fake-codesigning/profiles/Mod*), so the
           # app installs next to Telegram instead of replacing it.
           echo "Configuration written (bundle app.swiftgram.mod, fake team C67CF9S4VU)."
-
-      - name: Run local preflight (localization, Swift syntax, core XCTest)
-        run: |
-          set -o pipefail
-          cd /Users/Shared/telegram-ios
-          python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee preflight.log
 
       - name: Run Business Suite tests
         run: |
