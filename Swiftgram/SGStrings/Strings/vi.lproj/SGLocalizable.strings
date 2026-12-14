@@ -423,3 +423,5 @@
 "BusinessCRM.LinkReview" = "Xác minh đúng khách cần liên kết";
 "BusinessCRM.LinkSafety" = "Đổi hội thoại sẽ xóa các quyền đã cấp cũ. Cần duyệt lại sự đồng ý.";
 "BusinessCRM.LinkDone" = "Đã lưu liên kết hội thoại.";
+
+"BusinessTools.CampaignUncertain" = "Đã dừng tác vụ cục bộ. Một số kết quả gửi chưa được xác nhận; không gửi lại.";

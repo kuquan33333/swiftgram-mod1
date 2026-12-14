@@ -631,3 +631,5 @@
 "BusinessCRM.LinkReview" = "Verify this is the intended customer";
 "BusinessCRM.LinkSafety" = "Changing the linked chat clears old granted permissions. Review consent again.";
 "BusinessCRM.LinkDone" = "Chat link saved.";
+
+"BusinessTools.CampaignUncertain" = "Local work stopped. Some delivery outcomes remain unconfirmed; do not resend.";

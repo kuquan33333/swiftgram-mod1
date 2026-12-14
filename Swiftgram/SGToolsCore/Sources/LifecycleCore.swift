@@ -74,16 +74,11 @@ public enum AccountLifecycle {
             self.automation = automation; self.groups = groups; self.aiUsage = aiUsage; self.media = media
         }
     }
-    /// Cancels active jobs first (so nothing runs after logout), then purges.
-    /// Returns the number of jobs that were active.
+    /// After the execution owner has stopped, record uncertainty and stop
+    /// pending jobs. Explicit data purge is a separate operation.
     @discardableResult
     public static func prepareLogout(accountID: Int64, directories: Directories) throws -> Int {
-        let ledger = ToolsLedger(directory: directories.ledger, accountID: accountID)
-        let active = try ledger.jobs().filter { $0.state.isActive }
-        for job in active {
-            _ = try? ledger.apply(id: job.id, event: .cancel)
-        }
-        return active.count
+        try ToolsLedger(directory: directories.ledger, accountID: accountID).quiesceAccount()
     }
     public static func purge(accountID: Int64, directories: Directories) throws {
         try ToolsLedger(directory: directories.ledger, accountID: accountID).purgeAccount()

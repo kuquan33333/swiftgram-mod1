@@ -163,9 +163,20 @@ public struct ToolsJob: Codable, Equatable {
             state = .running
         case (.queued, .pause), (.scheduled, .pause), (.running, .pause): state = .paused
         case (.paused, .resume): state = scheduledAt == nil ? .queued : .scheduled
-        case (.draft, .cancel), (.validated, .cancel), (.queued, .cancel), (.scheduled, .cancel), (.paused, .cancel): state = .cancelled
+        case (.draft, .cancel), (.validated, .cancel), (.queued, .cancel), (.scheduled, .cancel), (.paused, .cancel):
+            if items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) {
+                state = .cancelRequested
+            } else {
+                cancelUnissuedItems()
+                state = items.contains(where: { $0.state == .unknown }) ? .unknown : .cancelled
+            }
         case (.running, .cancel): state = .cancelRequested
-        case (.cancelRequested, .confirmCancelled): state = .cancelled
+        case (.cancelRequested, .confirmCancelled):
+            guard !items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) else {
+                throw ToolsStoreError.invalidTransition
+            }
+            cancelUnissuedItems()
+            state = items.contains(where: { $0.state == .unknown }) ? .unknown : .cancelled
         case (.running, .acknowledge), (.cancelRequested, .acknowledge), (.unknown, .reconcileSucceeded): state = .succeeded
         case (.running, .fail), (.cancelRequested, .fail), (.unknown, .reconcileFailed): state = .failed
         case (.running, .uncertain), (.cancelRequested, .uncertain), (.running, .recover), (.cancelRequested, .recover): state = .unknown
@@ -200,10 +211,43 @@ public struct ToolsJob: Codable, Equatable {
             throw ToolsStoreError.invalidTransition
         }
         if current.isTerminal && state != current { throw ToolsStoreError.invalidTransition }
-        if state == .running { items[index].beginAttempt() }
+        if state == .running {
+            guard self.state == .running, current == .draft || current == .queued else {
+                throw ToolsStoreError.invalidTransition
+            }
+            // Only one in-flight item per job; callbacks cannot start a
+            // second transport after pause/cancel or after a duplicate start.
+            guard !items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) else {
+                throw ToolsStoreError.invalidTransition
+            }
+            items[index].beginAttempt()
+        }
         items[index].setState(state)
         items[index].record(receipt: receipt, error: error)
         _ = try items[index].validated()
+        revision += 1
+        updatedAt = now
+    }
+
+    private mutating func cancelUnissuedItems() {
+        for index in items.indices {
+            switch items[index].state {
+            case .draft, .validated, .queued, .scheduled, .paused:
+                items[index].setState(.cancelled)
+            default: break
+            }
+        }
+    }
+
+    /// Local transport has stopped (or its owner disappeared). This does
+    /// not claim that a remote operation was cancelled. Retain uncertain
+    /// outcomes and do not leave unsent work eligible to restart.
+    mutating func quiesce(now: Date) throws {
+        let wasInFlight = state == .running || state == .cancelRequested ||
+            items.contains(where: { $0.state == .running || $0.state == .cancelRequested })
+        recoverItems()
+        cancelUnissuedItems()
+        state = wasInFlight || items.contains(where: { $0.state == .unknown }) ? .unknown : .cancelled
         revision += 1
         updatedAt = now
     }
@@ -300,15 +344,53 @@ public final class ToolsLedger {
             try save(snapshot); return snapshot.jobs[index]
         }
     }
+    /// Atomic cancellation confirmation. False means the transport still
+    /// has an unresolved in-flight item; the worker must stop and reconcile.
+    @discardableResult public func confirmCancellation(id: UUID, now: Date = Date()) throws -> Bool {
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.jobs.firstIndex(where: { $0.id == id }) else { throw ToolsStoreError.missing }
+            guard snapshot.jobs[index].state == .cancelRequested else { return false }
+            guard !snapshot.jobs[index].items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) else { return false }
+            try snapshot.jobs[index].apply(.confirmCancelled, now: now)
+            try save(snapshot)
+            return true
+        }
+    }
+
+    /// Call only after the account's local execution owner has stopped.
+    /// Preserve a durable record of uncertainty instead of retrying work.
+    @discardableResult public func quiesceAccount(now: Date = Date()) throws -> Int {
+        try locked {
+            var snapshot = try load()
+            var count = 0
+            for index in snapshot.jobs.indices {
+                let job = snapshot.jobs[index]
+                guard job.state.isActive || job.state == .draft || job.state == .validated else { continue }
+                try snapshot.jobs[index].quiesce(now: now)
+                count += 1
+            }
+            if count > 0 { try save(snapshot) }
+            return count
+        }
+    }
+
     /// Crash/network recovery: anything that was running becomes `unknown`
     /// (job and items) and must be reconciled, never auto-retried.
     public func recoverInterrupted() throws {
         try locked {
             var snapshot = try load()
             var changed = false
-            for index in snapshot.jobs.indices where snapshot.jobs[index].state == .running || snapshot.jobs[index].state == .cancelRequested {
-                snapshot.jobs[index].recoverItems()
-                try snapshot.jobs[index].apply(.recover); changed = true
+            for index in snapshot.jobs.indices {
+                let job = snapshot.jobs[index]
+                if job.state == .running || job.state == .cancelRequested {
+                    snapshot.jobs[index].recoverItems()
+                    try snapshot.jobs[index].apply(.recover)
+                    changed = true
+                } else if job.state == .paused && job.items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) {
+                    try snapshot.jobs[index].quiesce(now: Date())
+                    changed = true
+                }
             }
             if changed { try save(snapshot) }
         }

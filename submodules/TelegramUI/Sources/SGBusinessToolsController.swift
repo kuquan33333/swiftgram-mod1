@@ -225,6 +225,10 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable?.dispose()
         self.groupDisposable = nil
         self.stopProviderRequests()
+        // Local subscriptions are stopped. Persist uncertain outcomes, not
+        // a false remote cancellation or a resumable pending send.
+        do { _ = try self.ledger().quiesceAccount() }
+        catch { self.flagsStatus.text = self.text("TasksUnavailable") }
         self.primaryID = nil
         self.aiInput.text = ""
         self.aiOutput = ""
@@ -1118,9 +1122,13 @@ final class SGBusinessToolsController: ViewController {
             let (item, stop) = self.campaignWorker.nextItem(job: job)
             guard let item else {
                 self.campaignRunning = false
-                if stop == .completed { _ = try? ledger.finalizeJob(id: jobID) }
-                if stop == .cancelled { try? ledger.cancelJob(id: jobID); try? ledger.confirmCancelJob(id: jobID) }
-                self.campaignStatus.text = self.text(stop == .completed ? "CampaignDone" : "CampaignStopped")
+                if stop == .completed { _ = try ledger.finalizeJob(id: jobID) }
+                if stop == .cancelled {
+                    if job.state == .running || job.state == .paused { try ledger.cancelJob(id: jobID) }
+                    try ledger.confirmCancelJob(id: jobID)
+                }
+                let final = try ledger.jobs().first(where: { $0.id == jobID })?.state ?? job.state
+                self.campaignStatus.text = self.text(final == .succeeded ? "CampaignDone" : final == .unknown ? "CampaignUncertain" : final == .failed ? "CampaignFailed" : "CampaignStopped")
                 self.updateAccountTools()
                 return
             }
@@ -1144,11 +1152,18 @@ final class SGBusinessToolsController: ViewController {
             self.groupDisposable?.dispose()
             self.groupDisposable = (enqueueMessages(account: account, peerId: PeerId(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
                 |> deliverOnMainQueue).start(completed: { [weak self] in
-                guard let self else { return }
+                guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
                 // Enqueue is local only: item becomes unknown pending server
                 // confirmation, never reported as sent.
-                _ = try? self.ledger().recordSendOutcome(jobID: jobID, itemID: item.id, outcome: .enqueuedLocally)
-                self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
+                do {
+                    try self.ledger().recordSendOutcome(jobID: jobID, itemID: item.id, outcome: .enqueuedLocally)
+                    guard self.moduleEnabled(.campaign) else { self.campaignRunning = false; return }
+                    self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
+                } catch {
+                    self.campaignRunning = false
+                    self.campaignStatus.text = self.text("TasksUnavailable")
+                    self.updateAccountTools()
+                }
             })
         } catch {
             self.campaignRunning = false
@@ -1636,7 +1651,8 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func masterFlagChanged(_ sender: UISwitch) {
-        self.flags.masterEnabled = sender.isOn
+        if !sender.isOn { self.activateKillSwitch(); return }
+        self.flags.masterEnabled = true
         self.saveFlags()
     }
     @objc private func moduleFlagChanged(_ sender: UISwitch) {
@@ -1650,9 +1666,16 @@ final class SGBusinessToolsController: ViewController {
         self.campaignRunning = false
         self.stopProviderRequests()
         self.groupDisposable?.dispose()
-        self.saveFlags()
+        self.groupDisposable = nil
+        do {
+            try self.flagsStore().save(self.flags)
+            _ = try self.ledger().quiesceAccount()
+            self.flagsStatus.text = self.text("KillSwitchDone")
+        } catch {
+            // In-memory stop is still active, but persistence was not verified.
+            self.flagsStatus.text = self.text("TasksUnavailable")
+        }
         self.rebuildFlagsStack()
-        self.flagsStatus.text = self.text("KillSwitchDone")
         self.updateAccountTools()
     }
     @objc private func purgeAccountData() {
