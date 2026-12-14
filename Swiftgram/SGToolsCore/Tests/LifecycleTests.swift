@@ -53,4 +53,32 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(try tb.peers(), [12])
         XCTAssertEqual(try meta.all()[2]?.label, "B")
     }
+
+    func testPurgeAttemptsRemainingStoresAfterFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dirs = AccountLifecycle.Directories(ledger: dir, crm: dir, inbox: dir, content: dir,
+                                                automation: dir, groups: dir, aiUsage: dir, metadata: dir)
+        try Data("invalid".utf8).write(to: dir.appendingPathComponent("account-meta.json"))
+        let one = dir.appendingPathComponent("ai-usage-1.json")
+        let two = dir.appendingPathComponent("ai-usage-2.json")
+        try Data("one".utf8).write(to: one)
+        try Data("two".utf8).write(to: two)
+        XCTAssertThrowsError(try AccountLifecycle.purge(accountID: 1, directories: dirs)) { error in
+            XCTAssertEqual((error as? AccountLifecycle.PurgeFailure)?.stores, ["metadata"])
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: one.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: two.path))
+    }
+
+    func testInvalidatedAccountRejectsLocalWrite() throws {
+        let gate = AccountGate()
+        XCTAssertEqual(try gate.withLocalAccess(accountID: 1) { 7 }, 7)
+        gate.invalidate(accountID: 1)
+        var ran = false
+        XCTAssertThrowsError(try gate.withLocalAccess(accountID: 1) { ran = true })
+        XCTAssertFalse(ran)
+        XCTAssertEqual(try gate.withLocalAccess(accountID: 2) { 8 }, 8)
+    }
 }

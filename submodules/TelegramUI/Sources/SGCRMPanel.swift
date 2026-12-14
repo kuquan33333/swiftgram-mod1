@@ -5,6 +5,7 @@ import SGToolsCore
 /// Local-only CRM panel. The host owns the feature/account gate.
 final class SGCRMPanel: UIStackView {
     private let accountID: Int64
+    private let accountGate: AccountGate
     private let allowed: () -> Bool
     private let text: (String) -> String
     var openChat: ((CRMCustomer) -> Void)?
@@ -38,8 +39,8 @@ final class SGCRMPanel: UIStackView {
     private var primaryColor: UIColor = .label
     private var accentColor: UIColor = .systemBlue
 
-    init(accountID: Int64, allowed: @escaping () -> Bool, text: @escaping (String) -> String) {
-        self.accountID = accountID; self.allowed = allowed; self.text = text
+    init(accountID: Int64, accountGate: AccountGate, allowed: @escaping () -> Bool, text: @escaping (String) -> String) {
+        self.accountID = accountID; self.accountGate = accountGate; self.allowed = allowed; self.text = text
         super.init(frame: .zero)
         self.axis = .vertical; self.spacing = 12; self.alignment = .fill
         for (field, key) in [(query, "Search"), (name, "Name"), (username, "Username"), (phone, "Phone"), (labels, "Labels")] {
@@ -138,11 +139,13 @@ final class SGCRMPanel: UIStackView {
     private func perform<T>(_ work: @escaping (CRMStore) throws -> T, completion: @escaping (T) -> Void) {
         guard allowed(), !busy else { return }
         endEditing(true); busy = true; isUserInteractionEnabled = false; status.text = text("Loading")
-        let token = generation, account = accountID
+        let token = generation, account = accountID, gate = accountGate
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result { () throws -> T in
-                let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGCRM-v1", isDirectory: true)
-                return try work(CRMStore(directory: directory, accountID: account))
+                try gate.withLocalAccess(accountID: account) {
+                    let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGCRM-v1", isDirectory: true)
+                    return try work(CRMStore(directory: directory, accountID: account))
+                }
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }

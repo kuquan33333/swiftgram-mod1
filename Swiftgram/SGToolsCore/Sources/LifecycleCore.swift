@@ -81,23 +81,39 @@ public enum AccountLifecycle {
     public static func prepareLogout(accountID: Int64, directories: Directories) throws -> Int {
         try ToolsLedger(directory: directories.ledger, accountID: accountID).quiesceAccount()
     }
+    public struct PurgeFailure: Error, Equatable {
+        public let stores: [String]
+    }
+
+    /// Explicit erase is best effort across independent stores. A failure
+    /// must not prevent clearing other local data. No raw errors or secrets
+    /// are included in the report. This operation is not a transaction.
     public static func purge(accountID: Int64, directories: Directories) throws {
-        try ToolsLedger(directory: directories.ledger, accountID: accountID).purgeAccount()
-        try CRMStore(directory: directories.crm, accountID: accountID).purgeAccount()
-        try InboxStore(directory: directories.inbox, accountID: accountID).purgeAccount()
-        try ContentStore(directory: directories.content, accountID: accountID).purgeAccount()
-        try AutomationStore(directory: directories.automation, accountID: accountID).purgeAccount()
-        try TakeoverStore(directory: directories.automation, accountID: accountID).purgeAccount()
-        try StoryPlanStore(directory: directories.content, accountID: accountID).purgeAccount()
-        if let metadata = directories.metadata { try ToolsAccountMetaStore(directory: metadata).remove(accountID: accountID) }
-        try GroupConfigStore(directory: directories.groups, accountID: accountID).purgeAccount()
+        var failures: [String] = []
+        func attempt(_ name: String, _ operation: () throws -> Void) {
+            do { try operation() } catch { failures.append(name) }
+        }
+        attempt("ledger") { try ToolsLedger(directory: directories.ledger, accountID: accountID).purgeAccount() }
+        attempt("crm") { try CRMStore(directory: directories.crm, accountID: accountID).purgeAccount() }
+        attempt("inbox") { try InboxStore(directory: directories.inbox, accountID: accountID).purgeAccount() }
+        attempt("content") { try ContentStore(directory: directories.content, accountID: accountID).purgeAccount() }
+        attempt("automation") { try AutomationStore(directory: directories.automation, accountID: accountID).purgeAccount() }
+        attempt("takeover") { try TakeoverStore(directory: directories.automation, accountID: accountID).purgeAccount() }
+        attempt("story") { try StoryPlanStore(directory: directories.content, accountID: accountID).purgeAccount() }
+        if let metadata = directories.metadata {
+            attempt("metadata") { try ToolsAccountMetaStore(directory: metadata).remove(accountID: accountID) }
+        }
+        attempt("groups") { try GroupConfigStore(directory: directories.groups, accountID: accountID).purgeAccount() }
         if let media = directories.media {
-            try AccountMediaLibrary(base: media, accountID: accountID).purge()
+            attempt("media") { try AccountMediaLibrary(base: media, accountID: accountID).purge() }
         }
-        let usage = directories.aiUsage.appendingPathComponent("ai-usage-\(accountID).json")
-        if FileManager.default.fileExists(atPath: usage.path) {
-            try FileManager.default.removeItem(at: usage)
+        attempt("aiUsage") {
+            let usage = directories.aiUsage.appendingPathComponent("ai-usage-\(accountID).json")
+            do { try FileManager.default.removeItem(at: usage) }
+            catch let error as NSError where error.domain == NSCocoaErrorDomain &&
+                (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError) { }
         }
+        if !failures.isEmpty { throw PurgeFailure(stores: failures) }
     }
 }
 
@@ -127,4 +143,13 @@ public final class AccountGate {
     public func invalidate(accountID: Int64) { lock.lock(); invalidated.insert(accountID); lock.unlock() }
     public func reactivate(accountID: Int64) { lock.lock(); invalidated.remove(accountID); lock.unlock() }
     public func allows(accountID: Int64) -> Bool { lock.lock(); defer { lock.unlock() }; return !invalidated.contains(accountID) }
+
+    /// For short, synchronous local store operations only. No networking,
+    /// UI calls or recursive gate access inside the closure. Invalidation
+    /// waits for any admitted local write before allowing erase to proceed.
+    public func withLocalAccess<T>(accountID: Int64, _ operation: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        guard !invalidated.contains(accountID) else { throw ToolsBlock.inactive }
+        return try operation()
+    }
 }

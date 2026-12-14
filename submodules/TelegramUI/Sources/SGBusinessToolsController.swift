@@ -766,7 +766,7 @@ final class SGBusinessToolsController: ViewController {
     @objc private func toggleCRM() {
         guard self.moduleEnabled(.crm) else { return }
         if self.crmPanel != nil { self.closeCRM(); return }
-        let panel = SGCRMPanel(accountID: self.accountID, allowed: { [weak self] in
+        let panel = SGCRMPanel(accountID: self.accountID, accountGate: self.accountGate, allowed: { [weak self] in
             self?.moduleEnabled(.crm) == true
         }, text: { [weak self] key in
             self?.crmText(key) ?? key
@@ -2015,7 +2015,8 @@ final class SGBusinessToolsController: ViewController {
                     aiUsage: base.appendingPathComponent("SGToolsAI-v1", isDirectory: true),
                     media: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true),
                     metadata: base.appendingPathComponent("SGToolsMeta-v1", isDirectory: true))
-                _ = try AccountLifecycle.prepareLogout(accountID: accountID, directories: directories)
+                // The local gate has already been invalidated. Do not let a
+                // corrupt ledger prevent the explicitly requested data erase.
                 try AccountLifecycle.purge(accountID: accountID, directories: directories)
                 ok = true
             } catch { ok = false }
@@ -2738,11 +2739,17 @@ final class SGBusinessToolsController: ViewController {
     @objc private func saveMeta() {
         guard self.moduleEnabled(.account) else { return }
         let meta = ToolsAccountMeta(label: self.accountLabel.text ?? "", group: self.accountGroup.text ?? "")
-        let accountID = self.accountID
+        let accountID = self.accountID, gate = self.accountGate
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let ok = (try? self?.metaStore().set(meta, for: accountID)) != nil
+            let ok: Bool
+            do {
+                guard let store = try self?.metaStore() else { throw CRMError.invalid }
+                try gate.withLocalAccess(accountID: accountID) { try store.set(meta, for: accountID) }
+                ok = true
+            } catch { ok = false }
             DispatchQueue.main.async { [weak self] in
-                guard let self, ok else { return }
+                guard let self, self.moduleEnabled(.account) else { return }
+                guard ok else { self.flagsStatus.text = self.text("TasksUnavailable"); self.updateAccountTools(); return }
                 self.accountMeta[accountID] = meta
                 self.loadAccountMeta()
             }

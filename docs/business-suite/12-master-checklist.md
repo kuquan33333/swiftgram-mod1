@@ -23,7 +23,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | AUT-02 | cloud receiver mẫu | worker.js | chưa deploy | — | Implementation pending |
 | JOB-01 | task pause/cancel/retry/export | two-phase ledger cancellation | worker confirmation and receipt/retry pending | regression prior | Implementation pending |
 | ANL-01 | analytics CSV | AnalyticsSummary | ledger thật | unit | Implemented |
-| SEC-01 | flags, kill switch, explicit erase | account gate, protected export, account-scoped cleanup | controller-level stop + local purge, native lifecycle incomplete | 9 isolated export checks pass; full suite/native pending | Implementation partial |
+| SEC-01 | flags, kill switch, explicit erase | account gate, protected export, independent local purge | guarded CRM/metadata writes; app-level lifecycle incomplete | regression added, full/native QA pending | Implementation partial |
 
 ## Independent audit checkpoint after 1f53cdb
 - Native UI static fixes: corrected nonexistent scrollView reference and mixed UILabel/UIView list; module section containers now hide/show as a whole (not separate status labels), dashboard starts with sections hidden, Security includes flags and purge, emergency stop remains visible. This is still one native controller, not separate navigation controllers.
@@ -79,3 +79,8 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 - Provider change clears prior output/key and resets endpoint. Native Keychain update checks result before sending; no destructive replacement. Disabling AI/Bot cancels tracked request and clears stale callbacks; disabling CRM closes panel and clears pending review/import. No expansion of sending capability. Global lifecycle still partial.
 - AI usage counter now uses bounded read, validates version/account/count, fails closed for corruption or clock rollback, UTC day boundary, iOS protected atomic write. Existing day format kept; UTC boundary behavior changed.
 - AIEndpointPolicy source blob aa80fc3115c92f963f2f9ce87003664687d5e7b1 compiled on Linux with swiftc -warnings-as-errors; 17/17 standalone assertions passed. Two AIPrivacyTests added, not run in full suite. Git clone remains blocked by DNS, no native build or Actions. Main unchanged.
+
+## Technical Lead: independent local erase and guarded local storage (parent 7805c85)
+- Explicit account erase now attempts each independent store even if another store fails; returns named failed stores without secret or raw error content. Not a transaction, does not claim remote revocation. A corrupt ledger does not prevent a user-requested erase.
+- AccountGate.withLocalAccess serializes admitted synchronous local storage operations with invalidation; applied to CRM panel operations and account metadata save, with stale callback gate. This covers these controller-local paths only, not global/native logout ownership or every asynchronous operation. Never use the gate closure for network/UI work. Native responsiveness and integration QA pending.
+- Added LifecycleTests for independent erase failure handling and account-gated storage. Not executed in the full suite. Native build, IPA and Actions not run; main unchanged.
