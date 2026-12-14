@@ -598,3 +598,6 @@
 "BusinessTools.NavAutomation" = "AI / Bot / Automation";
 "BusinessTools.NavAnalytics" = "Analytics";
 "BusinessTools.NavSecurity" = "Settings / Security";
+"BusinessTools.RuleList" = "List automation rules";
+"BusinessTools.RuleDelete" = "Delete latest rule";
+"BusinessTools.RuleNone" = "No automation rules.";

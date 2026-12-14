@@ -390,3 +390,6 @@
 "BusinessTools.NavAutomation" = "AI / Bot / Tự động hóa";
 "BusinessTools.NavAnalytics" = "Phân tích";
 "BusinessTools.NavSecurity" = "Cài đặt / Bảo mật";
+"BusinessTools.RuleList" = "Danh sách quy tắc tự động";
+"BusinessTools.RuleDelete" = "Xóa quy tắc gần nhất";
+"BusinessTools.RuleNone" = "Chưa có quy tắc tự động.";

@@ -169,6 +169,13 @@ public final class AutomationStore {
         #endif
     }
     public func rules() throws -> [AutomationRule] { try locked { try load().rules } }
+    public func deleteRule(id: UUID) throws {
+        try locked {
+            var snapshot = try load()
+            snapshot.rules.removeAll { $0.id == id && $0.accountID == accountID }
+            try save(snapshot)
+        }
+    }
     public func saveRule(_ rule: AutomationRule) throws {
         guard rule.accountID == accountID else { throw CRMError.wrongAccount }
         try locked {
