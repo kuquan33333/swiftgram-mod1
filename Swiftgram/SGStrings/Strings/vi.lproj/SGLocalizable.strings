@@ -312,6 +312,8 @@
 "BusinessTools.ContentSave" = "Lưu bản nháp từ nội dung đăng";
 "BusinessTools.ContentTemplate" = "Lưu thành mẫu";
 "BusinessTools.ContentMedia" = "Đính kèm file media";
+"BusinessTools.ContentClearMedia" = "Bỏ media khỏi bản nháp";
+"BusinessTools.ContentMediaCleared" = "Đã bỏ liên kết media khỏi trình sửa. Lưu để áp dụng; file vẫn còn trong kho cục bộ.";
 "BusinessTools.ContentPlan" = "Lưu và lên lịch ngày mai";
 "BusinessTools.ContentList" = "Xem bản nháp, mẫu và lịch";
 "BusinessTools.ContentInvalid" = "Bật module Content, nhập tiêu đề và nội dung đăng.";

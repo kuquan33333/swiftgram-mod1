@@ -126,11 +126,14 @@ final class SGBusinessToolsController: ViewController {
     private let contentSave = UIButton(type: .system)
     private let contentTemplate = UIButton(type: .system)
     private let contentMedia = UIButton(type: .system)
+    private let contentClearMedia = UIButton(type: .system)
+    private let contentMediaCount = UILabel()
     private let contentPlan = UIButton(type: .system)
     private let contentList = UIButton(type: .system)
     private let contentStatus = UILabel()
     private var contentMediaRefs: [String] = []
     private var mediaBusy = false
+    private var mediaSelectionID: UUID?
     private let storyHeading = UILabel()
     private let storyCaption = UITextField()
     private let storyPrivacy = UISegmentedControl(items: ["Contacts", "Close", "Everyone"])
@@ -295,7 +298,9 @@ final class SGBusinessToolsController: ViewController {
         self.botStatus.text = nil
         self.pendingImport.removeAll()
         self.pendingRestore = nil
+        self.mediaSelectionID = nil
         self.contentMediaRefs.removeAll()
+        self.contentStatus.text = nil
         self.reviewedDraft = nil
         self.reviewedTemplate = nil
         self.contentDeleteArmed = false
@@ -546,7 +551,10 @@ final class SGBusinessToolsController: ViewController {
         self.contentDraftRows.axis = .vertical
         self.contentDraftRows.spacing = 8
         self.contentNext.isHidden = true
-        for button in [self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentNew, self.contentUnplan, self.contentDelete, self.contentNext] {
+        self.contentMediaCount.font = .preferredFont(forTextStyle: .footnote)
+        self.contentMediaCount.adjustsFontForContentSizeCategory = true
+        self.contentMediaCount.numberOfLines = 0
+        for button in [self.contentSave, self.contentTemplate, self.contentMedia, self.contentClearMedia, self.contentPlan, self.contentList, self.contentNew, self.contentUnplan, self.contentDelete, self.contentNext] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -554,6 +562,7 @@ final class SGBusinessToolsController: ViewController {
         self.contentSave.addTarget(self, action: #selector(saveContentDraft), for: .touchUpInside)
         self.contentTemplate.addTarget(self, action: #selector(saveContentTemplate), for: .touchUpInside)
         self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
+        self.contentClearMedia.addTarget(self, action: #selector(clearContentMedia), for: .touchUpInside)
         self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
         self.contentList.addTarget(self, action: #selector(listContent), for: .touchUpInside)
         self.contentNew.addTarget(self, action: #selector(newContentDraft), for: .touchUpInside)
@@ -1081,6 +1090,7 @@ final class SGBusinessToolsController: ViewController {
     }
     @objc private func newContentDraft() {
         guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        self.mediaSelectionID = nil
         self.reviewedDraft = nil
         self.reviewedTemplate = nil
         self.contentDeleteArmed = false
@@ -1112,10 +1122,25 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
-    @objc private func pickContentMedia() {
+    @objc private func clearContentMedia() {
         guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        self.mediaSelectionID = nil
+        // Detach only from the editor. Other drafts may reference these files.
+        self.contentMediaRefs.removeAll()
+        self.contentDeleteArmed = false
+        self.contentStatus.text = self.text("ContentMediaCleared")
+        self.updateAccountTools()
+    }
+
+    @objc private func pickContentMedia() {
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentMediaRefs.count < 10 else { return }
+        let selectionID = UUID()
+        self.mediaSelectionID = selectionID
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.image", "public.movie", "public.data"], completion: { [weak self] urls in
-            guard let self, self.moduleEnabled(.content), !self.mediaBusy, !urls.isEmpty else { return }
+            guard let self, self.mediaSelectionID == selectionID, self.moduleEnabled(.content), !self.mediaBusy else { return }
+            guard !urls.isEmpty else { self.mediaSelectionID = nil; return }
+            let capacity = max(0, 10 - self.contentMediaRefs.count)
+            guard capacity > 0 else { self.mediaSelectionID = nil; return }
             self.mediaBusy = true
             self.contentStatus.text = self.text("MediaImporting")
             self.updateAccountTools()
@@ -1125,7 +1150,7 @@ final class SGBusinessToolsController: ViewController {
                 var refs: [String] = []
                 if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
                     let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
-                    for url in urls.prefix(10) {
+                    for url in urls.prefix(capacity) {
                         guard gate.allows(accountID: accountID) else { break }
                         let scoped = url.startAccessingSecurityScopedResource()
                         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -1137,9 +1162,11 @@ final class SGBusinessToolsController: ViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.mediaBusy = false
-                    guard self.moduleEnabled(.content) else { self.updateAccountTools(); return }
-                    self.contentMediaRefs = refs
-                    self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(refs.count)
+                    guard self.mediaSelectionID == selectionID, self.moduleEnabled(.content) else { self.updateAccountTools(); return }
+                    self.mediaSelectionID = nil
+                    self.contentMediaRefs.append(contentsOf: refs.prefix(max(0, 10 - self.contentMediaRefs.count)))
+                    self.contentDeleteArmed = false
+                    self.contentStatus.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count)
                         + " · " + self.text("MediaRejected") + ": " + String(urls.count - refs.count)
                     self.updateAccountTools()
                 }
@@ -1181,6 +1208,7 @@ final class SGBusinessToolsController: ViewController {
                     button.setTitle(self.text("ContentLoadDraft") + ": " + draft.title + date, for: .normal)
                     button.addAction(UIAction { [weak self] _ in
                         guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
+                        self.mediaSelectionID = nil
                         self.reviewedDraft = draft
                         self.reviewedTemplate = nil
                         self.contentDeleteArmed = false
@@ -1196,6 +1224,7 @@ final class SGBusinessToolsController: ViewController {
                     button.setTitle(self.text("ContentLoadTemplate") + ": " + template.name, for: .normal)
                     button.addAction(UIAction { [weak self] _ in
                         guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
+                        self.mediaSelectionID = nil
                         self.reviewedDraft = nil
                         self.reviewedTemplate = template
                         self.contentDeleteArmed = false
@@ -2024,7 +2053,7 @@ final class SGBusinessToolsController: ViewController {
             self.flags.enabledModules.remove(module)
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
-            if module == .content { self.clearPublishLookup(); self.publishStatus.text = nil }
+            if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.publishStatus.text = nil }
             if module == .crm {
                 self.closeCRM()
                 self.pendingImport.removeAll()
@@ -2034,6 +2063,7 @@ final class SGBusinessToolsController: ViewController {
         self.saveFlags()
     }
     private func stopTrackedRequests() {
+        self.mediaSelectionID = nil
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
         self.stopProviderRequests()
@@ -2266,7 +2296,7 @@ final class SGBusinessToolsController: ViewController {
         self.contentHeading.text = self.text("Content")
         self.contentHeading.textColor = theme.list.itemPrimaryTextColor
         self.contentTitle.placeholder = self.text("ContentTitle")
-        self.contentTitle.isEnabled = self.moduleEnabled(.content)
+        self.contentTitle.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
         self.contentBody.isEditable = self.moduleEnabled(.content) && !self.mediaBusy
         self.contentBody.textColor = theme.list.itemPrimaryTextColor
         self.contentBody.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
@@ -2276,11 +2306,15 @@ final class SGBusinessToolsController: ViewController {
         self.contentDraftRows.isUserInteractionEnabled = self.moduleEnabled(.content) && !self.mediaBusy
         self.contentStatus.textColor = theme.list.itemSecondaryTextColor
         self.contentStatus.isHidden = self.contentStatus.text == nil
-        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext")] {
+        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentClearMedia, "ContentClearMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
         }
+        self.contentMediaCount.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count) + "/10"
+        self.contentMediaCount.textColor = theme.list.itemSecondaryTextColor
+        self.contentMedia.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentMediaRefs.count < 10
+        self.contentClearMedia.isHidden = self.contentMediaRefs.isEmpty
         self.contentDelete.isHidden = self.reviewedDraft == nil && self.reviewedTemplate == nil
         self.contentUnplan.isHidden = self.reviewedDraft?.plannedAt == nil
         self.storyHeading.text = self.text("Story")
@@ -2695,7 +2729,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskReviewRows, self.taskReviewNext, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],

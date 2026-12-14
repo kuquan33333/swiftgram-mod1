@@ -520,6 +520,8 @@
 "BusinessTools.ContentSave" = "Save draft from publish text";
 "BusinessTools.ContentTemplate" = "Save as template";
 "BusinessTools.ContentMedia" = "Attach media files";
+"BusinessTools.ContentClearMedia" = "Remove media from this draft";
+"BusinessTools.ContentMediaCleared" = "Media detached from editor. Save to apply; files are kept in the local library.";
 "BusinessTools.ContentPlan" = "Save and plan for tomorrow";
 "BusinessTools.ContentList" = "List drafts, templates and calendar";
 "BusinessTools.ContentInvalid" = "Enable Content module, enter title and publish text.";
