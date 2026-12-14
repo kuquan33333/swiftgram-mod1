@@ -130,3 +130,4 @@ Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram
 - Campaign worker foreground: preview eligible/skipped, job ledger authorized start, gửi tuần tự enqueueMessages, recheck consent từng khách, receipt từng item, stop giữa chừng, inbox outbound. Task Center pause/cancel job active, export analytics CSV share.
 - Bot Manager: Bot API chính thức getMe/setWebhook/deleteWebhook, token không log, webhook HTTPS + secret, detach xóa token. Automation UI: tạo/bật keyword rule, test evaluate + log. Nguồn sự kiện tin đến foreground native chưa có API public an toàn đã xác minh; rule engine sẵn sàng nối khi có event source được duyệt.
 - Workflow Actions tổng: thêm bước chạy `//Swiftgram/SGToolsCore:SGToolsCoreTests` qua Make.py test trước build IPA, upload test.log/build.log luôn. Chưa chạy Actions theo lệnh owner.
+- Backup ZIP preview an toàn (không giải nén ra đĩa, không nhập credential), quick reply UI lưu InboxStore.

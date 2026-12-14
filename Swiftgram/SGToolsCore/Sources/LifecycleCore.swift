@@ -97,3 +97,20 @@ public enum AccountLifecycle {
         }
     }
 }
+
+/// Backup import preview (ACC-02). Lists entries without extracting to disk
+/// or importing credentials. Native Swiftgram backup restore stays in the
+/// official backup screen; Session/TData remains unsupported.
+public struct BackupPreview: Equatable {
+    public let entries: [String]
+    public let totalBytes: Int
+    public let looksLikeNativeBackup: Bool
+    public static func preview(zip data: Data) throws -> BackupPreview {
+        let files = try CRMZip.read(data)
+        let names = files.keys.sorted()
+        let native = names.contains { $0.lowercased().contains("account") || $0.lowercased().contains("postbox") || $0.lowercased().contains("backup") }
+        return BackupPreview(entries: names,
+                             totalBytes: files.values.reduce(0) { $0 + $1.count },
+                             looksLikeNativeBackup: native)
+    }
+}

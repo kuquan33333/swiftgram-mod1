@@ -579,3 +579,9 @@
 "BusinessTools.RuleInvalid" = "Enter keyword and reply.";
 "BusinessTools.RuleCreated" = "Rule created and enabled (foreground).";
 "BusinessTools.RuleNone" = "No enabled keyword rules.";
+"BusinessTools.BackupPreview" = "Preview backup ZIP";
+"BusinessTools.BackupPreviewFailed" = "Cannot preview this ZIP safely.";
+"BusinessTools.QuickReplyTitle" = "Quick reply title";
+"BusinessTools.QuickReplyText" = "Quick reply text with {name}";
+"BusinessTools.QuickReplySave" = "Save quick reply";
+"BusinessTools.QuickReplySaved" = "Quick replies saved";

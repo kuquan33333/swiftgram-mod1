@@ -117,6 +117,10 @@ final class SGBusinessToolsController: ViewController {
     private let ruleReply = UITextField()
     private let ruleCreate = UIButton(type: .system)
     private let ruleTest = UIButton(type: .system)
+    private let backupPreview = UIButton(type: .system)
+    private let quickReplyTitle = UITextField()
+    private let quickReplyText = UITextField()
+    private let quickReplySave = UIButton(type: .system)
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -422,6 +426,18 @@ final class SGBusinessToolsController: ViewController {
         self.botDetach.addTarget(self, action: #selector(detachBot), for: .touchUpInside)
         self.ruleCreate.addTarget(self, action: #selector(createKeywordRule), for: .touchUpInside)
         self.ruleTest.addTarget(self, action: #selector(testKeywordRule), for: .touchUpInside)
+        for field in [self.quickReplyTitle, self.quickReplyText] {
+            field.borderStyle = .roundedRect
+            field.font = .preferredFont(forTextStyle: .body)
+            field.adjustsFontForContentSizeCategory = true
+        }
+        for button in [self.backupPreview, self.quickReplySave] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
+        self.backupPreview.addTarget(self, action: #selector(previewBackup), for: .touchUpInside)
+        self.quickReplySave.addTarget(self, action: #selector(saveQuickReply), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -455,7 +471,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -1004,6 +1020,40 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    @objc private func previewBackup() {
+        guard self.moduleEnabled(.account) else { self.backupNote.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.zip-archive"], completion: { [weak self] urls in
+            guard let self, self.toolsActive, let url = urls.first else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                var message: String?
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+                   let preview = try? BackupPreview.preview(zip: data) {
+                    message = preview.entries.prefix(20).joined(separator: "\n")
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.toolsActive else { return }
+                    self.backupNote.text = message ?? self.text("BackupPreviewFailed")
+                    self.updateAccountTools()
+                }
+            }
+        })
+        self.present(picker, in: .window(.root))
+    }
+    @objc private func saveQuickReply() {
+        guard self.moduleEnabled(.inbox) else { self.inboxStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        let title = (self.quickReplyTitle.text ?? "").trimmingCharacters(in: .whitespaces)
+        let text = (self.quickReplyText.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, !text.isEmpty else { self.inboxStatus.text = self.text("RuleInvalid"); self.updateAccountTools(); return }
+        do {
+            try self.inboxStore().saveQuickReply(QuickReply(title: title, text: text))
+            let count = try self.inboxStore().quickReplies().count
+            self.inboxStatus.text = self.text("QuickReplySaved") + ": " + String(count)
+        } catch { self.inboxStatus.text = self.text("TasksUnavailable") }
+        self.updateAccountTools()
+    }
+
     @objc private func syncInbox() {
         guard self.moduleEnabled(.inbox) else {
             self.inboxStatus.text = self.text("ModuleOff")
@@ -1383,6 +1433,15 @@ final class SGBusinessToolsController: ViewController {
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.automation)
         }
+        self.quickReplyTitle.placeholder = self.text("QuickReplyTitle")
+        self.quickReplyText.placeholder = self.text("QuickReplyText")
+        for field in [self.quickReplyTitle, self.quickReplyText] { field.isEnabled = self.moduleEnabled(.inbox) }
+        self.quickReplySave.tintColor = theme.list.itemAccentColor
+        self.quickReplySave.setTitle(self.text("QuickReplySave"), for: .normal)
+        self.quickReplySave.isEnabled = self.moduleEnabled(.inbox)
+        self.backupPreview.tintColor = theme.list.itemAccentColor
+        self.backupPreview.setTitle(self.text("BackupPreview"), for: .normal)
+        self.backupPreview.isEnabled = self.moduleEnabled(.account)
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
