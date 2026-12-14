@@ -19,6 +19,7 @@ final class SGBusinessToolsController: ViewController {
     private let context: AccountContext
     private let accountID: Int64
     private var accountsDisposable: Disposable?
+    private var logoutDisposable: Disposable?
     private var accounts: [AccountWithInfo] = []
     private var primaryID: Int64?
     private let crmButton = UIButton(type: .system)
@@ -52,6 +53,9 @@ final class SGBusinessToolsController: ViewController {
     private let aiSaveDraft = UIButton(type: .system)
     private let aiStatus = UILabel()
     private var aiTask: URLSessionDataTask?
+    private var aiRequestID: UUID?
+    private var botTask: URLSessionDataTask?
+    private var botRequestID: UUID?
     private var aiBusy = false
     private var aiOutput = ""
     private let publishHeading = UILabel()
@@ -162,7 +166,7 @@ final class SGBusinessToolsController: ViewController {
     private let heading = UILabel()
     private let dashboardNav = UIStackView()
     private let moduleBack = UIButton(type: .system)
-    private var mainStack: UIStackView?
+    private var moduleSections: [UIStackView] = []
     private var navButtons: [UIButton] = []
     private let descriptionLabel = UILabel()
     private let summary = UILabel()
@@ -186,9 +190,62 @@ final class SGBusinessToolsController: ViewController {
             self.presentationData = data
             self.updatePresentation()
         })
+        // Observe the existing native logout signal without modifying Telegram authentication.
+        self.logoutDisposable = (context.account.loggedOut |> deliverOnMainQueue).start(next: { [weak self] loggedOut in
+            if loggedOut { self?.invalidateBusinessAccount() }
+        })
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { self.presentationDisposable?.dispose(); self.accountsDisposable?.dispose(); self.groupDisposable?.dispose(); self.automationDisposable?.dispose(); self.aiTask?.cancel() }
+    deinit {
+        self.presentationDisposable?.dispose()
+        self.accountsDisposable?.dispose()
+        self.logoutDisposable?.dispose()
+        self.groupDisposable?.dispose()
+        self.automationDisposable?.dispose()
+        self.aiTask?.cancel()
+        self.botTask?.cancel()
+    }
+
+    /// Stop new local work for this controller/account. Does not delay native
+    /// logout or claim to revoke operations already accepted by the server.
+    private func invalidateBusinessAccount() {
+        guard self.accountGate.allows(accountID: self.accountID) else { return }
+        self.accountGate.invalidate(accountID: self.accountID)
+        self.generation += 1
+        self.campaignWorker.cancelRequested = true
+        self.campaignRunning = false
+        self.automationDisposable?.dispose()
+        self.automationDisposable = nil
+        self.groupDisposable?.dispose()
+        self.groupDisposable = nil
+        self.stopProviderRequests()
+        self.primaryID = nil
+        self.aiInput.text = ""
+        self.aiOutput = ""
+        self.aiStatus.text = nil
+        self.botStatus.text = nil
+        self.pendingImport.removeAll()
+        self.pendingProxies.removeAll()
+        self.proxyTestResults.removeAll()
+        self.state = .disabled
+        if self.isNodeLoaded {
+            self.closeCRM()
+            self.renderSummary()
+            self.updateAccountTools()
+        }
+    }
+
+    private func stopProviderRequests() {
+        self.aiRequestID = nil
+        self.botRequestID = nil
+        self.aiTask?.cancel()
+        self.aiTask = nil
+        self.botTask?.cancel()
+        self.botTask = nil
+        self.aiBusy = false
+        self.aiKey.text = nil
+        self.botToken.text = nil
+    }
 
     private func text(_ key: String) -> String { i18n("BusinessTools." + key, self.presentationData.strings.baseLanguageCode) }
 
@@ -217,7 +274,7 @@ final class SGBusinessToolsController: ViewController {
         self.heading.font = .preferredFont(forTextStyle: .largeTitle)
         self.descriptionLabel.font = .preferredFont(forTextStyle: .body)
         self.summary.font = .preferredFont(forTextStyle: .body)
-        for label in [self.heading, self.descriptionLabel, self.flagsHeading, self.flagsStack, self.killButton, self.purgeButton, self.flagsStatus, self.summary] {
+        for label in [self.heading, self.descriptionLabel, self.flagsHeading, self.flagsStatus, self.summary] {
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
         }
@@ -525,9 +582,19 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.moduleBack, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        // A module container owns its visibility. Status updates inside a
+        // section cannot accidentally reveal another section.
+        self.moduleSections = self.moduleGroups().map { views in
+            let section = UIStackView(arrangedSubviews: views)
+            section.axis = .vertical
+            section.spacing = 20
+            section.alignment = .fill
+            section.isHidden = true
+            return section
+        }
+        let dashboardViews: [UIView] = [self.heading, self.descriptionLabel, self.moduleBack, self.dashboardNav, self.summary, self.refresh, self.killButton]
+        let stack = UIStackView(arrangedSubviews: dashboardViews + self.moduleSections.map { $0 as UIView })
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
-        self.mainStack = stack
         self.moduleBack.isHidden = true
         self.moduleBack.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         self.moduleBack.contentHorizontalAlignment = .leading
@@ -543,6 +610,7 @@ final class SGBusinessToolsController: ViewController {
         ])
         self.displayNodeDidLoad()
         self.updatePresentation()
+        self.showModule(nil)
     }
 
     override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
@@ -555,9 +623,9 @@ final class SGBusinessToolsController: ViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         self.refreshSummary()
-        if SGSimpleSettings.shared.businessToolsEnabled && self.accountsDisposable == nil {
+        if SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID) && self.accountsDisposable == nil {
             self.accountsDisposable = (self.context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { [weak self] value in
-                guard let self else { return }
+                guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
                 self.primaryID = value.primary?.int64
                 self.accounts = value.accounts
                 self.updateAccountTools()
@@ -1063,6 +1131,7 @@ final class SGBusinessToolsController: ViewController {
         SecItemAdd(add as CFDictionary, nil)
     }
     private func botRequest(method: BotAPIMethod, parameters: [String: Any] = [:], completion: @escaping (Data?) -> Void) {
+        guard self.moduleEnabled(.bot) else { completion(nil); return }
         var token = (self.botToken.text ?? "").trimmingCharacters(in: .whitespaces)
         if token.isEmpty { token = self.botKeychainToken() ?? "" }
         if !token.isEmpty { self.storeBotKeychainToken(token) }
@@ -1076,12 +1145,19 @@ final class SGBusinessToolsController: ViewController {
         request.httpMethod = "POST"
         request.httpBody = spec.body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        self.botTask?.cancel()
+        let requestID = UUID()
+        self.botRequestID = requestID
+        self.botTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.toolsActive else { return }
+                guard let self, self.botRequestID == requestID else { return }
+                self.botRequestID = nil
+                self.botTask = nil
+                guard self.moduleEnabled(.bot) else { return }
                 completion(data)
             }
-        }.resume()
+        }
+        self.botTask?.resume()
     }
     @objc private func checkBot() {
         self.botRequest(method: .getMe) { [weak self] data in
@@ -1231,7 +1307,7 @@ final class SGBusinessToolsController: ViewController {
     /// state manager. Not dependent on the Tools tab being visible after
     /// first load; gated by automation/inbox flags at event time.
     func startAutomationCoordinator() {
-        guard self.automationDisposable == nil else { return }
+        guard self.accountGate.allows(accountID: self.accountID), self.automationDisposable == nil else { return }
         self.automationDisposable = (self.context.account.stateManager.notificationMessages
             |> deliverOnMainQueue).start(next: { [weak self] messageList in
             guard let self else { return }
@@ -1446,9 +1522,7 @@ final class SGBusinessToolsController: ViewController {
         self.flags.killSwitch()
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
-        self.aiTask?.cancel()
-        self.botToken.text = nil
-        self.aiKey.text = nil
+        self.stopProviderRequests()
         self.groupDisposable?.dispose()
         self.saveFlags()
         self.rebuildFlagsStack()
@@ -1495,7 +1569,7 @@ final class SGBusinessToolsController: ViewController {
     @objc private func refreshSummary() {
         self.generation += 1
         let generation = self.generation
-        guard SGSimpleSettings.shared.businessToolsEnabled else { self.state = .disabled; self.renderSummary(); return }
+        guard SGSimpleSettings.shared.businessToolsEnabled, self.accountGate.allows(accountID: self.accountID) else { self.state = .disabled; self.renderSummary(); return }
         self.state = .loading; self.renderSummary()
         let accountID = self.accountID
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1514,7 +1588,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private var toolsActive: Bool {
-        SGSimpleSettings.shared.businessToolsEnabled && self.primaryID == self.accountID
+        SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID) && self.primaryID == self.accountID
     }
 
     private func updateAccountTools() {
@@ -1772,7 +1846,7 @@ final class SGBusinessToolsController: ViewController {
     private func keychainAIKey(provider: AIProvider) -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: "sg-business-ai",
-                                    kSecAttrAccount as String: provider.rawValue,
+                                    kSecAttrAccount as String: "\(self.accountID):\(provider.rawValue)",
                                     kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
@@ -1782,7 +1856,7 @@ final class SGBusinessToolsController: ViewController {
     private func storeKeychainAIKey(_ key: String, provider: AIProvider) {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: "sg-business-ai",
-                                   kSecAttrAccount as String: provider.rawValue]
+                                   kSecAttrAccount as String: "\(self.accountID):\(provider.rawValue)"]
         SecItemDelete(base as CFDictionary)
         var add = base
         add[kSecValueData as String] = Data(key.utf8)
@@ -1822,10 +1896,15 @@ final class SGBusinessToolsController: ViewController {
         for (name, value) in spec.headers { request.setValue(value, forHTTPHeaderField: name) }
         let provider = config.provider
         let maxCharacters = config.maxOutputCharacters
+        let requestID = UUID()
+        self.aiRequestID = requestID
         self.aiTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.aiRequestID == requestID else { return }
+                self.aiRequestID = nil
+                self.aiTask = nil
                 self.aiBusy = false
+                guard self.moduleEnabled(.ai) else { self.updateAccountTools(); return }
                 if let data, (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
                    let output = try? AIRequestBuilder.parseResponse(provider: provider, data: data, maxCharacters: maxCharacters) {
                     self.aiOutput = output
@@ -1984,27 +2063,31 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest],
             [self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus],
-            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport],
+            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete],
-            [self.taskHeading, self.taskRefresh, self.taskStatus, self.taskExport, self.summary],
-            [self.security, self.summary, self.refresh]
+            [self.taskExport],
+            [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
     }
-    @objc private func dashboardJump(_ sender: UIButton) {
-        let groups = self.moduleGroups()
-        guard groups.indices.contains(sender.tag) else { return }
-        let visible = Set(groups[sender.tag].map { ObjectIdentifier($0) })
-        for view in self.mainStack?.arrangedSubviews ?? [] {
-            if view === self.heading || view === self.moduleBack { view.isHidden = false }
-            else { view.isHidden = !visible.contains(ObjectIdentifier(view)) }
+    private func showModule(_ selected: Int?) {
+        for (index, section) in self.moduleSections.enumerated() {
+            section.isHidden = selected != index
         }
-        self.moduleBack.isHidden = false
-        self.scrollView.setContentOffset(.zero, animated: false)
+        self.descriptionLabel.isHidden = selected != nil
+        self.dashboardNav.isHidden = selected != nil
+        self.moduleBack.isHidden = selected == nil
+        self.summary.isHidden = selected != nil && selected != 6
+        self.refresh.isHidden = selected != nil && selected != 6
+        self.scroll.setContentOffset(.zero, animated: false)
     }
+
+    @objc private func dashboardJump(_ sender: UIButton) {
+        guard self.moduleSections.indices.contains(sender.tag) else { return }
+        self.showModule(sender.tag)
+    }
+
     @objc private func moduleBackTapped() {
-        for view in self.mainStack?.arrangedSubviews ?? [] { view.isHidden = false }
-        self.moduleBack.isHidden = true
-        self.scrollView.setContentOffset(.zero, animated: false)
+        self.showModule(nil)
     }
 
     @objc private func joinRequestTapped() {
@@ -2264,6 +2347,6 @@ final class SGBusinessToolsController: ViewController {
         case let .ready(total, active, completed, attention):
             self.summary.text = ["\(self.text("Total")): \(total)", "\(self.text("Active")): \(active)", "\(self.text("Completed")): \(completed)", "\(self.text("Attention")): \(attention)"].joined(separator: "\n")
         }
-        self.refresh.isEnabled = SGSimpleSettings.shared.businessToolsEnabled
+        self.refresh.isEnabled = SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID)
     }
 }
