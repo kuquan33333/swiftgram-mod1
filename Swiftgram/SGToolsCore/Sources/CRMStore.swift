@@ -291,18 +291,70 @@ extension CRMStore {
             return data
         }
     }
-    /// Restore a backup for this account only, atomically replacing current
-    /// data after full validation. A bad backup never overwrites existing data.
-    public func restoreBackup(_ data: Data) throws {
+    /// Immutable reviewed, additive restore. Existing records (including
+    /// revocations) are never overwritten by an older backup.
+    public struct RestorePreview {
+        public let accountID: Int64
+        public let exportedAt: Date
+        public let skippedCount: Int
+        public var readyCount: Int { candidates.count }
+        fileprivate let baseline: [CRMCustomer]
+        fileprivate let candidates: [CRMCustomer]
+    }
+    public func previewRestore(_ data: Data, now: Date = Date()) throws -> RestorePreview {
         guard data.count <= Self.maximumBytes else { throw CRMError.tooLarge }
         let backup = try JSONDecoder().decode(Backup.self, from: data)
         guard backup.version == 1 else { throw CRMError.unsupportedVersion }
         guard backup.accountID == accountID else { throw CRMError.wrongAccount }
+        try validate(Snapshot(version: 1, accountID: accountID, customers: backup.customers))
+        return try locked {
+            let baseline = try load().customers
+            var compared = baseline
+            var candidates: [CRMCustomer] = []
+            var skipped = 0
+            for original in backup.customers {
+                if compared.contains(where: { $0.id == original.id || original.suggestsDuplicate(of: $0) }) {
+                    skipped += 1
+                    continue
+                }
+                // Preserve the original identity for repeat-import detection,
+                // but never revive a transport binding or an old grant.
+                var candidate = CRMCustomer(id: original.id, accountID: accountID, name: original.name, now: now)
+                candidate.username = original.username
+                candidate.phone = original.phone
+                candidate.source = "backup"
+                candidate.stage = original.stage
+                candidate.labels = original.labels
+                candidate.notes = original.notes
+                candidate.followUp = original.followUp
+                candidate.history = original.history
+                candidate.consent = original.consent.filter { $0.value.status == .revoked }
+                candidate = try candidate.validated()
+                candidates.append(candidate)
+                compared.append(original)
+            }
+            guard candidates.count <= Self.maximumCustomers - baseline.count else { throw CRMError.tooLarge }
+            return RestorePreview(accountID: accountID, exportedAt: backup.exportedAt,
+                                  skippedCount: skipped, baseline: baseline, candidates: candidates)
+        }
+    }
+    /// Confirm only the exact reviewed snapshot. Any intervening CRM update
+    /// requires a fresh preview, so revocations cannot be lost in a race.
+    public func confirmRestore(_ preview: RestorePreview) throws {
+        guard preview.accountID == accountID else { throw CRMError.wrongAccount }
         try locked {
-            let snapshot = Snapshot(version: 1, accountID: accountID, customers: backup.customers)
-            try validate(snapshot)
+            var snapshot = try load()
+            guard snapshot.customers == preview.baseline else { throw CRMError.stale }
+            guard preview.candidates.count <= Self.maximumCustomers - snapshot.customers.count else { throw CRMError.tooLarge }
+            guard !preview.candidates.isEmpty else { return }
+            snapshot.customers += preview.candidates
             try save(snapshot)
         }
+    }
+    /// Compatibility for explicit callers. Restores missing records only;
+    /// interactive UI must use previewRestore/confirmRestore separately.
+    public func restoreBackup(_ data: Data) throws {
+        try confirmRestore(previewRestore(data))
     }
     public func purgeAccount() throws {
         try locked {

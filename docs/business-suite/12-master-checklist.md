@@ -9,7 +9,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | ACC-02 | backup preview | BackupPreview ZIP | preview only | unit | Implementation pending restore |
 | NET-01 | proxy import/test/save | ProxyCore | shared list, TCP test | unit | Implemented global scope |
 | CRM-01 | panel consent/follow/history/merge/open chat | CRMStore | native chat | unit | Implemented |
-| CRM-02 | mapping/import/export | CSV/TXT/vCard/XLSX/ZIP | Files/share | unit | Implemented |
+| CRM-02 | mapping/import/export/backup/restore review | CSV/TXT/vCard/XLSX/ZIP and reviewed JSON restore | additive explicit confirmation, old grants not restored | two regression tests added, not run | Implementation added; native QA pending |
 | INB-01 | sync/status/quick reply | InboxStore dedupe | coordinator inbound | regression | Implemented |
 | GRP-01 | check/managed/create/invite/join/members/join-approval | GroupCore | native engine | unit | join list pending |
 | GRP-02 | welcome/moderation config | GroupConfigStore | partial | unit | Implementation pending |
@@ -18,7 +18,7 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 | STY-01 | caption/privacy/duration | StoryPlanStore | eligibility | unit | upload native pending |
 | CMP-01 | preview fingerprint/run/stop | CampaignWorker | consent recheck, unknown | regression | Implemented |
 | BOT-01 | token Keychain/getMe/webhook/detach | BotAPICore | Bot API | unit | cloud pending hardening |
-| AUT-01 | scoped keyword rule + preview | durable event claim, consent, legacy rule migration | one scripted keyword action, foreground candidate | isolated 9 assertions; XCTest/native pending | Implementation pending: lifecycle, other triggers, AI, takeover, full editor, native QA |
+| AUT-01 | scoped keyword rule + explicit takeover/resume | durable claims, consent, takeover | one scoped scripted action, foreground controller | prior regression; new UI untested | Implementation pending: app-level service, human-send detection, other triggers, AI, rule editor |
 | AI-01 | provider/task/key/generate | AIContentCore, Keychain | HTTPS draft | unit | Implemented |
 | AUT-02 | cloud receiver mẫu | worker.js | chưa deploy | — | Implementation pending |
 | JOB-01 | task pause/cancel/retry/export | two-phase ledger cancellation | worker confirmation and receipt/retry pending | regression prior | Implementation pending |
@@ -30,3 +30,10 @@ Trạng thái: Implemented / Implementation pending / Native QA pending / Unsupp
 - Local logout observer uses existing account.loggedOut signal (same source used in ApplicationContext); invalidates this controller/account, blocks new gated work, stops observed subscriptions and provider requests, clears transient sensitive UI, and rejects stale provider callbacks by request identity. No change to Telegram authentication or automatic destructive purge. This is partial lifecycle integration: explicit logout/account-removal coverage, app-level ownership, all in-flight work, account cleanup and device QA remain pending.
 - AI Keychain identity now account+provider; previous unscoped entry is not automatically copied or removed, owner must re-enter key per account. Bot and AI requests now tracked and canceled locally; no claim of remote revocation.
 - Muse reports 60/60 core XCTest at parent; not independently rerun. New native UI changes inspected statically only; no iOS typecheck/build, no Actions. Remaining blockers include Story Premium falsely inferred from channel count, campaign worker cancellation confirmation, native receipts/retry, app-level coordinator, join requests, story upload, native album/poll, backup restore, cloud hardening and full lifecycle cleanup.
+
+## Technical Lead implementation after a54d7a1
+- CRM-02: reviewed additive JSON restore (same account only), rejects stale review, skips duplicates and existing records, never overwrites later revocations, never restores old peer bindings or granted consent. Retains revoked consent and historical CRM fields. Actual Files picker, review count and explicit confirmation; backup share uses protected unique temporary file and removes it when share completes. Legacy restoreBackup now additive, not destructive replacement.
+- AUT-01: explicit manual takeover/resume controls for a selected linked CRM peer; resume requires current reply consent; takeover lookup error fails closed. Removed outgoing notification inference (scheduled messages are not proof of manual replies). Automatic detection of human sends and app-level coordinator still pending.
+- BOT-01: detach clears local token only after confirmed deleteWebhook success. No remote revocation claimed on failure.
+- Added two CRM restore regression tests, NOT RUN. Parent 60/60 reported by Muse; native integration not typechecked here. No Actions or deployment. Main unchanged.
+- Remaining: account-level service ownership, full logout/removal cleanup and cancellation coverage, native joins/admin, actual media/album/poll/Story execution, Task Center resume/reconciliation, other product requirements. Do not label these complete or mere device QA.

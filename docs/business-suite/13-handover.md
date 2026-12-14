@@ -68,3 +68,10 @@ HEAD fe4b50f, 58/58. Dashboard module screens, account gate wiring automation, t
 
 ## Tiếp quản aeb5e4b
 60/60 test, parse OK. Sửa isPremium dùng context.isPremium thật; confirmCancelJob nối đường kết thúc campaign/task. HEAD e2e3542. Còn native pending: coordinator app-level, join list, story composer/upload, album/poll posting, cloud hardening.
+
+## Technical Lead implementation after a54d7a1
+- CRM-02: reviewed additive JSON restore (same account only), rejects stale review, skips duplicates and existing records, never overwrites later revocations, never restores old peer bindings or granted consent. Retains revoked consent and historical CRM fields. Actual Files picker, review count and explicit confirmation; backup share uses protected unique temporary file and removes it when share completes. Legacy restoreBackup now additive, not destructive replacement.
+- AUT-01: explicit manual takeover/resume controls for a selected linked CRM peer; resume requires current reply consent; takeover lookup error fails closed. Removed outgoing notification inference (scheduled messages are not proof of manual replies). Automatic detection of human sends and app-level coordinator still pending.
+- BOT-01: detach clears local token only after confirmed deleteWebhook success. No remote revocation claimed on failure.
+- Added two CRM restore regression tests, NOT RUN. Parent 60/60 reported by Muse; native integration not typechecked here. No Actions or deployment. Main unchanged.
+- Remaining: account-level service ownership, full logout/removal cleanup and cancellation coverage, native joins/admin, actual media/album/poll/Story execution, Task Center resume/reconciliation, other product requirements. Do not label these complete or mere device QA.

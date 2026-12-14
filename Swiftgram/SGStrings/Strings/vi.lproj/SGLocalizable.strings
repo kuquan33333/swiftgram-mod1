@@ -398,3 +398,14 @@
 "BusinessTools.RuleScopeRequired" = "Chọn một khách CRM đã liên kết và còn đồng ý trả lời (mục đích: reply).";
 "BusinessCRM.Backup" = "Sao lưu CRM";
 "BusinessTools.ModuleBack" = "‹ Tất cả công cụ";
+
+"BusinessCRM.Restore" = "Xem trước bản sao lưu CRM";
+"BusinessCRM.RestoreConfirm" = "Khôi phục hồ sơ còn thiếu";
+"BusinessCRM.RestorePreview" = "Hồ sơ còn thiếu sẵn sàng khôi phục";
+"BusinessCRM.RestoreSafety" = "Giữ nguyên hồ sơ hiện có. Hồ sơ khôi phục cần liên kết hội thoại và duyệt lại quyền.";
+"BusinessCRM.RestoreInvalid" = "Bản sao lưu lỗi, sai tài khoản hoặc bản xem trước đã cũ. Chưa khôi phục.";
+"BusinessCRM.RestoreDone" = "Đã khôi phục hồ sơ còn thiếu. Không tự kích hoạt quyền trả lời hoặc liên kết chat cũ.";
+"BusinessTools.TakeoverPause" = "Tiếp quản hội thoại CRM đã chọn";
+"BusinessTools.TakeoverResume" = "Trả hội thoại đã chọn về tự động";
+"BusinessTools.TakeoverPaused" = "Đã tạm dừng trả lời tự động cho hội thoại này.";
+"BusinessTools.TakeoverResumed" = "Đã bỏ tiếp quản. Vẫn áp dụng quy tắc và kiểm tra quyền hiện có.";

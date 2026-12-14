@@ -606,3 +606,14 @@
 "BusinessTools.RuleScopeRequired" = "Select one linked CRM customer with current reply consent (purpose: reply).";
 "BusinessCRM.Backup" = "Back up CRM";
 "BusinessTools.ModuleBack" = "‹ All tools";
+
+"BusinessCRM.Restore" = "Review CRM backup";
+"BusinessCRM.RestoreConfirm" = "Restore missing records";
+"BusinessCRM.RestorePreview" = "Missing records ready to restore";
+"BusinessCRM.RestoreSafety" = "Existing records stay unchanged. Restored contacts must be linked and permissions reviewed again.";
+"BusinessCRM.RestoreInvalid" = "Backup invalid, wrong account, or preview outdated. Nothing restored.";
+"BusinessCRM.RestoreDone" = "Missing records restored. No old reply permissions or chat links were reactivated.";
+"BusinessTools.TakeoverPause" = "Take over selected CRM chat";
+"BusinessTools.TakeoverResume" = "Return selected chat to automation";
+"BusinessTools.TakeoverPaused" = "Automatic replies paused for this chat.";
+"BusinessTools.TakeoverResumed" = "Takeover cleared. Existing rules and consent checks still apply.";

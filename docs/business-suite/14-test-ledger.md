@@ -46,3 +46,5 @@ Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn,
 | 2026-12-14 | tiếp quản d05b17f | swift test warnings-as-errors | **54/54 pass** |
 | 2026-12-14 | cancel hai giai đoạn + takeover | swift test warnings-as-errors | **55/55**, rồi **57/57 pass** |
 | 2026-12-14 | dashboard/gate/poll | swift test warnings-as-errors | **59/59 pass** |
+
+| 2026-12-14 | Technical Lead after a54d7a1 | CRMRestoreReviewTests (2 new XCTest cases) | Added, NOT RUN; parent 60/60 reported by Muse. No native build. |

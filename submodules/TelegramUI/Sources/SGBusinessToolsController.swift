@@ -30,6 +30,9 @@ final class SGBusinessToolsController: ViewController {
     private let crmExportCSV = UIButton(type: .system)
     private let crmExportXLSX = UIButton(type: .system)
     private let crmBackup = UIButton(type: .system)
+    private let crmRestore = UIButton(type: .system)
+    private let crmRestoreConfirm = UIButton(type: .system)
+    private var pendingRestore: CRMStore.RestorePreview?
     private let crmStatus = UILabel()
     private var pendingImport: [CRMCustomer] = []
     private var crmBusy = false
@@ -132,6 +135,8 @@ final class SGBusinessToolsController: ViewController {
     private let ruleTest = UIButton(type: .system)
     private let ruleList = UIButton(type: .system)
     private let ruleDelete = UIButton(type: .system)
+    private let rulePause = UIButton(type: .system)
+    private let ruleResume = UIButton(type: .system)
     private let backupPreview = UIButton(type: .system)
     private let quickReplyTitle = UITextField()
     private let quickReplyText = UITextField()
@@ -225,6 +230,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiStatus.text = nil
         self.botStatus.text = nil
         self.pendingImport.removeAll()
+        self.pendingRestore = nil
         self.pendingProxies.removeAll()
         self.proxyTestResults.removeAll()
         self.state = .disabled
@@ -300,7 +306,9 @@ final class SGBusinessToolsController: ViewController {
         self.crmBackup.titleLabel?.font = .preferredFont(forTextStyle: .body)
         self.crmBackup.titleLabel?.adjustsFontForContentSizeCategory = true
         self.crmBackup.addTarget(self, action: #selector(backupCRM), for: .touchUpInside)
-        for button in [self.crmImport, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX] {
+        self.crmRestore.addTarget(self, action: #selector(previewCRMRestore), for: .touchUpInside)
+        self.crmRestoreConfirm.addTarget(self, action: #selector(confirmCRMRestore), for: .touchUpInside)
+        for button in [self.crmImport, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmRestore, self.crmRestoreConfirm] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -599,6 +607,13 @@ final class SGBusinessToolsController: ViewController {
         self.moduleBack.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         self.moduleBack.contentHorizontalAlignment = .leading
         self.moduleBack.addTarget(self, action: #selector(moduleBackTapped), for: .touchUpInside)
+        self.rulePause.addTarget(self, action: #selector(pauseSelectedPeer), for: .touchUpInside)
+        self.ruleResume.addTarget(self, action: #selector(resumeSelectedPeer), for: .touchUpInside)
+        for button in [self.rulePause, self.ruleResume] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+        }
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -695,6 +710,7 @@ final class SGBusinessToolsController: ViewController {
     }
     @objc private func pickCRMImport() {
         guard self.moduleEnabled(.crm), !self.crmBusy else { return }
+        self.pendingRestore = nil
         self.pendingImport = []
         self.crmStatus.text = nil
         self.updateAccountTools()
@@ -770,12 +786,72 @@ final class SGBusinessToolsController: ViewController {
             }
         }
     }
+    @objc private func previewCRMRestore() {
+        guard self.moduleEnabled(.crm), !self.crmBusy else { return }
+        self.pendingRestore = nil
+        self.pendingImport = []
+        self.crmStatus.text = nil
+        self.updateAccountTools()
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.json"], completion: { [weak self] urls in
+            guard let self, self.moduleEnabled(.crm), let url = urls.first else { return }
+            self.crmBusy = true
+            self.crmStatus.text = self.crmText("Loading")
+            self.updateAccountTools()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                let preview: CRMStore.RestorePreview?
+                do {
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard values.isRegularFile == true, let size = values.fileSize, size <= CRMStore.maximumBytes else { throw CRMError.tooLarge }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = try handle.read(upToCount: CRMStore.maximumBytes + 1) ?? Data()
+                    guard let store = try self?.crmStore() else { throw CRMError.invalid }
+                    preview = try store.previewRestore(data)
+                } catch { preview = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.crmBusy = false
+                    guard self.moduleEnabled(.crm) else { self.pendingRestore = nil; self.updateAccountTools(); return }
+                    self.pendingRestore = preview
+                    if let preview {
+                        self.crmStatus.text = self.crmText("RestorePreview") + ": " + String(preview.readyCount)
+                            + " · " + self.crmText("ImportDuplicates") + ": " + String(preview.skippedCount)
+                            + "\n" + self.crmText("RestoreSafety")
+                    } else { self.crmStatus.text = self.crmText("RestoreInvalid") }
+                    self.updateAccountTools()
+                }
+            }
+        })
+        self.present(picker, in: .window(.root))
+    }
+
+    @objc private func confirmCRMRestore() {
+        guard self.moduleEnabled(.crm), !self.crmBusy, let preview = self.pendingRestore, preview.readyCount > 0 else { return }
+        self.pendingRestore = nil
+        do {
+            try self.crmStore().confirmRestore(preview)
+            self.crmStatus.text = self.crmText("RestoreDone")
+            self.crmPanel?.reload()
+        } catch {
+            self.crmStatus.text = self.crmText("RestoreInvalid")
+        }
+        self.updateAccountTools()
+    }
+
     @objc private func backupCRM() {
         guard self.moduleEnabled(.crm), let data = try? self.crmStore().backupData() else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("crm-backup.json")
-        _ = try? data.write(to: url, options: .atomic)
-        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        self.present(share, in: .window(.root))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("crm-backup-" + UUID().uuidString + ".json")
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            share.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url) }
+            self.present(share, in: .window(.root))
+        } catch {
+            self.crmStatus.text = self.crmText("Error")
+            self.updateAccountTools()
+        }
     }
     @objc private func exportCRMCSV() { self.exportCRM(xlsx: false) }
     @objc private func exportCRMXLSX() { self.exportCRM(xlsx: true) }
@@ -1189,9 +1265,13 @@ final class SGBusinessToolsController: ViewController {
     @objc private func detachBot() {
         self.botRequest(method: .deleteWebhook) { [weak self] data in
             guard let self else { return }
-            self.botToken.text = nil
-            self.storeBotKeychainToken(nil)
-            self.botStatus.text = self.text(data.map(BotAPI.parseOk) == true ? "BotDetached" : "BotFailed")
+            if data.map(BotAPI.parseOk) == true {
+                self.botToken.text = nil
+                self.storeBotKeychainToken(nil)
+                self.botStatus.text = self.text("BotDetached")
+            } else {
+                self.botStatus.text = self.text("BotFailed")
+            }
             self.updateAccountTools()
         }
     }
@@ -1234,6 +1314,33 @@ final class SGBusinessToolsController: ViewController {
         } catch { self.botStatus.text = self.text("RuleScopeRequired") }
         self.updateAccountTools()
     }
+    // Explicit local takeover. NotificationMessages does not prove a
+    // manually sent message; never infer takeover from a scheduled send.
+    @objc private func pauseSelectedPeer() { self.setSelectedPeerTakeover(true) }
+    @objc private func resumeSelectedPeer() { self.setSelectedPeerTakeover(false) }
+    private func setSelectedPeerTakeover(_ paused: Bool) {
+        guard self.moduleEnabled(.automation) else { return }
+        do {
+            let input = (self.rulePeer.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !input.isEmpty else { throw CRMError.invalid }
+            let username = input.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased()
+            let matches = try self.crmStore().customers().filter { customer in
+                guard let peer = customer.peerID else { return false }
+                if let id = Int64(input) { return peer == id }
+                return !username.isEmpty && customer.username.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased() == username
+            }
+            guard matches.count == 1, let peer = matches.first?.peerID else { throw CRMError.invalid }
+            if !paused {
+                guard matches[0].consent["reply"]?.isGranted(at: Date()) == true else { throw CRMError.invalid }
+            }
+            try self.takeoverStore().set(peer, takenOver: paused)
+            if paused { self.automationEngine.manualTakeoverPeers.insert(peer) }
+            else { self.automationEngine.manualTakeoverPeers.remove(peer) }
+            self.botStatus.text = self.text(paused ? "TakeoverPaused" : "TakeoverResumed")
+        } catch { self.botStatus.text = self.text("RuleScopeRequired") }
+        self.updateAccountTools()
+    }
+
     @objc private func listRules() {
         guard self.moduleEnabled(.automation) else { return }
         let rules = (try? self.automationStore().rules()) ?? []
@@ -1320,12 +1427,7 @@ final class SGBusinessToolsController: ViewController {
     }
     private func handleIncomingMessage(_ message: Message) {
         let peerID = message.id.peerId.toInt64()
-        guard message.flags.contains(.incoming) else {
-            // Owner replied manually: take over this conversation.
-            self.automationEngine.manualTakeoverPeers.insert(peerID)
-            _ = try? self.takeoverStore().set(peerID, takenOver: true)
-            return
-        }
+        guard message.flags.contains(.incoming) else { return }
         let messageID = Int64(message.id.id)
         if self.moduleEnabled(.inbox) {
             _ = try? self.inboxStore().recordInbound(peerID: peerID, messageID: messageID,
@@ -1344,7 +1446,7 @@ final class SGBusinessToolsController: ViewController {
               customer.consent["reply"]?.isGranted(at: Date()) == true,
               let store = try? self.automationStore(),
               let rules = try? store.rules() else { return }
-        if let taken = try? self.takeoverStore().peers(), taken.contains(peerID) { return }
+        guard let taken = try? self.takeoverStore().peers(), !taken.contains(peerID) else { return }
         let eventDate = Date(timeIntervalSince1970: TimeInterval(message.timestamp))
         let event = IncomingEvent(accountID: self.accountID, peerID: peerID, messageID: messageID,
                                   text: message.text, date: eventDate)
@@ -1597,12 +1699,15 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
         self.crmButton.isEnabled = self.toolsActive
-        for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX"), (self.crmBackup, "Backup")] {
+        for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX"), (self.crmBackup, "Backup"), (self.crmRestore, "Restore"), (self.crmRestoreConfirm, "RestoreConfirm")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.crmText(key), for: .normal)
             button.isEnabled = self.toolsActive && !self.crmBusy
         }
         self.crmConfirmImport.isHidden = self.pendingImport.isEmpty
+        self.crmRestoreConfirm.isHidden = (self.pendingRestore?.readyCount ?? 0) == 0
+        self.crmRestoreConfirm.isEnabled = self.moduleEnabled(.crm) && !self.crmBusy
+        self.crmRestore.isEnabled = self.moduleEnabled(.crm) && !self.crmBusy
         self.crmStatus.textColor = theme.list.itemSecondaryTextColor
         self.crmStatus.isHidden = self.crmStatus.text == nil
         self.crmPanel?.applyColors(primary: theme.list.itemPrimaryTextColor, accent: theme.list.itemAccentColor)
@@ -1746,7 +1851,7 @@ final class SGBusinessToolsController: ViewController {
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.bot)
         }
-        for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest"), (self.ruleList, "RuleList"), (self.ruleDelete, "RuleDelete")] {
+        for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest"), (self.ruleList, "RuleList"), (self.ruleDelete, "RuleDelete"), (self.rulePause, "TakeoverPause"), (self.ruleResume, "TakeoverResume")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.automation)
@@ -2060,11 +2165,11 @@ final class SGBusinessToolsController: ViewController {
     private func moduleGroups() -> [[UIView]] {
         [
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
-            [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
+            [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest],
             [self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskPause, self.taskCancel, self.taskRetry],
-            [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete],
+            [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.taskExport],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
