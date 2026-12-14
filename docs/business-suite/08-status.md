@@ -52,3 +52,9 @@ See [11-phase3b.md](11-phase3b.md). Atomic confirm-time revalidation added; isol
 
 ## Phase 3C evidence — native CRM panel
 See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validation pending. CSV picker/export, chat routing and inbox still pending. No Actions.
+
+## Tiếp quản 2026-12-14 (HEAD 48692a88)
+- Xác minh bằng ls-remote + clone: main `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca` nguyên vẹn, `upgrade/business-suite` tại `48692a886c74adc10b1c9a81085e3ceef80fbbe7`, trước main 6 commit/behind 0. Đã đọc toàn bộ docs/business-suite (01–11 + README) và code SGToolsCore/UI hiện có (diff baseline: 32 file, +1691 dòng).
+- Regression chạy lại tại HEAD, toàn bộ cùng lúc: `swift test -Xswiftc -warnings-as-errors` (Swift 6.2.1 Linux) — **20/20 pass, 0 fail, exit 0**. Parse syntax SGBusinessToolsController + SGCRMPanel OK (syntax only, chưa typecheck/build native).
+- Tạo bổ sung 12-master-checklist.md, 13-handover.md, 14-test-ledger.md, 15-decisions.md làm nguồn sự thật chống mất ngữ cảnh; requirement matrix và 9 lỗi/thiếu sót phát hiện khi tiếp quản nằm ở 12.
+- Trạng thái không đổi: Phase 2–3 partial, Phase 4–10 chưa triển khai, chưa Actions/IPA/iPhone QA. Việc tiếp theo: hoàn thiện nền Phase 1, rồi Phase 2–3, sau đó 04→10 theo thứ tự đã phê duyệt.

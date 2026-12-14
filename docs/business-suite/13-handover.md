@@ -1,0 +1,52 @@
+# 13 — Handover (đọc file này + commit mới nhất là tiếp tục được)
+
+## Trạng thái hiện tại
+
+- Repo: https://github.com/kuquan33333/swiftgram-mod1
+- Main (bất biến, không chạm): `ba70f1b1fcca46cd8b0c4f5fbf0f6da923c0caca`
+- Nhánh duy nhất: `upgrade/business-suite`
+- HEAD khi tiếp quản 2026-12-14: `48692a886c74adc10b1c9a81085e3ceef80fbbe7` (6 commit trước main, behind 0)
+- Phase 0–1 xong nền; Phase 2 partial; Phase 3A–3C partial; Phase 4–10 chưa triển khai.
+- Chưa chạy Actions, chưa build IPA, chưa nghiệm thu iPhone.
+
+## Đọc theo thứ tự
+
+1. `12-master-checklist.md` — requirement matrix, lỗi đã biết, thứ tự làm.
+2. `08-status.md` — sổ tiến độ/evidence, deferred D01–D09.
+3. `14-test-ledger.md` — lệnh test, exit code, số pass/fail thật.
+4. `15-decisions.md` — quyết định kiến trúc/bảo mật đã chốt.
+5. `01`–`11` — audit, sản phẩm, kiến trúc, bảo mật, automation, roadmap, test/release, từng phase.
+
+## Code hiện có (toàn bộ diff so với baseline: 32 file, +1691 dòng)
+
+- `Swiftgram/SGToolsCore/` — Foundation-only, test được trên Linux: `ToolsCore.swift` (authorization, state machine, ToolsLedger JSON), `AccountTools.swift` (roster + parse 1 proxy SOCKS5), `CRMStore.swift`, `CRMCSV.swift`; Tests 20 case; BUILD swift_library (glob Sources), Package.swift SwiftPM harness cùng source.
+- `submodules/TelegramUI/Sources/SGBusinessToolsController.swift` — tab Công cụ (flag tắt mặc định), roster/switch, link Settings/backup/security/proxy native, import 1 proxy, summary ledger.
+- `submodules/TelegramUI/Sources/SGCRMPanel.swift` — CRM local CRUD/search/stage/labels/notes, phân trang 30.
+- Tích hợp: `TelegramRootController.swift` (tab theo identity, giữ News/Contacts/Calls/Chats/Settings), `SGSimpleSettings.businessToolsEnabled` (mặc định false, cần restart), toggle trong `SGSettingsController`, strings VI/EN `BusinessTools.*`/`BusinessCRM.*`, TelegramUI BUILD dep SGToolsCore.
+
+## Môi trường kiểm thử
+
+- Linux x86_64, Swift 6.2.1 (tải chính thức từ download.swift.org nếu máy chưa có swift).
+- Regression: `cd Swiftgram/SGToolsCore && swift test -Xswiftc -warnings-as-errors --scratch-path /tmp/sgtools-build`
+- Syntax UI (không phải typecheck): `swiftc -frontend -parse <file>`
+- Không có Xcode/iOS SDK/simulator/iPhone trong môi trường này: mọi native build/QA ghi deferred, không ghi pass.
+
+## Quy tắc không được phá
+
+- Không sửa/commit/push/merge main; không force push; không tag/release; không Actions giữa phase; đúng một lượt Actions tổng ở Phase 10.
+- Không dữ liệu giả, không nút chết, không báo xong khi chưa test.
+- Không retry tác vụ remote chưa rõ kết quả (unknown phải reconcile).
+- Không Session/TData extraction, không bỏ qua 2FA, không proxy chống khóa, không spam/invite người không đồng ý, không harvest thành viên.
+- Secret không vào repo/log; fixture tổng hợp; AI mặc định chỉ draft; cloud tắt mặc định, không tự deploy/phát sinh chi phí.
+- Kiểm tra API signature tại HEAD thật trước khi tích hợp native; không suy đoán.
+
+## Việc tiếp theo ngay
+
+1. Phase 1 nền: bound kích thước ledger, JobItem/idempotency/receipt/attempt/error, migration snapshot, retry an toàn, retention, purge logout, master kill switch + flag theo module (core + test).
+2. Phase 2: bulk proxy TXT/CSV + preview/dedupe/lỗi từng dòng, nhóm proxy, account search/filter/labels/groups (core + UI), ghi rõ scope global.
+3. Phase 3: sửa preview notes, contract import chung, TXT/vCard/XLSX + mapping, export đầy đủ, backup/restore, merge/history/follow-up/consent, inbox core, UI import/export.
+4. Sau đó Phase 4–8 theo 12-master-checklist, Phase 9 audit, Phase 10 Actions một lượt.
+
+## Sau mỗi checkpoint
+
+Cập nhật 08-status, 12-master-checklist, 13-handover (mục trạng thái/việc tiếp theo), 14-test-ledger, 15-decisions nếu có quyết định mới; ghi commit SHA, file thay đổi, test command + kết quả, blocker/deferred; xác minh main SHA không đổi.

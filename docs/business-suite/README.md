@@ -14,6 +14,10 @@ Một ứng dụng iOS native: Messenger hiện tại + Công cụ (Account, Pro
 6. [Lộ trình thi công](06-roadmap.md) — dependency, phase, quy tắc commit.
 7. [Test và phát hành](07-test-release.md) — local tests, backlog native, một lượt Actions cuối.
 8. [Sổ tiến độ](08-status.md) — sự thật đã làm, chưa làm, blocker và evidence.
+9. [Master checklist](12-master-checklist.md) — requirement matrix, lỗi đã biết, thứ tự triển khai.
+10. [Handover](13-handover.md) — trạng thái hiện tại và việc tiếp theo.
+11. [Test ledger](14-test-ledger.md) — kết quả test chạy thật.
+12. [Decisions](15-decisions.md) — quyết định đã chốt.
 
 ## Quy tắc
 - Trước mỗi phase đọc docs này, CLAUDE.md và code tương ứng tại HEAD; không giả định API signature chưa kiểm chứng.

@@ -1,0 +1,28 @@
+# 14 — Test ledger (chỉ ghi kết quả chạy thật)
+
+Môi trường tiếp quản: Linux x86_64 (Ubuntu 24.04), Swift 6.2.1 chính thức, không Xcode/Bazel/iOS SDK/simulator/iPhone.
+Parse syntax ≠ typecheck ≠ native build. Mock/fixture ≠ live Telegram.
+
+| Ngày | Hạng mục | Lệnh | Kết quả |
+|---|---|---|---|
+| 2026-12-14 | Xác minh HEAD/main | `git ls-remote https://github.com/kuquan33333/swiftgram-mod1.git HEAD refs/heads/main refs/heads/upgrade/business-suite` | main `ba70f1b1…`, upgrade `48692a88…`, khớp bàn giao; exit 0 |
+| 2026-12-14 | Regression SGToolsCore tại HEAD (toàn bộ, lần đầu chạy chung) | `cd Swiftgram/SGToolsCore && swift test -Xswiftc -warnings-as-errors --scratch-path /tmp/sgtools-head-build` | **20/20 pass, 0 fail, exit 0** (ToolsCore 6, AccountTools 5, CRM 6, CRMImport 3) |
+| 2026-12-14 | Syntax UI | `swiftc -frontend -parse submodules/TelegramUI/Sources/SGBusinessToolsController.swift` và `SGCRMPanel.swift` | Cả hai parse OK, exit 0 (syntax only) |
+
+## Lịch sử trước tiếp quản (theo docs phase, chưa chạy lại từng phần riêng)
+
+- Phase 1: 6/6 XCTest Linux; UI parse only.
+- Phase 2: 11/11 XCTest Linux (5 mới + 6 regression); UI parse only.
+- Phase 3A: 6/6 isolated; 3B: 3/3 isolated; 3C: parse only. Các số này nay đã được bao phủ bởi regression chung 20/20 ở trên.
+
+## Deferred native (chưa chạy, không ghi pass)
+
+- T13 root tab/iPad/dark/VI-EN/VoiceOver/account switch/deeplink: simulator/iPhone.
+- T14 push/NSE/force quit/lock/App Group/Keychain sideload: iPhone thật + APNs.
+- T15 auth QR/phone/2FA, messaging/media/calls/search/story/settings regression: test account + thiết bị.
+- T16 Bazel/IPA/entitlements/install/startup/memory: macOS runner (Phase 10, một lượt Actions).
+- T04/T06–T12 phần live Telegram/AI/cloud: chỉ chạy khi có test account/quyền và được phê duyệt chi phí nếu có.
+
+## Quy tắc ghi ledger
+
+Mỗi checkpoint ghi: ngày, phase/requirement, commit cha, lệnh nguyên văn, exit code, pass/fail, phạm vi, deferred còn lại. Test fail ghi nguyên nhân và cách sửa, không xóa dòng fail.
