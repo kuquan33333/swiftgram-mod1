@@ -1,0 +1,36 @@
+# Phase 10 — Một lượt Actions tổng + checklist iPhone
+
+## Chạy Actions (đúng một lượt)
+1. GitHub repo `kuquan33333/swiftgram-mod1` → Actions → **Build Modded IPA** → Run workflow.
+2. Branch: `upgrade/business-suite`. Configuration: `debug_arm64` cho QA đầu tiên
+   (hoặc `release_arm64` nếu muốn bản gần phát hành).
+3. Workflow cần secrets `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` đã có trong repo;
+   bước đầu tiên sẽ báo lỗi rõ nếu thiếu.
+4. Không tạo tag (tag sẽ tạo release). Artifact IPA nằm trong run.
+5. Nếu fail: gửi link run/log cho Muse phân tích và sửa trên
+   `upgrade/business-suite`; không tự chạy lượt thứ hai khi chưa thống nhất.
+
+Lưu ý: workflow hiện build IPA; test target `SGToolsCoreTests` đã sẵn sàng
+nhưng chưa được workflow gọi. Bằng chứng test hiện tại là 43/43 Linux.
+
+## Checklist iPhone thật
+- [ ] Cài IPA cạnh Telegram/Swiftgram, mở app, đăng nhập QR/phone chính thức.
+- [ ] Tab Tools hiện, bật/tắt feature flag, kill switch không phá tab cũ.
+- [ ] Chats/Contacts/Calls/News/Settings hoạt động như trước.
+- [ ] Chuyển tài khoản: dữ liệu CRM/task/automation tách theo account.
+- [ ] CRM: thêm/sửa/xóa khách, import CSV/TXT/vCard/XLSX qua Files, export share.
+- [ ] Proxy: import bulk, preview che secret, lưu vào danh sách chung, test TCP,
+      bật proxy native và kiểm tra kết nối thật SOCKS5/MTProto.
+- [ ] Group: kiểm tra link công khai, danh sách kênh quản lý.
+- [ ] AI: nhập key (Keychain), tạo draft, lưu draft; tắt app mở lại key còn.
+- [ ] Publish: đăng text lên kênh/nhóm thử nghiệm có quyền.
+- [ ] Task Center: refresh, trạng thái unknown không tự retry.
+- [ ] Automation: tạo welcome rule (tắt), bật thử foreground, emergency stop.
+- [ ] Push/NSE: nhận thông báo bình thường, force-quit rồi nhận push.
+- [ ] Dark/light, Dynamic Type lớn, VoiceOver, VI/EN.
+- [ ] Đăng xuất một tài khoản: dữ liệu Business Suite của account đó được xử lý
+      đúng, tài khoản khác không ảnh hưởng.
+
+## Chưa release-ready cho đến khi
+Actions build pass + checklist trên đạt + worker campaign/automation nối event
+native + UI consent/merge/inbox/group-admin/story hoàn thiện + rà licensing.

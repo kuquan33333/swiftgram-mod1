@@ -113,3 +113,6 @@ See [11-phase3c.md](11-phase3c.md). Initial local CRUD/search UI, native validat
 
 ## Phase 9 (2026-12-14)
 Audit tại `16-phase9-audit.md`: 43/43 test, parse UI OK, BUILD glob + Bazel test target mới, strings không trùng, không secret trong diff, main nguyên. Đủ gate Phase 10 một lượt Actions; chưa release-ready.
+
+## Phase 10 chuẩn bị (2026-12-14)
+Workflow `build-ipa.yml` dispatch thủ công đã sẵn, cần secrets Telegram API của repo. Connector hiện không có quyền dispatch Actions nên lượt chạy tổng cần owner bấm Run workflow trên `upgrade/business-suite` theo `17-phase10-actions-iphone-checklist.md`. Chưa chạy Actions, chưa có IPA, chưa QA iPhone.
