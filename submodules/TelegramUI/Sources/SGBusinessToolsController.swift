@@ -81,6 +81,7 @@ final class SGBusinessToolsController: ViewController {
     private let groupInvite = UIButton(type: .system)
     private let groupJoin = UIButton(type: .system)
     private let groupMembers = UIButton(type: .system)
+    private let groupJoinRequest = UIButton(type: .system)
     private let contentHeading = UILabel()
     private let contentTitle = UITextField()
     private let contentSave = UIButton(type: .system)
@@ -125,6 +126,8 @@ final class SGBusinessToolsController: ViewController {
     private let quickReplyTitle = UITextField()
     private let quickReplyText = UITextField()
     private let quickReplySave = UIButton(type: .system)
+    private let crmMapping = UITextField()
+    private let taskRetry = UIButton(type: .system)
     private let accountHeading = UILabel()
     private let accountSearch = UITextField()
     private let accountLabel = UITextField()
@@ -444,6 +447,15 @@ final class SGBusinessToolsController: ViewController {
         }
         self.backupPreview.addTarget(self, action: #selector(previewBackup), for: .touchUpInside)
         self.quickReplySave.addTarget(self, action: #selector(saveQuickReply), for: .touchUpInside)
+        self.crmMapping.borderStyle = .roundedRect
+        self.crmMapping.font = .preferredFont(forTextStyle: .body)
+        self.crmMapping.adjustsFontForContentSizeCategory = true
+        self.crmMapping.autocorrectionType = .no
+        self.crmMapping.autocapitalizationType = .none
+        self.taskRetry.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.taskRetry.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.taskRetry.titleLabel?.numberOfLines = 0
+        self.taskRetry.addTarget(self, action: #selector(retryLatestFailedTask), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
@@ -458,6 +470,10 @@ final class SGBusinessToolsController: ViewController {
         self.groupInvite.addTarget(self, action: #selector(createInviteTapped), for: .touchUpInside)
         self.groupJoin.addTarget(self, action: #selector(joinGroupTapped), for: .touchUpInside)
         self.groupMembers.addTarget(self, action: #selector(membersTapped), for: .touchUpInside)
+        self.groupJoinRequest.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.groupJoinRequest.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.groupJoinRequest.titleLabel?.numberOfLines = 0
+        self.groupJoinRequest.addTarget(self, action: #selector(joinRequestTapped), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
@@ -477,7 +493,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -584,6 +600,11 @@ final class SGBusinessToolsController: ViewController {
             self.crmStatus.text = self.crmText("Loading")
             self.updateAccountTools()
             let accountID = self.accountID
+            var mapping: [String: String] = [:]
+            for pair in (self.crmMapping.text ?? "").split(separator: ",") {
+                let parts = pair.split(separator: "=").map { $0.trimmingCharacters(in: .whitespaces) }
+                if parts.count == 2 { mapping[parts[0]] = parts[1] }
+            }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 var result: (customers: [CRMCustomer], duplicates: Int, invalid: Int)?
                 let accessing = url.startAccessingSecurityScopedResource()
@@ -596,13 +617,13 @@ final class SGBusinessToolsController: ViewController {
                     let data = try Data(contentsOf: url)
                     switch url.pathExtension.lowercased() {
                     case "csv":
-                        let preview = try CRMCSV.preview(data, accountID: accountID, existing: existing)
+                        let preview = try CRMCSV.preview(data, accountID: accountID, existing: existing, mapping: mapping)
                         result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
                     case "vcf":
                         let preview = try CRMImport.previewVCard(data, accountID: accountID, existing: existing)
                         result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
                     case "xlsx":
-                        let preview = try CRMImport.previewXLSX(data, accountID: accountID, existing: existing)
+                        let preview = try CRMImport.previewXLSX(data, accountID: accountID, existing: existing, mapping: mapping)
                         result = (preview.customers, preview.duplicateRows.count, preview.invalidRows.count)
                     default:
                         let preview = try CRMImport.previewTXT(data, accountID: accountID, existing: existing)
@@ -928,6 +949,22 @@ final class SGBusinessToolsController: ViewController {
                 return
             }
             if pause { try ledger.pauseJob(id: job.id) } else { try ledger.cancelJob(id: job.id) }
+            self.refreshTaskCenter()
+        } catch {
+            self.taskStatus.text = self.text("TasksUnavailable")
+            self.updateAccountTools()
+        }
+    }
+    @objc private func retryLatestFailedTask() {
+        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        do {
+            let ledger = try self.ledger()
+            guard let job = try ledger.jobs().last(where: { $0.state == .failed }) else {
+                self.taskStatus.text = self.text("TaskNoneFailed")
+                self.updateAccountTools()
+                return
+            }
+            _ = try ledger.apply(id: job.id, event: .retry)
             self.refreshTaskCenter()
         } catch {
             self.taskStatus.text = self.text("TasksUnavailable")
@@ -1406,7 +1443,7 @@ final class SGBusinessToolsController: ViewController {
         }
         self.groupTitle.placeholder = self.text("GroupTitle")
         self.groupTitle.isEnabled = self.moduleEnabled(.group)
-        for (button, key) in [(self.groupCreateChannel, "GroupCreateChannel"), (self.groupCreateGroup, "GroupCreateGroup"), (self.groupInvite, "GroupInvite"), (self.groupJoin, "GroupJoin"), (self.groupMembers, "GroupMembers")] {
+        for (button, key) in [(self.groupCreateChannel, "GroupCreateChannel"), (self.groupCreateGroup, "GroupCreateGroup"), (self.groupInvite, "GroupInvite"), (self.groupJoin, "GroupJoin"), (self.groupMembers, "GroupMembers"), (self.groupJoinRequest, "GroupJoinRequest")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.group)
@@ -1544,6 +1581,11 @@ final class SGBusinessToolsController: ViewController {
         self.backupPreview.tintColor = theme.list.itemAccentColor
         self.backupPreview.setTitle(self.text("BackupPreview"), for: .normal)
         self.backupPreview.isEnabled = self.moduleEnabled(.account)
+        self.crmMapping.placeholder = self.crmText("Mapping")
+        self.crmMapping.isEnabled = self.moduleEnabled(.crm)
+        self.taskRetry.tintColor = theme.list.itemAccentColor
+        self.taskRetry.setTitle(self.text("TaskRetry"), for: .normal)
+        self.taskRetry.isEnabled = self.moduleEnabled(.task)
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
@@ -1814,6 +1856,22 @@ final class SGBusinessToolsController: ViewController {
                 } else {
                     self.groupStatus.text = self.text("GroupMembersUnavailable")
                 }
+                self.updateAccountTools()
+            })
+        }
+    }
+
+    @objc private func joinRequestTapped() {
+        self.withSearchedPeer { [weak self] peer in
+            guard let self else { return }
+            self.groupDisposable = (self.context.engine.peers.toggleChannelJoinRequest(peerId: peer.id, enabled: true, applyToInvites: true)
+                |> deliverOnMainQueue).start(completed: { [weak self] in
+                guard let self else { return }
+                self.groupStatus.text = self.text("GroupJoinRequestOn")
+                self.updateAccountTools()
+            }, error: { [weak self] _ in
+                guard let self else { return }
+                self.groupStatus.text = self.text("GroupInviteFailed")
                 self.updateAccountTools()
             })
         }

@@ -377,3 +377,8 @@
 "BusinessTools.QuickReplyText" = "Nội dung trả lời nhanh với {name}";
 "BusinessTools.QuickReplySave" = "Lưu trả lời nhanh";
 "BusinessTools.QuickReplySaved" = "Trả lời nhanh đã lưu";
+"BusinessCRM.Mapping" = "Ánh xạ cột, vd ho_ten=name,sdt=phone";
+"BusinessTools.TaskRetry" = "Thử lại tác vụ thất bại gần nhất";
+"BusinessTools.TaskNoneFailed" = "Không có tác vụ thất bại để thử lại.";
+"BusinessTools.GroupJoinRequest" = "Bật duyệt tham gia cho @username đã tìm";
+"BusinessTools.GroupJoinRequestOn" = "Đã bật duyệt tham gia.";

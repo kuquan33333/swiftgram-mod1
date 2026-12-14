@@ -585,3 +585,8 @@
 "BusinessTools.QuickReplyText" = "Quick reply text with {name}";
 "BusinessTools.QuickReplySave" = "Save quick reply";
 "BusinessTools.QuickReplySaved" = "Quick replies saved";
+"BusinessCRM.Mapping" = "Column mapping e.g. ho_ten=name,sdt=phone";
+"BusinessTools.TaskRetry" = "Retry latest failed task";
+"BusinessTools.TaskNoneFailed" = "No failed task to retry.";
+"BusinessTools.GroupJoinRequest" = "Require join approval for searched @username";
+"BusinessTools.GroupJoinRequestOn" = "Join approval enabled.";
