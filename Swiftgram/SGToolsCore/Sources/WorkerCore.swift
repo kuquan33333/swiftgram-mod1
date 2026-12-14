@@ -61,8 +61,13 @@ public extension ToolsLedger {
     /// Phase 2: worker confirms after stopping new work. Unknown
     /// items keep the job unknown instead of cancelled.
     func confirmCancelJob(id: UUID) throws {
-        let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
+        var job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
         guard job.state == .cancelRequested else { return }
+        // In-flight items must be reconciled first; do not confirm yet.
+        if job.items.contains(where: { $0.state == .running || $0.state == .cancelRequested }) { return }
+        for item in job.items where item.state == .queued || item.state == .scheduled || item.state == .paused || item.state == .draft || item.state == .validated {
+            job = try updateItem(jobID: id, itemID: item.id, state: .cancelled)
+        }
         if job.items.contains(where: { $0.state == .unknown }) {
             _ = try apply(id: id, event: .uncertain)
         } else {

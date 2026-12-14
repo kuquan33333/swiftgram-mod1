@@ -90,3 +90,36 @@ extension P0RegressionTests {
         XCTAssertEqual(try ledger.jobs().first?.state, .cancelled)
     }
 }
+extension P0RegressionTests {
+    func testConfirmCancelWaitsForInFlightAndCancelsPending() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let ledger = ToolsLedger(directory: dir, accountID: 1)
+        let auth = ToolsAuthorization(enabled: true, accountID: 1, active: true, capable: true,
+                                      permitted: true, consent: .granted, reviewed: true, restricted: false)
+        let item1 = ToolsJobItem(targetRef: "1", idempotencyKey: "i1")
+        let item2 = ToolsJobItem(targetRef: "2", idempotencyKey: "i2")
+        let job = ToolsJob(accountID: 1, kind: .campaign, items: [item1, item2],
+                           idempotencyKey: "k2", purpose: "campaign")
+        try ledger.insert(job)
+        _ = try ledger.startJob(id: job.id, authorization: auth)
+        _ = try ledger.updateItem(jobID: job.id, itemID: item1.id, state: .running)
+        try ledger.cancelJob(id: job.id)
+        try ledger.confirmCancelJob(id: job.id)
+        XCTAssertEqual(try ledger.jobs().first?.state, .cancelRequested)
+        _ = try ledger.updateItem(jobID: job.id, itemID: item1.id, state: .unknown)
+        try ledger.confirmCancelJob(id: job.id)
+        let final = try XCTUnwrap(try ledger.jobs().first)
+        XCTAssertEqual(final.state, .unknown)
+        XCTAssertEqual(final.items.first { $0.id == item2.id }?.state, .cancelled)
+    }
+}
+extension P0RegressionTests {
+    func testTakeoverPersistsAndIsolatesAccounts() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try TakeoverStore(directory: dir, accountID: 1).set(42, takenOver: true)
+        XCTAssertEqual(try TakeoverStore(directory: dir, accountID: 1).peers(), [42])
+        XCTAssertEqual(try TakeoverStore(directory: dir, accountID: 2).peers(), [])
+        try TakeoverStore(directory: dir, accountID: 1).set(42, takenOver: false)
+        XCTAssertEqual(try TakeoverStore(directory: dir, accountID: 1).peers(), [])
+    }
+}

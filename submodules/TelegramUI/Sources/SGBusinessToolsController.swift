@@ -1100,6 +1100,10 @@ final class SGBusinessToolsController: ViewController {
             self.updateAccountTools()
         }
     }
+    private func takeoverStore() throws -> TakeoverStore {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
+        return TakeoverStore(directory: directory, accountID: self.accountID)
+    }
     private func automationStore() throws -> AutomationStore {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
         return AutomationStore(directory: directory, accountID: self.accountID)
@@ -1224,6 +1228,7 @@ final class SGBusinessToolsController: ViewController {
         guard message.flags.contains(.incoming) else {
             // Owner replied manually: take over this conversation.
             self.automationEngine.manualTakeoverPeers.insert(peerID)
+            _ = try? self.takeoverStore().set(peerID, takenOver: true)
             return
         }
         let messageID = Int64(message.id.id)
@@ -1244,6 +1249,7 @@ final class SGBusinessToolsController: ViewController {
               customer.consent["reply"]?.isGranted(at: Date()) == true,
               let store = try? self.automationStore(),
               let rules = try? store.rules() else { return }
+        if let taken = try? self.takeoverStore().peers(), taken.contains(peerID) { return }
         let eventDate = Date(timeIntervalSince1970: TimeInterval(message.timestamp))
         let event = IncomingEvent(accountID: self.accountID, peerID: peerID, messageID: messageID,
                                   text: message.text, date: eventDate)

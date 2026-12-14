@@ -272,3 +272,31 @@ public struct ManagedBot: Codable, Equatable, Identifiable {
 private extension UInt8 {
     var isLetterOrDigitPublic: Bool { (65...90).contains(self) || (97...122).contains(self) || (48...57).contains(self) }
 }
+
+/// Persistent manual-takeover peers per account (survives restart).
+public final class TakeoverStore {
+    private let file: URL
+    public let accountID: Int64
+    public init(directory: URL, accountID: Int64) {
+        self.accountID = accountID
+        self.file = directory.appendingPathComponent("takeover-\(accountID).json")
+    }
+    public func peers() throws -> Set<Int64> {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let data = try Data(contentsOf: file)
+        guard data.count <= 256 * 1024 else { throw CRMError.tooLarge }
+        return Set(try JSONDecoder().decode([Int64].self, from: data))
+    }
+    public func set(_ peerID: Int64, takenOver: Bool) throws {
+        var current = try peers()
+        if takenOver { current.insert(peerID) } else { current.remove(peerID) }
+        guard current.count <= 10000 else { throw CRMError.tooLarge }
+        let data = try JSONEncoder().encode(Array(current).sorted())
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: file, options: .atomic)
+        #endif
+    }
+}
