@@ -125,7 +125,7 @@ final class CRMPhase3Tests: XCTestCase {
     func testInboxWorkflowAndQuickReplies() throws {
         let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let inbox = InboxStore(directory: dir, accountID: 8)
-        let entry = try inbox.recordInbound(peerID: 100, at: Date(timeIntervalSince1970: 1000))
+        let entry = try XCTUnwrap(inbox.recordInbound(peerID: 100, messageID: 1, at: Date(timeIntervalSince1970: 1000)))
         XCTAssertEqual(entry.status, .unanswered)
         let replied = try inbox.recordOutbound(peerID: 100, at: Date(timeIntervalSince1970: 1100))
         XCTAssertEqual(replied?.status, .inProgress)
@@ -133,7 +133,7 @@ final class CRMPhase3Tests: XCTestCase {
                                     labels: ["vip"], followUp: Date(timeIntervalSince1970: 500))
         XCTAssertEqual(done.status, .done)
         XCTAssertTrue(try inbox.followUpDue(before: Date(timeIntervalSince1970: 2000)).isEmpty)
-        let reopened = try inbox.recordInbound(peerID: 100, at: Date(timeIntervalSince1970: 1200))
+        let reopened = try XCTUnwrap(inbox.recordInbound(peerID: 100, messageID: 2, at: Date(timeIntervalSince1970: 1200)))
         XCTAssertEqual(reopened.status, .unanswered)
         XCTAssertEqual(try inbox.entries(status: .unanswered, label: "vip").count, 1)
         // Account isolation.

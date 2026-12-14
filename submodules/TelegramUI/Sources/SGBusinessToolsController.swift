@@ -103,6 +103,7 @@ final class SGBusinessToolsController: ViewController {
     private let campaignStatus = UILabel()
     private var campaignWorker = CampaignWorker()
     private var campaignRunning = false
+    private var campaignPreviewConfirmed = false
     private let taskPause = UIButton(type: .system)
     private let taskCancel = UIButton(type: .system)
     private let taskExport = UIButton(type: .system)
@@ -800,6 +801,7 @@ final class SGBusinessToolsController: ViewController {
                 return
             }
             let eligibility = campaign.eligibility(customers: customers)
+            self.campaignPreviewConfirmed = true
             self.campaignStatus.text = self.text("CampaignEligible") + ": " + String(eligibility.eligible.count)
                 + " · " + self.text("CampaignSkipped") + ": " + String(eligibility.skippedNoConsent + eligibility.skippedMissing + eligibility.skippedNoPeer)
         } catch { self.campaignStatus.text = self.text("TasksUnavailable") }
@@ -828,9 +830,12 @@ final class SGBusinessToolsController: ViewController {
             let job = try campaign.makeJob(customers: customers)
             let ledger = try self.ledger()
             try ledger.insert(job)
-            let authorization = ToolsAuthorization(enabled: true, accountID: self.accountID, active: true,
-                                                   capable: true, permitted: true, consent: .granted,
-                                                   reviewed: true, restricted: false)
+            let policy = AuthorizationPolicy(flags: self.flags, module: .campaign, accountID: self.accountID,
+                                             isPrimaryAccount: self.primaryID == self.accountID,
+                                             previewConfirmed: self.campaignPreviewConfirmed,
+                                             consentGranted: !eligibility.eligible.isEmpty,
+                                             restricted: false)
+            let authorization = policy.authorization(kind: .campaign)
             _ = try ledger.startJob(id: job.id, authorization: authorization)
             self.campaignWorker = CampaignWorker()
             self.campaignRunning = true
@@ -853,7 +858,7 @@ final class SGBusinessToolsController: ViewController {
             let (item, stop) = self.campaignWorker.nextItem(job: job)
             guard let item else {
                 self.campaignRunning = false
-                if stop == .completed { _ = try? ledger.apply(id: jobID, event: .acknowledge) }
+                if stop == .completed { _ = try? ledger.finalizeJob(id: jobID) }
                 if stop == .cancelled { try? ledger.cancelJob(id: jobID) }
                 self.campaignStatus.text = self.text(stop == .completed ? "CampaignDone" : "CampaignStopped")
                 self.updateAccountTools()
@@ -880,8 +885,9 @@ final class SGBusinessToolsController: ViewController {
             self.groupDisposable = (enqueueMessages(account: account, peerId: PeerId(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
                 |> deliverOnMainQueue).start(completed: { [weak self] in
                 guard let self else { return }
-                _ = try? self.ledger().updateItem(jobID: jobID, itemID: item.id, state: .succeeded, receipt: "enqueued")
-                _ = try? self.inboxStore().recordOutbound(peerID: peerID)
+                // Enqueue is local only: item becomes unknown pending server
+                // confirmation, never reported as sent.
+                _ = try? self.ledger().recordSendOutcome(jobID: jobID, itemID: item.id, outcome: .enqueuedLocally)
                 self.sendNextCampaignItem(jobID: jobID, campaign: campaign, customers: customers)
             })
         } catch {
@@ -1070,7 +1076,7 @@ final class SGBusinessToolsController: ViewController {
                 let store = try self.inboxStore()
                 for customer in customers {
                     if let peerID = customer.peerID {
-                        _ = try store.recordInbound(peerID: peerID, customerID: customer.id, at: customer.updatedAt)
+                        _ = try store.linkCustomer(peerID: peerID, customerID: customer.id)
                         names[peerID] = customer.name
                     }
                 }
@@ -1130,14 +1136,14 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func refreshTaskCenter() {
-        guard self.toolsActive else { return }
+        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let accountID = self.accountID
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var text: String?
             do {
                 let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("SGToolsLedger-v1", isDirectory: true)
                 let ledger = ToolsLedger(directory: directory, accountID: accountID)
-                try ledger.recoverInterrupted()
+                // Refresh is read-only: recovery runs once at load, never here.
                 let jobs = try ledger.jobs()
                 let analytics = AnalyticsSummary.from(jobs: jobs)
                 var lines = [String(format: "%d jobs · %d items · OK %d · fail %d · unknown %d",

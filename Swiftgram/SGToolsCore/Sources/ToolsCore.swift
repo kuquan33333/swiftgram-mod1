@@ -161,7 +161,7 @@ public struct ToolsJob: Codable, Equatable {
             try authorization.check(accountID: accountID, kind: kind)
             attempt += 1
             state = .running
-        case (.queued, .pause), (.scheduled, .pause): state = .paused
+        case (.queued, .pause), (.scheduled, .pause), (.running, .pause): state = .paused
         case (.paused, .resume): state = scheduledAt == nil ? .queued : .scheduled
         case (.draft, .cancel), (.validated, .cancel), (.queued, .cancel), (.scheduled, .cancel), (.paused, .cancel): state = .cancelled
         case (.running, .cancel): state = .cancelRequested

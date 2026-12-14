@@ -1,0 +1,64 @@
+import Foundation
+import XCTest
+@testable import SGToolsCore
+
+final class P0RegressionTests: XCTestCase {
+    func testCRMSyncDoesNotReopenDoneConversation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inbox = InboxStore(directory: dir, accountID: 1)
+        let customerID = UUID()
+        let entry = try XCTUnwrap(inbox.recordInbound(peerID: 100, messageID: 10, customerID: customerID))
+        _ = try inbox.update(id: entry.id, revision: entry.revision, status: .done)
+        // CRM sync linking again must not fabricate inbound or reopen.
+        let linked = try inbox.linkCustomer(peerID: 100, customerID: customerID)
+        XCTAssertEqual(linked.status, .done)
+        XCTAssertEqual(linked.lastInboundMessageID, 10)
+        // Duplicate real message is deduplicated.
+        XCTAssertNil(try inbox.recordInbound(peerID: 100, messageID: 10))
+        XCTAssertEqual(try inbox.entries().first?.status, .done)
+        // A genuinely new message reopens.
+        let reopened = try XCTUnwrap(inbox.recordInbound(peerID: 100, messageID: 11))
+        XCTAssertEqual(reopened.status, .unanswered)
+    }
+}
+extension P0RegressionTests {
+    func testEnqueueIsNotSentAndAggregateUnknown() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ledger = ToolsLedger(directory: dir, accountID: 1)
+        let item = ToolsJobItem(targetRef: "customer:x", idempotencyKey: "k1")
+        let job = ToolsJob(accountID: 1, kind: .campaign, items: [item], idempotencyKey: "job1", purpose: "promo")
+        try ledger.insert(job)
+        let policy = AuthorizationPolicy(flags: ToolsFeatureFlags(masterEnabled: true, enabledModules: [.campaign]),
+                                         module: .campaign, accountID: 1, isPrimaryAccount: true,
+                                         previewConfirmed: false, consentGranted: true, restricted: false)
+        XCTAssertThrowsError(try ledger.startJob(id: job.id, authorization: policy.authorization(kind: .campaign)))
+        let confirmed = AuthorizationPolicy(flags: policy.flags, module: .campaign, accountID: 1,
+                                            isPrimaryAccount: true, previewConfirmed: true,
+                                            consentGranted: true, restricted: false)
+        _ = try ledger.startJob(id: job.id, authorization: confirmed.authorization(kind: .campaign))
+        _ = try ledger.updateItem(jobID: job.id, itemID: item.id, state: .running)
+        try ledger.recordSendOutcome(jobID: job.id, itemID: item.id, outcome: .enqueuedLocally)
+        let finalized = try ledger.finalizeJob(id: job.id)
+        XCTAssertEqual(finalized.state, .unknown)
+        XCTAssertEqual(finalized.items.first?.state, .unknown)
+    }
+}
+extension P0RegressionTests {
+    func testPauseRunningAndRefreshDoesNotRecover() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ledger = ToolsLedger(directory: dir, accountID: 1)
+        let job = ToolsJob(accountID: 1, kind: .campaign, items: [ToolsJobItem(targetRef: "c", idempotencyKey: "k")],
+                           idempotencyKey: "j", purpose: "p")
+        try ledger.insert(job)
+        let auth = ToolsAuthorization(enabled: true, accountID: 1, active: true, capable: true,
+                                      permitted: true, consent: .granted, reviewed: true, restricted: false)
+        _ = try ledger.startJob(id: job.id, authorization: auth)
+        // Reading jobs (refresh) must not change running state.
+        XCTAssertEqual(try ledger.jobs().first?.state, .running)
+        try ledger.pauseJob(id: job.id)
+        XCTAssertEqual(try ledger.jobs().first?.state, .paused)
+    }
+}

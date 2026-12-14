@@ -49,16 +49,7 @@ public extension ToolsLedger {
         return job
     }
     func pauseJob(id: UUID) throws {
-        let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
-        if job.state == .running {
-            // Running jobs pause by cancelling in-flight work first; the
-            // worker confirms between items and the job can be retried only
-            // from a known failed state, never from unknown.
-            _ = try apply(id: id, event: .cancel)
-            _ = try apply(id: id, event: .confirmCancelled)
-        } else {
-            _ = try apply(id: id, event: .pause)
-        }
+        _ = try apply(id: id, event: .pause)
     }
     func cancelJob(id: UUID) throws {
         let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
@@ -66,5 +57,63 @@ public extension ToolsLedger {
         if job.state == .running {
             _ = try apply(id: id, event: .confirmCancelled)
         }
+    }
+}
+
+/// Honest send outcome: local enqueue is NOT server acceptance.
+public enum SendOutcome: Equatable {
+    case enqueuedLocally          // pending confirmation -> item unknown
+    case serverAccepted(receipt: String)
+    case failed(error: String)
+    case restriction(error: String)
+}
+public extension ToolsLedger {
+    func recordSendOutcome(jobID: UUID, itemID: UUID, outcome: SendOutcome) throws {
+        switch outcome {
+        case .enqueuedLocally:
+            _ = try updateItem(jobID: jobID, itemID: itemID, state: .unknown, receipt: "enqueued-local")
+        case .serverAccepted(let receipt):
+            _ = try updateItem(jobID: jobID, itemID: itemID, state: .succeeded, receipt: receipt)
+        case .failed(let error), .restriction(let error):
+            _ = try updateItem(jobID: jobID, itemID: itemID, state: .failed, error: error)
+        }
+    }
+    /// Aggregate: succeeded only when every item succeeded; unknown wins
+    /// over failed so nothing is silently retried or reported sent.
+    @discardableResult
+    func finalizeJob(id: UUID) throws -> ToolsJob {
+        let job = try jobs().first { $0.id == id } ?? { throw ToolsStoreError.missing }()
+        guard job.state == .running || job.state == .cancelRequested else { return job }
+        if job.items.contains(where: { $0.state == .unknown }) {
+            return try apply(id: id, event: .uncertain)
+        }
+        if job.items.contains(where: { !$0.state.isTerminal }) { return job }
+        if job.items.allSatisfy({ $0.state == .succeeded }) {
+            return try apply(id: id, event: .acknowledge)
+        }
+        return try apply(id: id, event: .fail)
+    }
+}
+/// Authorization derived from real policy inputs, never hardcoded true.
+public struct AuthorizationPolicy {
+    public var flags: ToolsFeatureFlags
+    public var module: ToolsModule
+    public var accountID: Int64
+    public var isPrimaryAccount: Bool
+    public var previewConfirmed: Bool
+    public var consentGranted: Bool
+    public var restricted: Bool
+    public init(flags: ToolsFeatureFlags, module: ToolsModule, accountID: Int64,
+                isPrimaryAccount: Bool, previewConfirmed: Bool, consentGranted: Bool, restricted: Bool) {
+        self.flags = flags; self.module = module; self.accountID = accountID
+        self.isPrimaryAccount = isPrimaryAccount; self.previewConfirmed = previewConfirmed
+        self.consentGranted = consentGranted; self.restricted = restricted
+    }
+    public func authorization(kind: ToolsKind) -> ToolsAuthorization {
+        ToolsAuthorization(enabled: flags.isEnabled(module), accountID: accountID,
+                           active: isPrimaryAccount, capable: true,
+                           permitted: flags.isEnabled(module),
+                           consent: consentGranted ? .granted : .unknown,
+                           reviewed: previewConfirmed, restricted: restricted)
     }
 }

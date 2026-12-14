@@ -13,6 +13,8 @@ public struct InboxEntry: Codable, Equatable, Identifiable {
     public var followUp: Date?
     public var lastInboundAt: Date?
     public var lastOutboundAt: Date?
+    public var lastInboundMessageID: Int64?
+    public var seenMessageIDs: [Int64] = []
     public private(set) var revision: Int
     public let createdAt: Date
     public private(set) var updatedAt: Date
@@ -94,11 +96,37 @@ public final class InboxStore {
             }.sorted { ($0.lastInboundAt ?? $0.updatedAt) > ($1.lastInboundAt ?? $1.updatedAt) }
         }
     }
-    /// Record an inbound message: creates the entry or reopens it as unanswered.
-    @discardableResult public func recordInbound(peerID: Int64, customerID: UUID? = nil, at date: Date = Date()) throws -> InboxEntry {
+    /// Link a CRM customer to a conversation WITHOUT fabricating an inbound
+    /// event: status and inbound timestamps are preserved exactly.
+    @discardableResult public func linkCustomer(peerID: Int64, customerID: UUID) throws -> InboxEntry {
         try locked {
             var s = try load()
             if let i = s.entries.firstIndex(where: { $0.peerID == peerID }) {
+                if s.entries[i].customerID != customerID {
+                    s.entries[i].customerID = customerID
+                    s.entries[i].touch(now: Date())
+                    try save(s)
+                }
+                return s.entries[i]
+            }
+            guard s.entries.count < Self.maximumEntries else { throw CRMError.tooLarge }
+            var entry = InboxEntry(accountID: accountID, peerID: peerID, customerID: customerID)
+            entry.status = .inProgress
+            s.entries.append(entry)
+            try save(s)
+            return entry
+        }
+    }
+    /// Record a REAL inbound Telegram message, deduplicated by message ID.
+    /// Returns nil when the message was already processed.
+    @discardableResult public func recordInbound(peerID: Int64, messageID: Int64, customerID: UUID? = nil, at date: Date = Date()) throws -> InboxEntry? {
+        try locked {
+            var s = try load()
+            if let i = s.entries.firstIndex(where: { $0.peerID == peerID }) {
+                guard !s.entries[i].seenMessageIDs.contains(messageID) else { return nil }
+                s.entries[i].seenMessageIDs.append(messageID)
+                if s.entries[i].seenMessageIDs.count > 500 { s.entries[i].seenMessageIDs.removeFirst(s.entries[i].seenMessageIDs.count - 500) }
+                s.entries[i].lastInboundMessageID = messageID
                 s.entries[i].lastInboundAt = date
                 if s.entries[i].status == .done { s.entries[i].status = .unanswered }
                 if let customerID { s.entries[i].customerID = customerID }
@@ -109,6 +137,8 @@ public final class InboxStore {
             guard s.entries.count < Self.maximumEntries else { throw CRMError.tooLarge }
             var entry = InboxEntry(accountID: accountID, peerID: peerID, customerID: customerID, now: date)
             entry.lastInboundAt = date
+            entry.lastInboundMessageID = messageID
+            entry.seenMessageIDs = [messageID]
             s.entries.append(entry)
             try save(s)
             return entry
