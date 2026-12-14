@@ -10,14 +10,9 @@ on:
         options:
           - release_arm64
           - debug_arm64
-  push:
-    tags:
-      - 'v*'
-
-# Tag builds publish the IPA as a release, which needs write access to contents
-# (new repositories give GITHUB_TOKEN read-only access by default).
+# Upgrade branch: manual QA only. No push, PR, tag or scheduled runs.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -100,6 +95,23 @@ jobs:
           # app installs next to Telegram instead of replacing it.
           echo "Configuration written (bundle app.swiftgram.mod, fake team C67CF9S4VU)."
 
+      - name: Run local preflight (localization, Swift syntax, core XCTest)
+        run: |
+          set -o pipefail
+          cd /Users/Shared/telegram-ios
+          python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee preflight.log
+
+      - name: Run Business Suite tests
+        run: |
+          set -o pipefail
+          cd /Users/Shared/telegram-ios
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
+            test \
+            --configurationPath="build-system/ci-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --target="//Swiftgram/SGToolsCore:SGToolsCoreTests" 2>&1 | tee test.log | tail -200
+
       - name: Build
         env:
           BUILD_CONFIG: ${{ inputs.configuration || 'release_arm64' }}
@@ -150,13 +162,13 @@ jobs:
             /Users/Shared/telegram-ios/build/artifacts/Swiftgram.DSYMs.zip
           if-no-files-found: error
 
-      - name: Release (tag builds only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: Swiftgram Mod ${{ env.APP_VERSION }} (${{ env.BUILD_NUMBER }})
-          files: |
-            /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: SwiftgramMod-logs-${{ github.run_number }}
+          path: |
+            /Users/Shared/telegram-ios/preflight.log
+            /Users/Shared/telegram-ios/test.log
+            /Users/Shared/telegram-ios/build.log
+          if-no-files-found: ignore
