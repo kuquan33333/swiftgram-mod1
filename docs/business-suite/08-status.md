@@ -150,3 +150,6 @@ HEAD 213293f, 57/57. CRM backup, takeover bền, cancel theo item.
 
 ## Dashboard module screens
 Nav mở màn hình module riêng (chỉ hiện nhóm đó + nút quay lại), không còn anchor cuộn. HEAD 1668241, 57/57.
+
+## 60/60
+Album/poll validation, dashboard module screens, account gate. HEAD a89bb2b.
