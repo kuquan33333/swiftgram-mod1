@@ -396,3 +396,4 @@
 
 "BusinessTools.RulePeer" = "Peer ID hoặc username CRM đã cấp quyền trả lời";
 "BusinessTools.RuleScopeRequired" = "Chọn một khách CRM đã liên kết và còn đồng ý trả lời (mục đích: reply).";
+"BusinessCRM.Backup" = "Sao lưu CRM";

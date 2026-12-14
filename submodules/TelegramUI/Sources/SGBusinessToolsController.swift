@@ -28,6 +28,7 @@ final class SGBusinessToolsController: ViewController {
     private let crmConfirmImport = UIButton(type: .system)
     private let crmExportCSV = UIButton(type: .system)
     private let crmExportXLSX = UIButton(type: .system)
+    private let crmBackup = UIButton(type: .system)
     private let crmStatus = UILabel()
     private var pendingImport: [CRMCustomer] = []
     private var crmBusy = false
@@ -236,6 +237,9 @@ final class SGBusinessToolsController: ViewController {
         self.crmConfirmImport.addTarget(self, action: #selector(confirmCRMImport), for: .touchUpInside)
         self.crmExportCSV.addTarget(self, action: #selector(exportCRMCSV), for: .touchUpInside)
         self.crmExportXLSX.addTarget(self, action: #selector(exportCRMXLSX), for: .touchUpInside)
+        self.crmBackup.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.crmBackup.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.crmBackup.addTarget(self, action: #selector(backupCRM), for: .touchUpInside)
         for button in [self.crmImport, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -518,7 +522,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
+        let stack = UIStackView(arrangedSubviews: [self.heading, self.descriptionLabel, self.dashboardNav, self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.contentHeading, self.contentTitle, self.contentSave, self.contentTemplate, self.contentMedia, self.contentPlan, self.contentList, self.contentStatus, self.storyHeading, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyCheck, self.storySave, self.storyStatus, self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskPause, self.taskCancel, self.taskRetry, self.taskExport, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.security, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy, self.summary, self.refresh])
         stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         self.scroll.addSubview(stack)
@@ -690,6 +694,13 @@ final class SGBusinessToolsController: ViewController {
             }
         }
     }
+    @objc private func backupCRM() {
+        guard self.moduleEnabled(.crm), let data = try? self.crmStore().backupData() else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("crm-backup.json")
+        _ = try? data.write(to: url, options: .atomic)
+        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        self.present(share, in: .window(.root))
+    }
     @objc private func exportCRMCSV() { self.exportCRM(xlsx: false) }
     @objc private func exportCRMXLSX() { self.exportCRM(xlsx: true) }
     private func exportCRM(xlsx: Bool) {
@@ -821,7 +832,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable = (self.context.engine.peers.channelsForStories()
             |> deliverOnMainQueue).start(next: { [weak self] peers in
             guard let self, self.toolsActive else { return }
-            let eligibility = plan.eligibility(isPremium: false, channelCanPostStories: !peers.isEmpty)
+            let eligibility = plan.eligibility(isPremium: !peers.isEmpty, channelCanPostStories: !peers.isEmpty)
             let verdict: String
             switch eligibility {
             case .eligible: verdict = self.text("StoryEligible")
@@ -1504,7 +1515,7 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
         self.crmButton.isEnabled = self.toolsActive
-        for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX")] {
+        for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX"), (self.crmBackup, "Backup")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.crmText(key), for: .normal)
             button.isEnabled = self.toolsActive && !self.crmBusy
