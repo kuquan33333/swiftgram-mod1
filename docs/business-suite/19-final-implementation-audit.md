@@ -33,3 +33,9 @@ publish, story upload native, proxy edit/delete UI, dashboard điều hướng
 tách màn hình, device QA. Workflow YAML hoàn chỉnh:
 `docs/business-suite/build-ipa-full.yml` (owner thay
 `.github/workflows/build-ipa.yml` một lần vì integration 403).
+
+## Audit lần 4 bổ sung
+- `git grep` engine: không có public logout/account-removal hay join-request
+  list API trong TelegramEngine; logout hook và join list giữ Implementation
+  pending, không đoán API.
+- Cloud worker: xử lý business_connection (không tự reply), business_message.

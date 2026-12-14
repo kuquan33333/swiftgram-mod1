@@ -14,7 +14,12 @@ export default {
     if (!update || seen.has(update.update_id)) return new Response("ok");
     seen.add(update.update_id);
     if (seen.size > 10000) seen.clear();
-    const message = update.message;
+    if (update.business_connection) {
+      // Record connection state in KV/D1 in production; never auto-reply
+      // until owner enables the connection scope explicitly.
+      return new Response("ok");
+    }
+    const message = update.business_message || update.message;
     if (!message || !message.text || message.from?.is_bot) return new Response("ok");
     const takeover = (env.TAKEOVER_CHATS || "").split(",").filter(Boolean);
     if (takeover.includes(String(message.chat.id))) return new Response("ok");
