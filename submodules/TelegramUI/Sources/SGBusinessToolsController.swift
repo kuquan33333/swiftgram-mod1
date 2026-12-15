@@ -109,6 +109,7 @@ final class SGBusinessToolsController: ViewController {
     private var inboxEntries: [InboxEntry] = []
     private var inboxNames: [Int64: String] = [:]
     private var inboxReplies: [QuickReply] = []
+    private var editingQuickReplyID: UUID?
     private var inboxFilter: InboxStatus?
     private var inboxPage = 0
     private let inboxStack = UIStackView()
@@ -1843,7 +1844,7 @@ final class SGBusinessToolsController: ViewController {
         guard !title.isEmpty, !body.isEmpty else {
             self.setInboxStatus(self.text("RuleInvalid")); return
         }
-        let reply = QuickReply(title: title, text: body)
+        let reply = QuickReply(id: self.editingQuickReplyID ?? UUID(), title: title, text: body)
         self.runInboxOperation(successKey: "QuickReplySaved") { store, _ in
             try store.saveQuickReply(reply)
         }
@@ -1932,6 +1933,7 @@ final class SGBusinessToolsController: ViewController {
         self.inboxEntries.removeAll()
         self.inboxNames.removeAll()
         self.inboxReplies.removeAll()
+        self.editingQuickReplyID = nil
         self.inboxFilter = nil
         self.inboxPage = 0
         self.quickReplyTitle.text = nil
@@ -1987,7 +1989,14 @@ final class SGBusinessToolsController: ViewController {
                     self.inboxNames = names
                     self.inboxReplies = replies
                     self.renderInbox()
-                    if let successKey { self.setInboxStatus(self.text(successKey)) }
+                    if let successKey {
+                        if successKey == "QuickReplySaved" {
+                            self.editingQuickReplyID = nil
+                            self.quickReplyTitle.text = nil
+                            self.quickReplyText.text = nil
+                        }
+                        self.setInboxStatus(self.text(successKey))
+                    }
                 case .failure:
                     self.setInboxStatus(self.text("InboxRefreshError"))
                 }
@@ -2033,6 +2042,8 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func updateInboxControls() {
+        guard let selected = self.selectedModule, self.screens.indices.contains(selected),
+              self.screens[selected].module == .inbox else { return }
         let enabled = self.moduleEnabled(.inbox) && self.inboxRequestID == nil
         let theme = self.presentationData.theme
         self.inboxScope.text = self.text("InboxLocalScope")
@@ -2054,7 +2065,7 @@ final class SGBusinessToolsController: ViewController {
         let count = self.inboxEntries.filter { self.inboxFilter == nil || $0.status == self.inboxFilter }.count
         self.inboxPrevious.isHidden = self.inboxPage == 0
         self.inboxNext.isHidden = (self.inboxPage + 1) * 30 >= count
-        self.quickReplyPicker.isEnabled = enabled && !self.inboxReplies.isEmpty
+        self.quickReplyPicker.isEnabled = enabled
         guard enabled else { return }
         let all = UIAction(title: self.text("InboxFilterAll"), state: self.inboxFilter == nil ? .on : .off) { [weak self] _ in
             self?.selectInboxFilter(nil)
@@ -2064,9 +2075,16 @@ final class SGBusinessToolsController: ViewController {
                 self?.selectInboxFilter(status)
             }
         })
-        self.quickReplyPicker.menu = UIMenu(children: self.inboxReplies.map { reply in
+        let newReply = UIAction(title: self.text("InboxNewReply")) { [weak self] _ in
+            guard let self, self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+            self.editingQuickReplyID = nil
+            self.quickReplyTitle.text = nil
+            self.quickReplyText.text = nil
+        }
+        self.quickReplyPicker.menu = UIMenu(children: [newReply] + self.inboxReplies.map { reply in
             UIAction(title: reply.title) { [weak self] _ in
                 guard let self, self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+                self.editingQuickReplyID = reply.id
                 self.quickReplyTitle.text = reply.title
                 self.quickReplyText.text = reply.text
             }
@@ -3175,8 +3193,9 @@ final class SGBusinessToolsController: ViewController {
         self.updateWorkspacePresentation()
         self.updateAccountRows()
         self.openCRMIfVisible()
-        if let selected, self.screens[selected].module == .inbox, self.moduleEnabled(.inbox) {
-            self.runInboxOperation { _, _ in }
+        if let selected, self.screens[selected].module == .inbox {
+            self.updateInboxControls()
+            if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
         }
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
