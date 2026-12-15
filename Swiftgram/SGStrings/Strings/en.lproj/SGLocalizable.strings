@@ -886,3 +886,7 @@
 "Settings.AppIcon.MissingDeclaration" = "This icon has no valid declaration in the installed app bundle. Check the IPA.";
 "Settings.AppIcon.SystemError" = "iOS rejected the icon change. Technical error";
 "Settings.AppIcon.ReadbackMismatch" = "iOS did not confirm the new icon. Check the Home Screen before retrying.";
+
+"BusinessTools.WorkspaceMasterRequired" = "Master switch is off · Open Security";
+"BusinessTools.WorkspaceModuleDisabledShort" = "Off";
+"BusinessTools.WorkspaceReturnToModule" = "Back to module";
