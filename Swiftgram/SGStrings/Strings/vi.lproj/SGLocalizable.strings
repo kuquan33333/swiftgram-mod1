@@ -856,3 +856,7 @@
 "Settings.AppIcon.MissingDeclaration" = "Icon này không có khai báo hợp lệ trong gói ứng dụng đã cài. Cần kiểm tra IPA.";
 "Settings.AppIcon.SystemError" = "iOS từ chối đổi biểu tượng. Mã lỗi kỹ thuật";
 "Settings.AppIcon.ReadbackMismatch" = "iOS chưa xác nhận biểu tượng mới. Kiểm tra màn hình chính trước khi thử lại.";
+
+"BusinessTools.WorkspaceMasterRequired" = "Công tắc tổng đang tắt · Mở Bảo mật";
+"BusinessTools.WorkspaceModuleDisabledShort" = "Chưa bật";
+"BusinessTools.WorkspaceReturnToModule" = "Quay lại module";
