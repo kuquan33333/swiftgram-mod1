@@ -106,6 +106,8 @@ public struct SGBusinessHomeData: Sendable {
     public var aiConfig: SGAIConfig?
     public var sentTodayByAccount: [String: Int]
     public var revenueTodayVND: Int
+    public var fanpageConnection: SGFanpageConnectionSummary
+    public var jobIssues: [SGJob]
 
     public init(
         flags: SGFeatureFlags = SGFeatureFlags(),
@@ -117,7 +119,9 @@ public struct SGBusinessHomeData: Sendable {
         ai: SGAiSummary = SGAiSummary(),
         aiConfig: SGAIConfig? = nil,
         sentTodayByAccount: [String: Int] = [:],
-        revenueTodayVND: Int = 0
+        revenueTodayVND: Int = 0,
+        fanpageConnection: SGFanpageConnectionSummary = SGFanpageConnectionSummary(),
+        jobIssues: [SGJob] = []
     ) {
         self.flags = flags
         self.accounts = accounts
@@ -129,6 +133,8 @@ public struct SGBusinessHomeData: Sendable {
         self.aiConfig = aiConfig
         self.sentTodayByAccount = sentTodayByAccount
         self.revenueTodayVND = revenueTodayVND
+        self.fanpageConnection = fanpageConnection
+        self.jobIssues = jobIssues
     }
 
     public var followUpCount: Int {
@@ -156,6 +162,12 @@ public struct SGBusinessUIActions {
     public var onCheckProxy: ((String) async -> SGProxySummary?)?
     public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
     public var onCampaignRunningChanged: ((String, Bool) -> Void)?
+    public var onExportEncryptedBackup: ((String) async -> (Data?, String?))?
+    public var onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))?
+    public var onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)?
+    public var onSaveFanpageConnection: ((String, String) -> String?)?
+    public var onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))?
+    public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
 
     public init(
         onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil,
@@ -165,7 +177,13 @@ public struct SGBusinessUIActions {
         onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil,
         onCheckProxy: ((String) async -> SGProxySummary?)? = nil,
         onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
-        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil
+        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil,
+        onExportEncryptedBackup: ((String) async -> (Data?, String?))? = nil,
+        onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))? = nil,
+        onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)? = nil,
+        onSaveFanpageConnection: ((String, String) -> String?)? = nil,
+        onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
+        onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
         self.onFlagsChanged = onFlagsChanged
         self.onRulesChanged = onRulesChanged
@@ -175,6 +193,12 @@ public struct SGBusinessUIActions {
         self.onCheckProxy = onCheckProxy
         self.onCreateCampaign = onCreateCampaign
         self.onCampaignRunningChanged = onCampaignRunningChanged
+        self.onExportEncryptedBackup = onExportEncryptedBackup
+        self.onPreviewEncryptedBackup = onPreviewEncryptedBackup
+        self.onRestoreEncryptedBackup = onRestoreEncryptedBackup
+        self.onSaveFanpageConnection = onSaveFanpageConnection
+        self.onConnectFanpage = onConnectFanpage
+        self.onResolveJobIssue = onResolveJobIssue
     }
 }
 
@@ -263,6 +287,24 @@ public struct SGBusinessSuiteHomeView: View {
                         title: "Chiến dịch & Báo cáo",
                         value: data.campaigns.contains(where: \.isRunning) ? "Đang chạy" : nil
                     )
+                }
+            }
+
+            Section("Vận hành") {
+                NavigationLink {
+                    SGFanpageConnectionView(summary: data.fanpageConnection, onSave: actions.onSaveFanpageConnection, onConnect: actions.onConnectFanpage)
+                } label: {
+                    SGMenuRow(systemImage: "f.square.fill", color: Color(red: 0.09, green: 0.47, blue: 0.95), title: "Kết nối Fanpage", value: data.fanpageConnection.state.title)
+                }
+                NavigationLink {
+                    SGJobIssuesView(jobs: data.jobIssues, onResolve: actions.onResolveJobIssue)
+                } label: {
+                    SGMenuRow(systemImage: "exclamationmark.triangle.fill", color: .orange, title: "Tác vụ cần xử lý", value: data.jobIssues.isEmpty ? "Không có lỗi" : "\(data.jobIssues.count) tác vụ")
+                }
+                NavigationLink {
+                    SGEncryptedBackupView(onExport: actions.onExportEncryptedBackup, onPreview: actions.onPreviewEncryptedBackup, onRestore: actions.onRestoreEncryptedBackup)
+                } label: {
+                    SGMenuRow(systemImage: "lock.shield.fill", color: .indigo, title: "Sao lưu mã hoá", value: nil)
                 }
             }
 
@@ -906,6 +948,12 @@ public struct SGCampaignsView: View {
     public let accountNames: [String]
     public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
     public var onCampaignRunningChanged: ((String, Bool) -> Void)?
+    public var onExportEncryptedBackup: ((String) async -> (Data?, String?))?
+    public var onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))?
+    public var onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)?
+    public var onSaveFanpageConnection: ((String, String) -> String?)?
+    public var onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))?
+    public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
     @State private var showingCreate = false
     @State private var errorMessage: String?
 
@@ -914,13 +962,25 @@ public struct SGCampaignsView: View {
         revenueTodayVND: Int = 0,
         accountNames: [String] = [],
         onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
-        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil
+        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil,
+        onExportEncryptedBackup: ((String) async -> (Data?, String?))? = nil,
+        onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))? = nil,
+        onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)? = nil,
+        onSaveFanpageConnection: ((String, String) -> String?)? = nil,
+        onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
+        onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
         _campaigns = State(initialValue: campaigns)
         self.revenueTodayVND = revenueTodayVND
         self.accountNames = accountNames
         self.onCreateCampaign = onCreateCampaign
         self.onCampaignRunningChanged = onCampaignRunningChanged
+        self.onExportEncryptedBackup = onExportEncryptedBackup
+        self.onPreviewEncryptedBackup = onPreviewEncryptedBackup
+        self.onRestoreEncryptedBackup = onRestoreEncryptedBackup
+        self.onSaveFanpageConnection = onSaveFanpageConnection
+        self.onConnectFanpage = onConnectFanpage
+        self.onResolveJobIssue = onResolveJobIssue
     }
 
     public var body: some View {

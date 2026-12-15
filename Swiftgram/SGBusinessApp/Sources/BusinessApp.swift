@@ -72,8 +72,20 @@ public final class SGBusinessApp {
                     exitIP: health.exitIP,
                     accountNames: []
                 )
-            }
+            },
+            fanpageConnection: fanpageConnectionSummary(),
+            jobIssues: sqliteStore.jobs(account: nil, state: .unknown) + sqliteStore.jobs(account: nil, state: .deadLetter)
         )
+    }
+
+    public func fanpageConnectionSummary() -> SGFanpageConnectionSummary {
+        let relay = defaults.string(forKey: "sg.business.fanpage.relay-url") ?? ""
+        let appID = defaults.string(forKey: "sg.business.fanpage.app-id") ?? ""
+        let pageName = defaults.string(forKey: "sg.business.fanpage.page-name")
+        let stateRaw = defaults.string(forKey: "sg.business.fanpage.state") ?? ""
+        let state = SGFanpageConnectionState(rawValue: stateRaw)
+            ?? ((relay.isEmpty || appID.isEmpty) ? .notConfigured : .readyToConnect)
+        return SGFanpageConnectionSummary(relayURL: relay, appID: appID, state: state, pageName: pageName)
     }
 
     public func uiActions() -> SGBusinessUIActions {
@@ -117,6 +129,100 @@ public final class SGBusinessApp {
             },
             onCampaignRunningChanged: { [weak self] id, running in
                 self?.defaults.set(running, forKey: "sg.business.campaign-running.\(id)")
+            },
+            onExportEncryptedBackup: { [weak self] password in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng để xuất sao lưu.") }
+                let backup = SGBusinessBackup(
+                    exportedAt: Date(),
+                    accounts: self.coordinator.store.allAccounts(),
+                    customers: self.coordinator.store.allCustomers(),
+                    flags: self.coordinator.flags
+                )
+                do {
+                    return (try await Task.detached(priority: .userInitiated) {
+                        try backup.encryptedExport(password: password)
+                    }.value, nil)
+                } catch {
+                    return (nil, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                }
+            },
+            onPreviewEncryptedBackup: { data, password in
+                do {
+                    return (try await Task.detached(priority: .userInitiated) {
+                        try SGBusinessBackup.previewEncrypted(data, password: password)
+                    }.value, nil)
+                } catch {
+                    return (nil, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                }
+            },
+            onRestoreEncryptedBackup: { [weak self] backup in
+                guard let self else { return "Ứng dụng chưa sẵn sàng để khôi phục." }
+                for account in backup.accounts { self.coordinator.store.upsertAccount(account) }
+                for customer in backup.customers { self.coordinator.store.upsertCustomer(customer) }
+                self.flags = backup.flags
+                self.persist()
+                return nil
+            },
+            onSaveFanpageConnection: { [weak self] relayURL, appID in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                self.defaults.set(relayURL, forKey: "sg.business.fanpage.relay-url")
+                self.defaults.set(appID, forKey: "sg.business.fanpage.app-id")
+                if self.defaults.string(forKey: "sg.business.fanpage.state") == nil {
+                    self.defaults.set(SGFanpageConnectionState.readyToConnect.rawValue, forKey: "sg.business.fanpage.state")
+                }
+                return nil
+            },
+            onConnectFanpage: { [weak self] in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                var summary = self.fanpageConnectionSummary()
+                guard let relay = URL(string: summary.relayURL), relay.scheme == "https", !summary.appID.isEmpty else {
+                    return (summary, "Lưu địa chỉ relay https và Meta App ID trước khi kết nối.")
+                }
+                let state = SGFBOAuth.makeState()
+                self.defaults.set(state, forKey: "sg.business.fanpage.oauth-state")
+                summary.state = .readyToConnect
+                summary.detail = "Đã sẵn sàng mở đăng nhập Facebook qua relay."
+                self.defaults.set(summary.state.rawValue, forKey: "sg.business.fanpage.state")
+                return (summary, "Cấu hình đã sẵn sàng. Màn đăng nhập Facebook sẽ mở khi relay trả địa chỉ callback; chưa đánh dấu đã kết nối để tránh báo sai.")
+            },
+            onResolveJobIssue: { [weak self] jobID, resolution in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                let issues = self.sqliteStore.jobs(account: nil, state: .unknown)
+                    + self.sqliteStore.jobs(account: nil, state: .deadLetter)
+                guard var job = issues.first(where: { $0.id == jobID }) else {
+                    return "Tác vụ không còn trong danh sách cần xử lý."
+                }
+                switch resolution {
+                case .markSent:
+                    guard job.transition(to: .succeeded) else { return "Tác vụ này không đánh dấu đã gửi được." }
+                    job.updatedAt = Date()
+                    self.sqliteStore.upsertJob(job)
+                case .markFailed:
+                    guard job.transition(to: .failed) else { return "Tác vụ này không đánh dấu chưa gửi được." }
+                    job.updatedAt = Date()
+                    self.sqliteStore.upsertJob(job)
+                case .requeue:
+                    guard let payload = job.payload else {
+                        return "Tác vụ cũ thiếu nội dung nên không xếp gửi lại tự động được."
+                    }
+                    let retry = SGJob(
+                        idempotencyKey: "\(job.idempotencyKey)#manual-\(UUID().uuidString)",
+                        account: job.account,
+                        conversation: job.conversation,
+                        priority: job.priority,
+                        state: .queued,
+                        createdAt: Date(),
+                        payload: payload,
+                        maxAttempts: job.maxAttempts
+                    )
+                    guard self.sqliteStore.enqueueJob(retry) else {
+                        return "Không xếp lại được tác vụ."
+                    }
+                    self.sqliteStore.deleteJob(id: job.id)
+                case .delete:
+                    self.sqliteStore.deleteJob(id: job.id)
+                }
+                return nil
             }
         )
     }
