@@ -151,4 +151,59 @@ final class ZaloWebClientTests: XCTestCase {
         XCTAssertEqual(client.consecutiveSendFailures, 0)
         XCTAssertFalse(client.isCircuitOpen(now: now.addingTimeInterval(60 + 30 * 60 + 2)))
     }
+
+    /// Restart app (client mới, cùng safety store): dedupe, trần lần thử,
+    /// spacing và circuit breaker đều không reset.
+    func testSafetyStateSurvivesRestart() async {
+        let safety = SGInMemorySafetyStateStore()
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let now = Date()
+        func authorized() -> SGZaloWebClient {
+            let client = SGZaloWebClient(
+                accountKey: accountKey,
+                rateLimiter: SGRateLimiter(perMinute: 100, perDay: 100),
+                safetyStore: safety)
+            _ = client.apply(.qrIssued(payload: "x", expiresAt: now.addingTimeInterval(3600)), now: now)
+            _ = client.apply(.authorized(remoteAccountID: "zalo-1"), now: now)
+            return client
+        }
+        let raw = SGZaloRawMessage(
+            messageID: "m1", conversationID: "c1", senderID: "u1",
+            senderName: "Hằng", text: "hi", timestamp: now)
+
+        let first = authorized()
+        XCTAssertNotNil(first.normalize(raw))
+        let failing = StubTransport(sendResult: .failure(SGZaloTransportError.rejected("no")))
+        for i in 0..<3 {
+            _ = first.enqueueSend(
+                conversationID: "c1", text: "Tin \(i)",
+                idempotencyKey: "cb\(i)", now: now)
+            let job = await first.processNext(
+                transport: failing,
+                now: now.addingTimeInterval(Double(i) * 30), jitterUnit: 0)
+            XCTAssertEqual(job?.state, .failed)
+        }
+        XCTAssertTrue(first.isCircuitOpen(now: now.addingTimeInterval(90)))
+
+        let restarted = authorized()
+        XCTAssertNil(restarted.normalize(raw)) // dedupe còn nhớ
+        XCTAssertEqual(restarted.consecutiveSendFailures, 3)
+        XCTAssertTrue(restarted.isCircuitOpen(now: now.addingTimeInterval(90)))
+        XCTAssertEqual(restarted.rateLimiter.sentToday(account: accountKey, now: now), 3)
+        XCTAssertNotNil(restarted.nextAllowedSendAt)
+        // Circuit còn mở sau restart: không gửi được dù hàng đợi có tin.
+        _ = restarted.enqueueSend(
+            conversationID: "c1", text: "Tin nữa", idempotencyKey: "cb3", now: now)
+        let blocked = await restarted.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(120), jitterUnit: 0)
+        XCTAssertNil(blocked)
+        // Hết 30 phút circuit: gửi lại được và bộ đếm reset bền vững.
+        let resumed = await restarted.processNext(
+            transport: StubTransport(),
+            now: now.addingTimeInterval(60 + 30 * 60 + 1), jitterUnit: 0)
+        XCTAssertEqual(resumed?.state, .succeeded)
+        let again = authorized()
+        XCTAssertEqual(again.consecutiveSendFailures, 0)
+        XCTAssertFalse(again.isCircuitOpen(now: now.addingTimeInterval(60 + 30 * 60 + 2)))
+    }
 }

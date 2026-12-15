@@ -12,6 +12,7 @@ import TelegramPresentationData
 @available(iOS 14.0, *)
 public func sgBusinessSuiteController(
     data: SGBusinessHomeData = SGBusinessHomeData(),
+    actions: SGBusinessUIActions = SGBusinessUIActions(),
     presentationData: PresentationData? = nil
 ) -> ViewController {
     let theme = presentationData?.theme ?? (UITraitCollection.current.userInterfaceStyle == .dark ? defaultDarkColorPresentationTheme : defaultPresentationTheme)
@@ -29,7 +30,7 @@ public func sgBusinessSuiteController(
         legacyController: legacyController,
         manageSafeArea: true,
         content: {
-            SGBusinessSuiteRootView(data: data)
+            SGBusinessSuiteRootView(data: data, actions: actions)
         }
     )
     let controller = UIHostingController(rootView: swiftUIView, ignoreSafeArea: true)

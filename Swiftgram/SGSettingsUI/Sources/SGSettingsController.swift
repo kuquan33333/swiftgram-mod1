@@ -821,7 +821,7 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
                 pushControllerImpl?(sgDeletedMessagesLogController(context: context))
             // MARK: Swiftgram Muse
             case .businessSuite:
-                pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData()))
+                pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions()))
             case .contentSettings:
                 let _ = (getSGSettingsURL(context: context) |> deliverOnMainQueue).start(next: { [weak context] url in
                     guard let strongContext = context else {

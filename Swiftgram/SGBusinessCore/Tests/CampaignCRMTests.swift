@@ -68,4 +68,53 @@ final class CampaignCRMTests: XCTestCase {
         coordinator.flags.killSwitch = true
         XCTAssertFalse(coordinator.enqueueReply(account: account, conversation: conversation, idempotencyKey: "r2", priority: .customerWaiting, now: now))
     }
+
+    /// Restart app (coordinator mới, cùng safety store): dedupe, trần gửi
+    /// và takeover đều không được reset.
+    func testCoordinatorSafetyStateSurvivesRestart() {
+        let now = Date()
+        let safety = SGInMemorySafetyStateStore()
+        let store = SGInMemoryBusinessStore()
+        store.upsertAccount(SGBusinessAccount(key: account, displayName: "Shop"))
+        let flags = SGFeatureFlags(automation: true, aiAutoReply: true, zalo: true)
+        let conversation = SGConversationKey(account: account, remoteConversationID: "u1")
+        let event = SGInboundEvent(
+            message: SGMessageKey(conversation: conversation, remoteMessageID: "m1"),
+            senderID: "u1", text: "hi", receivedAt: now
+        )
+        let summary = SGConversationSummary(key: conversation, title: "U1", lastMessageAt: now, unreadCount: 1)
+
+        let first = SGBusinessCoordinator(flags: flags, store: store, safetyStore: safety)
+        XCTAssertEqual(first.handleInbound(event: event, summary: summary, customer: nil, now: now), .aiReply)
+        // Chạm trần mặc định 6/phút.
+        for i in 0..<6 {
+            XCTAssertTrue(first.enqueueReply(
+                account: account, conversation: conversation,
+                idempotencyKey: "r\(i)", priority: .automation, now: now))
+        }
+        XCTAssertFalse(first.enqueueReply(
+            account: account, conversation: conversation,
+            idempotencyKey: "r6", priority: .automation, now: now))
+        first.recordManualReply(conversation: conversation, at: now)
+
+        // "Restart": coordinator mới hoàn toàn, chỉ dùng chung safety store.
+        let restarted = SGBusinessCoordinator(flags: flags, store: store, safetyStore: safety)
+        XCTAssertEqual(
+            restarted.handleInbound(event: event, summary: summary, customer: nil, now: now),
+            .ignore(reason: "duplicate"))
+        XCTAssertFalse(restarted.enqueueReply(
+            account: account, conversation: conversation,
+            idempotencyKey: "r7", priority: .automation, now: now))
+        XCTAssertEqual(restarted.lastManualReplyAt(for: conversation), now)
+        // Tin mới trong cooldown takeover vẫn bị AI bỏ qua sau restart.
+        let event2 = SGInboundEvent(
+            message: SGMessageKey(conversation: conversation, remoteMessageID: "m2"),
+            senderID: "u1", text: "giá sao?", receivedAt: now.addingTimeInterval(60)
+        )
+        XCTAssertEqual(
+            restarted.handleInbound(
+                event: event2, summary: summary, customer: nil,
+                now: now.addingTimeInterval(60)),
+            .ignore(reason: "manual-takeover"))
+    }
 }

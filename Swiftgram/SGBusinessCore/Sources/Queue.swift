@@ -114,6 +114,16 @@ public struct SGDedupeRegistry: Sendable {
     }
 
     public func contains(_ key: String) -> Bool { seen.contains(key) }
+
+    public func snapshot() -> SGDedupeSnapshot {
+        SGDedupeSnapshot(keys: order)
+    }
+
+    /// Khôi phục sau restart; vượt trần thì bỏ khoá cũ nhất như lúc chạy.
+    public mutating func restore(_ snapshot: SGDedupeSnapshot) {
+        order = Array(snapshot.keys.suffix(capacity))
+        seen = Set(order)
+    }
 }
 
 /// Chọn tác vụ tiếp theo: đúng tài khoản, đã tới giờ, ưu tiên cao trước, cũ trước.

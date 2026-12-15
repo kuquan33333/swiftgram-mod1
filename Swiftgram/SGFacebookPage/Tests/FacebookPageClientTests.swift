@@ -108,4 +108,50 @@ final class FacebookPageClientTests: XCTestCase {
         let ok = await client.sendMessage(toPSID: "psid1", text: "hi", transport: StubTransport(), now: now)
         XCTAssertEqual(ok, .sent(messageID: "fb-m1"))
     }
+
+    /// Restart app (client mới, cùng safety store): cửa sổ 24h, dedupe,
+    /// private-replied và needsLogin đều còn nguyên.
+    func testSafetyStateSurvivesRestart() async {
+        let safety = SGInMemorySafetyStateStore()
+        let page = SGFacebookPage(
+            id: "page1", name: "Anh Khoi",
+            accountKey: SGAccountKey(platform: .facebookPage, localAccountID: "page1"))
+        let now = Date()
+        let raw = SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psid1", senderName: "Lan",
+            messageID: "m1", text: "hi", timestamp: now)
+
+        let first = SGFacebookPageClient(page: page, safetyStore: safety)
+        XCTAssertNotNil(first.normalize(raw))
+        let replied = await first.sendPrivateReply(
+            commentID: "cmt1", text: "hi", transport: StubTransport())
+        XCTAssertEqual(replied, .sent(messageID: "fb-pr1"))
+        let expired = await first.sendMessage(
+            toPSID: "psid1", text: "hi",
+            transport: FailingTransport(error: .tokenExpired), now: now)
+        XCTAssertEqual(expired, .needsLogin)
+
+        let restarted = SGFacebookPageClient(page: page, safetyStore: safety)
+        XCTAssertTrue(restarted.needsLogin)
+        XCTAssertTrue(restarted.hasPrivateReplied(commentID: "cmt1"))
+        XCTAssertNil(restarted.normalize(raw)) // dedupe còn nhớ
+        XCTAssertTrue(restarted.window(forPSID: "psid1").canReply(now: now.addingTimeInterval(3600)))
+        XCTAssertFalse(restarted.window(forPSID: "psid1").canReply(now: now.addingTimeInterval(25 * 3600)))
+        let blocked = await restarted.sendPrivateReply(
+            commentID: "cmt1", text: "hi nữa", transport: StubTransport())
+        XCTAssertEqual(blocked, .needsLogin)
+
+        // Kết nối lại cũng persist: restart nữa vẫn gửi được, nhưng
+        // comment cũ vẫn khoá đúng một lần.
+        restarted.markReconnected()
+        let again = SGFacebookPageClient(page: page, safetyStore: safety)
+        XCTAssertFalse(again.needsLogin)
+        let second = await again.sendPrivateReply(
+            commentID: "cmt1", text: "hi nữa", transport: StubTransport())
+        XCTAssertEqual(second, .alreadyReplied)
+        let ok = await again.sendMessage(
+            toPSID: "psid1", text: "hi", transport: StubTransport(),
+            now: now.addingTimeInterval(3600))
+        XCTAssertEqual(ok, .sent(messageID: "fb-m1"))
+    }
 }

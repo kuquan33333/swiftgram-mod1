@@ -123,6 +123,24 @@ public struct SGRateLimiter: Sendable {
         (events[account] ?? []).filter { now.timeIntervalSince($0) < 24 * 60 * 60 }.count
     }
 
+    /// Ảnh chụp để persist; sự kiện quá 24 giờ bị loại ngay khi chụp.
+    public func snapshot(now: Date = Date()) -> SGRateLimiterSnapshot {
+        SGRateLimiterSnapshot(entries: events.compactMap { account, list in
+            let fresh = list.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+            return fresh.isEmpty ? nil : .init(account: account, events: fresh)
+        })
+    }
+
+    /// Khôi phục sau restart. Giữ nguyên cấu hình trần hiện tại
+    /// (`perMinute`/`perDay`), chỉ nạp lại lịch sử lần thử gửi.
+    public mutating func restore(_ snapshot: SGRateLimiterSnapshot, now: Date = Date()) {
+        events = [:]
+        for entry in snapshot.entries {
+            let fresh = entry.events.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+            if !fresh.isEmpty { events[entry.account] = fresh }
+        }
+    }
+
     private mutating func prune(account: SGAccountKey, now: Date) {
         events[account] = (events[account] ?? []).filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
     }

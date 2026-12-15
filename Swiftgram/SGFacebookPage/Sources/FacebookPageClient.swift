@@ -128,9 +128,47 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// Token hết hạn: dừng mọi gửi cho tới khi kết nối lại Page.
     public private(set) var needsLogin = false
     private let lock = NSLock()
+    /// Nơi persist cửa sổ 24h/dedupe/private-replied/needsLogin.
+    /// Tầng app truyền bản SQLite; nil thì chỉ giữ trong RAM như trước.
+    private let safetyStore: (any SGSafetyStateStore)?
 
-    public init(page: SGFacebookPage) {
+    private struct SafetySnapshot: Codable {
+        var windows: [String: Date] = [:]
+        var dedupeKeys: [String] = []
+        var privateRepliedCommentIDs: [String] = []
+        var needsLogin: Bool = false
+    }
+
+    private var safetyKey: String { "facebookPage.\(page.id).safety.v1" }
+
+    public init(page: SGFacebookPage, safetyStore: (any SGSafetyStateStore)? = nil) {
         self.page = page
+        self.safetyStore = safetyStore
+        restoreSafetyState()
+    }
+
+    private func restoreSafetyState() {
+        guard let snapshot = safetyStore?.safetyValue(SafetySnapshot.self, forKey: safetyKey)
+        else { return }
+        windows = snapshot.windows.mapValues { SGFBMessageWindow(lastUserMessageAt: $0) }
+        dedupe.restore(SGDedupeSnapshot(keys: snapshot.dedupeKeys))
+        privateRepliedCommentIDs = Set(snapshot.privateRepliedCommentIDs)
+        needsLogin = snapshot.needsLogin
+    }
+
+    /// Chụp trạng thái dưới lock, ghi ra ngoài lock để không giữ lock
+    /// trong lúc chờ SQLite.
+    private func persistSafetyState() {
+        guard let safetyStore else { return }
+        lock.lock()
+        let snapshot = SafetySnapshot(
+            windows: windows.compactMapValues { $0.lastUserMessageAt },
+            dedupeKeys: dedupe.snapshot().keys,
+            privateRepliedCommentIDs: Array(privateRepliedCommentIDs),
+            needsLogin: needsLogin
+        )
+        lock.unlock()
+        safetyStore.setSafetyValue(snapshot, forKey: safetyKey)
     }
 
     public func hasPrivateReplied(commentID: String) -> Bool {
@@ -140,8 +178,10 @@ public final class SGFacebookPageClient: @unchecked Sendable {
 
     /// Gọi sau khi OAuth/kết nối lại Page thành công để mở gửi trở lại.
     public func markReconnected() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         needsLogin = false
+        lock.unlock()
+        persistSafetyState()
     }
 
     private var isNeedsLogin: Bool {
@@ -150,24 +190,35 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     }
 
     private func claimPrivateReply(commentID: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if needsLogin { return false }
+        lock.lock()
+        if needsLogin { lock.unlock(); return false }
         if privateRepliedCommentIDs.contains(commentID) || privateReplyInFlight.contains(commentID) {
+            lock.unlock()
             return false
         }
         privateReplyInFlight.insert(commentID)
+        // Khoá comment ngay từ lúc chiếm quyền và persist trước khi gửi:
+        // app chết giữa chừng thì kết quả coi như không rõ, không gửi lần hai.
+        // Chỉ khi transport báo rejected chắc chắn chưa gửi mới mở khoá lại.
+        privateRepliedCommentIDs.insert(commentID)
+        lock.unlock()
+        persistSafetyState()
         return true
     }
 
     private func finishPrivateReply(commentID: String, markReplied: Bool) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         privateReplyInFlight.remove(commentID)
-        if markReplied { privateRepliedCommentIDs.insert(commentID) }
+        if !markReplied { privateRepliedCommentIDs.remove(commentID) }
+        lock.unlock()
+        persistSafetyState()
     }
 
     private func markNeedsLogin() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         needsLogin = true
+        lock.unlock()
+        persistSafetyState()
     }
 
     public func window(forPSID psid: String) -> SGFBMessageWindow {
@@ -188,6 +239,9 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         }
         lock.unlock()
         guard isNew else { return nil }
+        // Cửa sổ 24h + dedupe phải sống qua restart: mất cửa sổ là chặn
+        // nhầm khách còn hạn, mất dedupe là trả lời trùng sự kiện cũ.
+        persistSafetyState()
 
         let conversationKey = SGConversationKey(account: page.accountKey, remoteConversationID: raw.senderPSID)
         let event = SGInboundEvent(

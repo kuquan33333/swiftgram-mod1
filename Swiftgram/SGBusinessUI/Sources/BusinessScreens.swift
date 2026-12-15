@@ -1,5 +1,6 @@
 import SwiftUI
 import SGBusinessCore
+import SGAIEngine
 
 // MARK: - Dữ liệu truyền vào
 
@@ -102,6 +103,7 @@ public struct SGBusinessHomeData: Sendable {
     public var campaigns: [SGCampaignSummary]
     public var rules: [SGKeywordRule]
     public var ai: SGAiSummary
+    public var aiConfig: SGAIConfig?
     public var sentTodayByAccount: [String: Int]
     public var revenueTodayVND: Int
 
@@ -113,6 +115,7 @@ public struct SGBusinessHomeData: Sendable {
         campaigns: [SGCampaignSummary] = [],
         rules: [SGKeywordRule] = [],
         ai: SGAiSummary = SGAiSummary(),
+        aiConfig: SGAIConfig? = nil,
         sentTodayByAccount: [String: Int] = [:],
         revenueTodayVND: Int = 0
     ) {
@@ -123,6 +126,7 @@ public struct SGBusinessHomeData: Sendable {
         self.campaigns = campaigns
         self.rules = rules
         self.ai = ai
+        self.aiConfig = aiConfig
         self.sentTodayByAccount = sentTodayByAccount
         self.revenueTodayVND = revenueTodayVND
     }
@@ -140,20 +144,78 @@ public struct SGBusinessHomeData: Sendable {
     }
 }
 
+
+/// Callback thao tác thật do tầng app/storage cung cấp. View cập nhật lạc quan
+/// rồi gọi callback để lưu; callback nil thì hiện lỗi rõ, không giả vờ đã lưu.
+public struct SGBusinessUIActions {
+    public var onFlagsChanged: ((SGFeatureFlags) -> Void)?
+    public var onRulesChanged: (([SGKeywordRule]) -> Void)?
+    public var onAIConfigSaved: ((SGAIConfig, String) -> Void)?
+    public var onUpsertCustomer: ((SGCustomer) -> Void)?
+    public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
+    public var onCheckProxy: ((String) async -> SGProxySummary?)?
+    public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
+    public var onCampaignRunningChanged: ((String, Bool) -> Void)?
+
+    public init(
+        onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil,
+        onRulesChanged: (([SGKeywordRule]) -> Void)? = nil,
+        onAIConfigSaved: ((SGAIConfig, String) -> Void)? = nil,
+        onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
+        onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil,
+        onCheckProxy: ((String) async -> SGProxySummary?)? = nil,
+        onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
+        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil
+    ) {
+        self.onFlagsChanged = onFlagsChanged
+        self.onRulesChanged = onRulesChanged
+        self.onAIConfigSaved = onAIConfigSaved
+        self.onUpsertCustomer = onUpsertCustomer
+        self.onAccountEnabledChanged = onAccountEnabledChanged
+        self.onCheckProxy = onCheckProxy
+        self.onCreateCampaign = onCreateCampaign
+        self.onCampaignRunningChanged = onCampaignRunningChanged
+    }
+}
+
+struct SGEmptyState: View {
+    let systemImage: String
+    let title: String
+    let message: String
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: systemImage).font(.title2).foregroundColor(.secondary)
+            Text(title).font(.headline)
+            Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 16)
+    }
+}
+
+struct SGErrorBanner: View {
+    let message: String
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline).foregroundColor(.orange)
+    }
+}
+
 // MARK: - Trang chủ Business Suite (mở từ Cài đặt)
 
 public struct SGBusinessSuiteHomeView: View {
     public let data: SGBusinessHomeData
+    public let actions: SGBusinessUIActions
 
-    public init(data: SGBusinessHomeData) {
+    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions()) {
         self.data = data
+        self.actions = actions
     }
 
     public var body: some View {
         List {
             Section("Business Suite") {
                 NavigationLink {
-                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND)
+                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, onUpsertCustomer: actions.onUpsertCustomer)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.2.fill",
@@ -163,7 +225,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGAutomationView(flags: data.flags, rules: data.rules, ai: data.ai)
+                    SGAutomationView(flags: data.flags, rules: data.rules, ai: data.ai, aiConfig: data.aiConfig, onFlagsChanged: actions.onFlagsChanged, onRulesChanged: actions.onRulesChanged, onAIConfigSaved: actions.onAIConfigSaved)
                 } label: {
                     SGMenuRow(
                         systemImage: "sparkles",
@@ -173,7 +235,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount)
+                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount, onAccountEnabledChanged: actions.onAccountEnabledChanged)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.crop.circle.badge.checkmark",
@@ -183,7 +245,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGProxyView(proxies: data.proxies)
+                    SGProxyView(proxies: data.proxies, onCheckProxy: actions.onCheckProxy)
                 } label: {
                     SGMenuRow(
                         systemImage: "network",
@@ -193,7 +255,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGCampaignsView(campaigns: data.campaigns, revenueTodayVND: data.revenueTodayVND)
+                    SGCampaignsView(campaigns: data.campaigns, revenueTodayVND: data.revenueTodayVND, accountNames: data.accounts.map(\.displayName), onCreateCampaign: actions.onCreateCampaign, onCampaignRunningChanged: actions.onCampaignRunningChanged)
                 } label: {
                     SGMenuRow(
                         systemImage: "megaphone.fill",
@@ -219,14 +281,16 @@ public struct SGBusinessSuiteHomeView: View {
 /// Bản bọc có điều hướng riêng, tiện cho xem trước và nhúng từ UIKit.
 public struct SGBusinessSuiteRootView: View {
     public let data: SGBusinessHomeData
+    public let actions: SGBusinessUIActions
 
-    public init(data: SGBusinessHomeData) {
+    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions()) {
         self.data = data
+        self.actions = actions
     }
 
     public var body: some View {
         NavigationView {
-            SGBusinessSuiteHomeView(data: data)
+            SGBusinessSuiteHomeView(data: data, actions: actions)
         }
         .navigationViewStyle(.stack)
     }
@@ -235,13 +299,18 @@ public struct SGBusinessSuiteRootView: View {
 // MARK: - CRM
 
 public struct SGCRMView: View {
-    public let customers: [SGCustomer]
+    @State private var customers: [SGCustomer]
     public let revenueTodayVND: Int
+    public var onUpsertCustomer: ((SGCustomer) -> Void)?
     @State private var searchText = ""
+    @State private var editingCustomer: SGCustomerEditItem?
+    @State private var showingAdd = false
+    @State private var errorMessage: String?
 
-    public init(customers: [SGCustomer], revenueTodayVND: Int = 0) {
-        self.customers = customers
+    public init(customers: [SGCustomer], revenueTodayVND: Int = 0, onUpsertCustomer: ((SGCustomer) -> Void)? = nil) {
+        _customers = State(initialValue: customers)
         self.revenueTodayVND = revenueTodayVND
+        self.onUpsertCustomer = onUpsertCustomer
     }
 
     private var filtered: [SGCustomer] {
@@ -257,6 +326,9 @@ public struct SGCRMView: View {
 
     public var body: some View {
         List {
+            if let errorMessage {
+                Section { SGErrorBanner(message: errorMessage) }
+            }
             Section {
                 HStack(spacing: 8) {
                     SGStageTile(title: "Mới", count: count(.new))
@@ -266,18 +338,20 @@ public struct SGCRMView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
             }
-
             Section("Khách hàng") {
-                if filtered.isEmpty {
-                    Text("Chưa có khách hàng nào.")
-                        .foregroundColor(.secondary)
+                if customers.isEmpty {
+                    SGEmptyState(systemImage: "person.2", title: "Chưa có khách hàng", message: "Bấm dấu + để thêm khách đầu tiên.")
+                } else if filtered.isEmpty {
+                    SGEmptyState(systemImage: "magnifyingglass", title: "Không tìm thấy", message: "Thử tên, số điện thoại hoặc nhãn khác.")
                 } else {
                     ForEach(filtered, id: \.id) { customer in
-                        SGCustomerRow(customer: customer)
+                        Button { editingCustomer = SGCustomerEditItem(customer: customer) } label: {
+                            SGCustomerRow(customer: customer)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
-
             Section("Hôm nay") {
                 SGValueRow(title: "Doanh thu", value: SGMoneyFormat.vnd(revenueTodayVND))
                 SGValueRow(title: "Khách VIP", value: "\(count(.vip))")
@@ -286,12 +360,119 @@ public struct SGCRMView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("CRM khách hàng")
         .searchable(text: $searchText, prompt: "Tìm tên, số điện thoại, nhãn")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showingAdd = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Thêm khách hàng")
+            }
+        }
+        .sheet(isPresented: $showingAdd) {
+            SGCustomerFormView(customer: nil) { save($0) }
+        }
+        .sheet(item: $editingCustomer) { item in
+            SGCustomerFormView(customer: item.customer) { save($0) }
+        }
+    }
+
+    private func save(_ customer: SGCustomer) {
+        guard let onUpsertCustomer else {
+            errorMessage = "Chưa nối lưu trữ CRM nên chưa lưu được khách."
+            return
+        }
+        errorMessage = nil
+        if let index = customers.firstIndex(where: { $0.id == customer.id }) {
+            customers[index] = customer
+        } else {
+            customers.append(customer)
+        }
+        onUpsertCustomer(customer)
     }
 
     private func count(_ stage: SGCrmStage) -> Int {
         customers.filter { $0.stage == stage }.count
     }
 }
+
+struct SGCustomerEditItem: Identifiable {
+    let customer: SGCustomer
+    var id: UUID { customer.id }
+}
+
+struct SGCustomerFormView: View {
+    let customer: SGCustomer?
+    let onSave: (SGCustomer) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var phone: String
+    @State private var tags: String
+    @State private var stage: SGCrmStage
+    @State private var optedOut: Bool
+    @State private var errorMessage: String?
+
+    init(customer: SGCustomer?, onSave: @escaping (SGCustomer) -> Void) {
+        self.customer = customer
+        self.onSave = onSave
+        _name = State(initialValue: customer?.displayName ?? "")
+        _phone = State(initialValue: customer?.phone ?? "")
+        _tags = State(initialValue: customer?.tags.joined(separator: ", ") ?? "")
+        _stage = State(initialValue: customer?.stage ?? .new)
+        _optedOut = State(initialValue: customer?.optedOut ?? false)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                if let errorMessage { SGErrorBanner(message: errorMessage) }
+                Section("Thông tin") {
+                    TextField("Tên khách hàng", text: $name)
+                    TextField("Số điện thoại", text: $phone)
+                        .keyboardType(.phonePad)
+                    TextField("Nhãn, cách nhau bằng dấu phẩy", text: $tags)
+                }
+                Section("Chăm sóc") {
+                    Picker("Giai đoạn", selection: $stage) {
+                        Text("Mới").tag(SGCrmStage.new)
+                        Text("Tiềm năng").tag(SGCrmStage.potential)
+                        Text("Đang tư vấn").tag(SGCrmStage.consulting)
+                        Text("Đang chốt").tag(SGCrmStage.closing)
+                        Text("Đã mua").tag(SGCrmStage.purchased)
+                        Text("VIP").tag(SGCrmStage.vip)
+                        Text("Ngừng chăm sóc").tag(SGCrmStage.dormant)
+                    }
+                    Toggle("Đã từ chối nhận tin", isOn: $optedOut)
+                }
+            }
+            .navigationTitle(customer == nil ? "Thêm khách" : "Sửa khách")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Huỷ") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") { save() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func save() {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            errorMessage = "Nhập tên khách hàng trước khi lưu."
+            return
+        }
+        var value = customer ?? SGCustomer(displayName: cleanName)
+        value.displayName = cleanName
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.phone = cleanPhone.isEmpty ? nil : cleanPhone
+        value.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        value.stage = stage
+        value.optedOut = optedOut
+        onSave(value)
+        dismiss()
+    }
+}
+
 
 // MARK: - Tự động hoá & AI
 
@@ -300,17 +481,40 @@ public struct SGAutomationView: View {
     @State private var rules: [SGKeywordRule]
     public let ai: SGAiSummary
     public var onFlagsChanged: ((SGFeatureFlags) -> Void)?
+    public var onRulesChanged: (([SGKeywordRule]) -> Void)?
+    public var onAIConfigSaved: ((SGAIConfig, String) -> Void)?
+    @State private var provider: SGAIProviderKind
+    @State private var model: String
+    @State private var endpoint: String
+    @State private var apiKey = ""
+    @State private var personaName: String
+    @State private var shopName: String
+    @State private var availableModels: [String] = []
+    @State private var isTestingAI = false
+    @State private var aiStatus: String?
+    @State private var aiError: String?
+    @State private var showingAddRule = false
 
     public init(
         flags: SGFeatureFlags,
         rules: [SGKeywordRule] = [],
         ai: SGAiSummary = SGAiSummary(),
-        onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil
+        aiConfig: SGAIConfig? = nil,
+        onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil,
+        onRulesChanged: (([SGKeywordRule]) -> Void)? = nil,
+        onAIConfigSaved: ((SGAIConfig, String) -> Void)? = nil
     ) {
         _flags = State(initialValue: flags)
         _rules = State(initialValue: rules)
         self.ai = ai
         self.onFlagsChanged = onFlagsChanged
+        self.onRulesChanged = onRulesChanged
+        self.onAIConfigSaved = onAIConfigSaved
+        _provider = State(initialValue: aiConfig?.provider ?? .openAI)
+        _model = State(initialValue: aiConfig?.model ?? ai.modelName)
+        _endpoint = State(initialValue: aiConfig?.endpoint ?? "")
+        _personaName = State(initialValue: aiConfig?.personaName ?? "")
+        _shopName = State(initialValue: aiConfig?.shopName ?? "")
     }
 
     public var body: some View {
@@ -327,7 +531,6 @@ public struct SGAutomationView: View {
                         .foregroundColor(.secondary)
                 }
                 .padding(.vertical, 4)
-
                 Toggle("Tự động hoá", isOn: binding(\.automation))
                 Toggle("AI tự trả lời", isOn: binding(\.aiAutoReply))
                 Toggle("Dừng khẩn cấp", isOn: binding(\.killSwitch))
@@ -336,11 +539,10 @@ public struct SGAutomationView: View {
 
             Section("Luật trả lời") {
                 if rules.isEmpty {
-                    Text("Chưa có luật nào. Thêm luật hỏi giá, ship, bảo hành…")
-                        .foregroundColor(.secondary)
+                    SGEmptyState(systemImage: "text.bubble", title: "Chưa có luật nào", message: "Thêm luật hỏi giá, ship, bảo hành để trả lời cố định.")
                 } else {
                     ForEach(rules.indices, id: \.self) { index in
-                        Toggle(isOn: $rules[index].enabled) {
+                        Toggle(isOn: ruleBinding(index)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rules[index].keywords.joined(separator: ", "))
                                 Text(rules[index].replyTemplate)
@@ -351,18 +553,123 @@ public struct SGAutomationView: View {
                         }
                     }
                 }
+                Button {
+                    showingAddRule = true
+                } label: {
+                    Label("Thêm luật", systemImage: "plus.circle.fill")
+                }
             }
 
             Section("Kết nối AI") {
-                SGValueRow(title: "Nhà cung cấp", value: ai.providerName)
-                if !ai.modelName.isEmpty {
-                    SGValueRow(title: "Model", value: ai.modelName)
+                Picker("Nhà cung cấp", selection: $provider) {
+                    Text("OpenAI").tag(SGAIProviderKind.openAI)
+                    Text("Gemini").tag(SGAIProviderKind.gemini)
+                    Text("OpenRouter").tag(SGAIProviderKind.openRouter)
+                    Text("DeepSeek").tag(SGAIProviderKind.deepSeek)
+                    Text("Claude").tag(SGAIProviderKind.claude)
+                    Text("Tuỳ chỉnh / 9Router").tag(SGAIProviderKind.custom)
                 }
-                SGValueRow(title: "Trạng thái", value: ai.isConnected ? "Đã kết nối" : "Chưa kết nối")
+                if provider == .custom {
+                    TextField("Địa chỉ API https://…", text: $endpoint)
+                        .keyboardType(.URL)
+                        .autocapitalization(.none)
+                }
+                SecureField("API key", text: $apiKey)
+                    .autocapitalization(.none)
+                if availableModels.isEmpty {
+                    TextField("Model, để trống để tự nhận", text: $model)
+                        .autocapitalization(.none)
+                } else {
+                    Picker("Model", selection: $model) {
+                        ForEach(availableModels, id: \.self) { item in
+                            Text(item).tag(item)
+                        }
+                    }
+                }
+                TextField("Tên nhân viên AI", text: $personaName)
+                TextField("Tên shop", text: $shopName)
+                Button {
+                    testAI()
+                } label: {
+                    HStack {
+                        if isTestingAI { ProgressView() }
+                        Text(isTestingAI ? "Đang kiểm tra…" : "Kiểm tra kết nối AI")
+                    }
+                }
+                .disabled(isTestingAI)
+                Button("Lưu cấu hình AI") { saveAI() }
+                if let aiStatus {
+                    Label(aiStatus, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline).foregroundColor(.green)
+                }
+                if let aiError {
+                    SGErrorBanner(message: aiError)
+                }
+                SGValueRow(title: "Trạng thái đã lưu", value: ai.isConnected ? "Đã kết nối" : "Chưa kết nối")
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Tự động hoá & AI")
+        .sheet(isPresented: $showingAddRule) {
+            SGKeywordRuleFormView { rule in
+                rules.append(rule)
+                onRulesChanged?(rules)
+            }
+        }
+    }
+
+    private func currentConfig() -> SGAIConfig {
+        SGAIConfig(
+            provider: provider,
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            endpoint: provider == .custom && !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? endpoint.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            personaName: personaName.trimmingCharacters(in: .whitespacesAndNewlines),
+            shopName: shopName.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private func testAI() {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            aiStatus = nil
+            aiError = "Nhập API key trước khi kiểm tra kết nối."
+            return
+        }
+        isTestingAI = true
+        aiStatus = nil
+        aiError = nil
+        let config = currentConfig()
+        Task {
+            let result = await SGAIHTTPTransport(apiKey: key).testConnection(config: config)
+            await MainActor.run {
+                isTestingAI = false
+                availableModels = result.availableChatModels
+                if result.isSuccess {
+                    if let selected = result.selectedModel { model = selected }
+                    aiStatus = "Kết nối thành công · \(result.latencyMs) ms"
+                    aiError = nil
+                } else {
+                    aiStatus = nil
+                    aiError = result.errorMessage ?? "Không kết nối được nhà cung cấp AI."
+                }
+            }
+        }
+    }
+
+    private func saveAI() {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            aiError = "Nhập API key trước khi lưu cấu hình AI."
+            return
+        }
+        guard let onAIConfigSaved else {
+            aiError = "Chưa nối lưu cấu hình AI nên chưa lưu được."
+            return
+        }
+        onAIConfigSaved(currentConfig(), key)
+        aiStatus = "Đã gửi cấu hình để lưu vào Keychain."
+        aiError = nil
     }
 
     private func binding(_ keyPath: WritableKeyPath<SGFeatureFlags, Bool>) -> Binding<Bool> {
@@ -374,17 +681,71 @@ public struct SGAutomationView: View {
             }
         )
     }
+
+    private func ruleBinding(_ index: Int) -> Binding<Bool> {
+        Binding(
+            get: { rules.indices.contains(index) ? rules[index].enabled : false },
+            set: { newValue in
+                guard rules.indices.contains(index) else { return }
+                rules[index].enabled = newValue
+                onRulesChanged?(rules)
+            }
+        )
+    }
 }
+
+struct SGKeywordRuleFormView: View {
+    let onSave: (SGKeywordRule) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var keywords = ""
+    @State private var reply = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationView {
+            Form {
+                if let errorMessage { SGErrorBanner(message: errorMessage) }
+                Section("Khi khách nhắn chứa") {
+                    TextField("Ví dụ: giá, bao nhiêu", text: $keywords)
+                }
+                Section("Trả lời cố định") {
+                    TextEditor(text: $reply).frame(minHeight: 100)
+                }
+            }
+            .navigationTitle("Thêm luật")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        let words = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !words.isEmpty, !text.isEmpty else {
+                            errorMessage = "Nhập từ khoá và nội dung trả lời."
+                            return
+                        }
+                        onSave(SGKeywordRule(id: UUID().uuidString, keywords: words, replyTemplate: text))
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 
 // MARK: - Tài khoản
 
 public struct SGAccountsView: View {
-    public let accounts: [SGBusinessAccount]
+    @State private var accounts: [SGBusinessAccount]
     public let sentTodayByAccount: [String: Int]
+    public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
+    @State private var errorMessage: String?
 
-    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:]) {
-        self.accounts = accounts
+    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil) {
+        _accounts = State(initialValue: accounts)
         self.sentTodayByAccount = sentTodayByAccount
+        self.onAccountEnabledChanged = onAccountEnabledChanged
     }
 
     public var body: some View {
@@ -394,16 +755,26 @@ public struct SGAccountsView: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
             }
+            if let errorMessage {
+                Section { SGErrorBanner(message: errorMessage) }
+            }
             Section("Tài khoản") {
                 if accounts.isEmpty {
-                    Text("Chưa kết nối tài khoản Zalo/Facebook nào.")
-                        .foregroundColor(.secondary)
+                    SGEmptyState(systemImage: "person.crop.circle.badge.plus", title: "Chưa có tài khoản", message: "Kết nối Zalo/Facebook để nick xuất hiện tại đây.")
                 } else {
-                    ForEach(accounts, id: \.key.description) { account in
-                        SGAccountRow(
-                            account: account,
-                            sentToday: sentTodayByAccount[account.key.description] ?? 0
-                        )
+                    ForEach(accounts.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 8) {
+                            SGAccountRow(
+                                account: accounts[index],
+                                sentToday: sentTodayByAccount[accounts[index].key.description] ?? 0
+                            )
+                            if accounts[index].state == .active || accounts[index].state == .paused {
+                                Toggle("Cho nick hoạt động", isOn: accountBinding(index))
+                            } else {
+                                Text("Nick đang ở trạng thái cần xử lý nên chưa bật/tắt tại đây được.")
+                                    .font(.caption).foregroundColor(.orange)
+                            }
+                        }
                     }
                 }
             }
@@ -411,15 +782,36 @@ public struct SGAccountsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Tài khoản")
     }
+
+    private func accountBinding(_ index: Int) -> Binding<Bool> {
+        Binding(
+            get: { accounts.indices.contains(index) && accounts[index].state == .active },
+            set: { enabled in
+                guard accounts.indices.contains(index) else { return }
+                guard let onAccountEnabledChanged else {
+                    errorMessage = "Chưa nối lưu trạng thái nick nên chưa đổi được."
+                    return
+                }
+                errorMessage = nil
+                accounts[index].state = enabled ? .active : .paused
+                onAccountEnabledChanged(accounts[index], enabled)
+            }
+        )
+    }
 }
+
 
 // MARK: - Proxy
 
 public struct SGProxyView: View {
-    public let proxies: [SGProxySummary]
+    @State private var proxies: [SGProxySummary]
+    public var onCheckProxy: ((String) async -> SGProxySummary?)?
+    @State private var checkingIDs: Set<String> = []
+    @State private var errorMessage: String?
 
-    public init(proxies: [SGProxySummary]) {
-        self.proxies = proxies
+    public init(proxies: [SGProxySummary], onCheckProxy: ((String) async -> SGProxySummary?)? = nil) {
+        _proxies = State(initialValue: proxies)
+        self.onCheckProxy = onCheckProxy
     }
 
     public var body: some View {
@@ -429,28 +821,39 @@ public struct SGProxyView: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
             }
+            if let errorMessage {
+                Section { SGErrorBanner(message: errorMessage) }
+            }
             Section("Proxy") {
                 if proxies.isEmpty {
-                    Text("Chưa có proxy nào.")
-                        .foregroundColor(.secondary)
+                    SGEmptyState(systemImage: "network", title: "Chưa có proxy", message: "Thêm proxy và gắn cho từng nick trước khi chạy automation.")
                 } else {
-                    ForEach(proxies) { proxy in
-                        VStack(alignment: .leading, spacing: 4) {
+                    ForEach(proxies.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(proxy.name).font(.headline)
+                                Text(proxies[index].name).font(.headline)
                                 Spacer()
-                                Text(proxy.isHealthy ? "Ổn định" : "Lỗi")
+                                Text(proxies[index].isHealthy ? "Ổn định" : "Lỗi")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(proxy.isHealthy ? .green : .orange)
+                                    .foregroundColor(proxies[index].isHealthy ? .green : .orange)
                             }
-                            Text(detail(proxy))
+                            Text(detail(proxies[index]))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            if !proxy.accountNames.isEmpty {
-                                Text("Đang dùng: \(proxy.accountNames.joined(separator: ", "))")
+                            if !proxies[index].accountNames.isEmpty {
+                                Text("Đang dùng: \(proxies[index].accountNames.joined(separator: ", "))")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
+                            Button {
+                                check(index)
+                            } label: {
+                                HStack {
+                                    if checkingIDs.contains(proxies[index].id) { ProgressView() }
+                                    Text(checkingIDs.contains(proxies[index].id) ? "Đang kiểm tra…" : "Kiểm tra proxy")
+                                }
+                            }
+                            .disabled(checkingIDs.contains(proxies[index].id))
                         }
                         .padding(.vertical, 2)
                     }
@@ -461,6 +864,31 @@ public struct SGProxyView: View {
         .navigationTitle("Proxy")
     }
 
+    private func check(_ index: Int) {
+        guard proxies.indices.contains(index) else { return }
+        guard let onCheckProxy else {
+            errorMessage = "Chưa nối kiểm tra proxy thật nên chưa kiểm tra được."
+            return
+        }
+        let id = proxies[index].id
+        checkingIDs.insert(id)
+        errorMessage = nil
+        Task {
+            let updated = await onCheckProxy(id)
+            await MainActor.run {
+                checkingIDs.remove(id)
+                if let updated, let current = proxies.firstIndex(where: { $0.id == id }) {
+                    proxies[current] = updated
+                } else {
+                    errorMessage = "Kiểm tra proxy thất bại. Nick liên quan vẫn tạm dừng."
+                    if let current = proxies.firstIndex(where: { $0.id == id }) {
+                        proxies[current].isHealthy = false
+                    }
+                }
+            }
+        }
+    }
+
     private func detail(_ proxy: SGProxySummary) -> String {
         var parts = [proxy.kind]
         if let latencyMs = proxy.latencyMs { parts.append("\(latencyMs) ms") }
@@ -469,57 +897,171 @@ public struct SGProxyView: View {
     }
 }
 
+
 // MARK: - Chiến dịch & Báo cáo
 
 public struct SGCampaignsView: View {
-    public let campaigns: [SGCampaignSummary]
+    @State private var campaigns: [SGCampaignSummary]
     public let revenueTodayVND: Int
+    public let accountNames: [String]
+    public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
+    public var onCampaignRunningChanged: ((String, Bool) -> Void)?
+    @State private var showingCreate = false
+    @State private var errorMessage: String?
 
-    public init(campaigns: [SGCampaignSummary], revenueTodayVND: Int = 0) {
-        self.campaigns = campaigns
+    public init(
+        campaigns: [SGCampaignSummary],
+        revenueTodayVND: Int = 0,
+        accountNames: [String] = [],
+        onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
+        onCampaignRunningChanged: ((String, Bool) -> Void)? = nil
+    ) {
+        _campaigns = State(initialValue: campaigns)
         self.revenueTodayVND = revenueTodayVND
+        self.accountNames = accountNames
+        self.onCreateCampaign = onCreateCampaign
+        self.onCampaignRunningChanged = onCampaignRunningChanged
     }
 
     public var body: some View {
         List {
+            if let errorMessage {
+                Section { SGErrorBanner(message: errorMessage) }
+            }
             Section("Báo cáo hôm nay") {
                 SGValueRow(title: "Doanh thu", value: SGMoneyFormat.vnd(revenueTodayVND))
                 SGValueRow(title: "Đã gửi", value: "\(campaigns.reduce(0) { $0 + $1.sent })")
                 SGValueRow(title: "Trả lời", value: "\(campaigns.reduce(0) { $0 + $1.replies })")
                 SGValueRow(title: "Tạo đơn", value: "\(campaigns.reduce(0) { $0 + $1.orders })")
             }
-
             Section("Chiến dịch") {
                 if campaigns.isEmpty {
-                    Text("Chưa có chiến dịch nào.")
-                        .foregroundColor(.secondary)
+                    SGEmptyState(systemImage: "megaphone", title: "Chưa có chiến dịch", message: "Tạo chiến dịch chỉ gửi cho khách đã đồng ý nhận tin.")
                 } else {
-                    ForEach(campaigns) { campaign in
+                    ForEach(campaigns.indices, id: \.self) { index in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(campaign.name).font(.headline)
+                                Text(campaigns[index].name).font(.headline)
                                 Spacer()
-                                Text(campaign.isRunning ? "Đang chạy" : "Đã dừng")
+                                Text(campaigns[index].isRunning ? "Đang chạy" : "Đã dừng")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(campaign.isRunning ? .blue : .secondary)
+                                    .foregroundColor(campaigns[index].isRunning ? .blue : .secondary)
                             }
-                            Text(campaign.accountName)
+                            Text(campaigns[index].accountName)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            ProgressView(value: campaign.progress)
-                            Text("Đã gửi \(campaign.sent)/\(campaign.total) · Trả lời \(campaign.replies) · Đơn \(campaign.orders) · Lỗi \(campaign.failures)")
+                            ProgressView(value: campaigns[index].progress)
+                            Text("Đã gửi \(campaigns[index].sent)/\(campaigns[index].total) · Trả lời \(campaigns[index].replies) · Đơn \(campaigns[index].orders) · Lỗi \(campaigns[index].failures)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                            Button(campaigns[index].isRunning ? "Dừng chiến dịch" : "Chạy chiến dịch") {
+                                setRunning(index, !campaigns[index].isRunning)
+                            }
+                            .foregroundColor(campaigns[index].isRunning ? .red : .blue)
                         }
                         .padding(.vertical, 2)
                     }
+                }
+                Button {
+                    showingCreate = true
+                } label: {
+                    Label("Tạo chiến dịch", systemImage: "plus.circle.fill")
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Chiến dịch & Báo cáo")
+        .sheet(isPresented: $showingCreate) {
+            SGCampaignFormView(accountNames: accountNames) { name, account, template in
+                create(name: name, account: account, template: template)
+            }
+        }
+    }
+
+    private func create(name: String, account: String, template: String) {
+        guard let onCreateCampaign else {
+            errorMessage = "Chưa nối tạo chiến dịch thật nên chưa tạo được."
+            return
+        }
+        guard let created = onCreateCampaign(name, account, template) else {
+            errorMessage = "Không tạo được chiến dịch. Kiểm tra nick và khách đã đồng ý nhận tin."
+            return
+        }
+        errorMessage = nil
+        campaigns.insert(created, at: 0)
+    }
+
+    private func setRunning(_ index: Int, _ running: Bool) {
+        guard campaigns.indices.contains(index) else { return }
+        guard let onCampaignRunningChanged else {
+            errorMessage = "Chưa nối điều khiển chiến dịch nên chưa đổi trạng thái được."
+            return
+        }
+        errorMessage = nil
+        campaigns[index].isRunning = running
+        onCampaignRunningChanged(campaigns[index].id, running)
     }
 }
+
+struct SGCampaignFormView: View {
+    let accountNames: [String]
+    let onSave: (String, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var account: String
+    @State private var template = ""
+    @State private var errorMessage: String?
+
+    init(accountNames: [String], onSave: @escaping (String, String, String) -> Void) {
+        self.accountNames = accountNames
+        self.onSave = onSave
+        _account = State(initialValue: accountNames.first ?? "")
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                if let errorMessage { SGErrorBanner(message: errorMessage) }
+                Section("Chiến dịch") {
+                    TextField("Tên chiến dịch", text: $name)
+                    if accountNames.isEmpty {
+                        Text("Chưa có nick để gửi. Kết nối tài khoản trước.")
+                            .foregroundColor(.orange)
+                    } else {
+                        Picker("Nick gửi", selection: $account) {
+                            ForEach(accountNames, id: \.self) { item in Text(item).tag(item) }
+                        }
+                    }
+                }
+                Section("Nội dung, dùng {ten} cho tên khách") {
+                    TextEditor(text: $template).frame(minHeight: 110)
+                }
+                Section {
+                    Text("Chỉ gửi cho khách đã đồng ý nhận tin, có trần ngày và giãn cách an toàn.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle("Tạo chiến dịch")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Tạo") {
+                        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanTemplate = template.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanName.isEmpty, !account.isEmpty, !cleanTemplate.isEmpty else {
+                            errorMessage = "Nhập tên, chọn nick và nội dung chiến dịch."
+                            return
+                        }
+                        onSave(cleanName, account, cleanTemplate)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 
 // MARK: - Thành phần dùng chung
 

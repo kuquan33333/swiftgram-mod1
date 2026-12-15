@@ -122,6 +122,77 @@ final class BusinessStorageTests: XCTestCase {
         store.close()
     }
 
+    /// Bảng safety_state (migration v2): ghi/đọc/xoá bền qua đóng-mở DB,
+    /// xoá theo tiền tố không xoá lan khoá khác.
+    func testSafetyStateKeyValueRoundTripAndReopen() throws {
+        let store = try makeStore()
+        XCTAssertEqual(store.schemaVersion(), SGBusinessSchema.currentVersion)
+        XCTAssertEqual(SGBusinessSchema.currentVersion, 2)
+        store.setSafetyData(Data("circuit".utf8), forKey: "zalo.shop1.safety.v1")
+        store.setSafetyData(Data("window".utf8), forKey: "facebookPage.page1.safety.v1")
+        store.setSafetyData(Data("rate".utf8), forKey: "coordinator.rateLimiter.v1")
+        // Ghi đè cùng khoá không tạo bản ghi trùng.
+        store.setSafetyData(Data("circuit2".utf8), forKey: "zalo.shop1.safety.v1")
+        XCTAssertNil(store.lastError)
+        store.close()
+
+        let reopened = try makeStore()
+        XCTAssertEqual(
+            reopened.safetyData(forKey: "zalo.shop1.safety.v1"),
+            Data("circuit2".utf8))
+        XCTAssertEqual(
+            reopened.safetyData(forKey: "facebookPage.page1.safety.v1"),
+            Data("window".utf8))
+        reopened.removeSafetyValues(withPrefix: "zalo.shop1.")
+        XCTAssertNil(reopened.safetyData(forKey: "zalo.shop1.safety.v1"))
+        XCTAssertNotNil(reopened.safetyData(forKey: "facebookPage.page1.safety.v1"))
+        reopened.setSafetyData(nil, forKey: "coordinator.rateLimiter.v1")
+        XCTAssertNil(reopened.safetyData(forKey: "coordinator.rateLimiter.v1"))
+        reopened.close()
+    }
+
+    /// Restart thật qua SQLite: coordinator mới + store mới cùng file DB
+    /// vẫn nhớ dedupe/trần gửi/takeover (không truyền safetyStore riêng,
+    /// coordinator tự nhận từ SQLite store).
+    func testCoordinatorSafetyStateSurvivesSQLiteRestart() throws {
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let conversation = SGConversationKey(account: accountKey, remoteConversationID: "u1")
+        let now = Date()
+        let event = SGInboundEvent(
+            message: SGMessageKey(conversation: conversation, remoteMessageID: "m1"),
+            senderID: "u1", text: "hi", receivedAt: now)
+        let summary = SGConversationSummary(
+            key: conversation, title: "U1", lastMessageAt: now, unreadCount: 1)
+        let flags = SGFeatureFlags(automation: true, aiAutoReply: true, zalo: true)
+
+        do {
+            let store = try makeStore()
+            store.upsertAccount(SGBusinessAccount(key: accountKey, displayName: "Shop"))
+            let coordinator = SGBusinessCoordinator(flags: flags, store: store)
+            XCTAssertEqual(
+                coordinator.handleInbound(event: event, summary: summary, customer: nil, now: now),
+                .aiReply)
+            for i in 0..<6 {
+                XCTAssertTrue(coordinator.enqueueReply(
+                    account: accountKey, conversation: conversation,
+                    idempotencyKey: "r\(i)", priority: .automation, now: now))
+            }
+            coordinator.recordManualReply(conversation: conversation, at: now)
+            store.close()
+        }
+
+        let store = try makeStore()
+        let restarted = SGBusinessCoordinator(flags: flags, store: store)
+        XCTAssertEqual(
+            restarted.handleInbound(event: event, summary: summary, customer: nil, now: now),
+            .ignore(reason: "duplicate"))
+        XCTAssertFalse(restarted.enqueueReply(
+            account: accountKey, conversation: conversation,
+            idempotencyKey: "r6", priority: .automation, now: now))
+        XCTAssertNotNil(restarted.lastManualReplyAt(for: conversation))
+        store.close()
+    }
+
     func testConcurrentWritesAreSerialized() throws {
         let store = try makeStore()
         DispatchQueue.concurrentPerform(iterations: 50) { index in

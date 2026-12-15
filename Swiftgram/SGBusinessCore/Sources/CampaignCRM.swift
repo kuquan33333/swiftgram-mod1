@@ -178,11 +178,76 @@ public final class SGBusinessCoordinator {
     public var rateLimiter = SGRateLimiter()
     public var dedupe = SGDedupeRegistry()
     public private(set) var auditTrail: [String] = []
+    /// Nơi persist rate-limit/dedupe/takeover. Mặc định tự lấy từ `store`
+    /// nếu store hỗ trợ (bản SQLite), nên tầng app không cần nối thêm.
+    public let safetyStore: (any SGSafetyStateStore)?
+    private var takeoverByConversation: [SGConversationKey: Date] = [:]
 
-    public init(flags: SGFeatureFlags = SGFeatureFlags(), store: any SGBusinessStore = SGInMemoryBusinessStore(), automation: SGAutomationEngine = SGAutomationEngine()) {
+    private enum SafetyKey {
+        static let rateLimiter = "coordinator.rateLimiter.v1"
+        static let dedupe = "coordinator.dedupe.v1"
+        static let takeover = "coordinator.takeover.v1"
+    }
+
+    public init(
+        flags: SGFeatureFlags = SGFeatureFlags(),
+        store: any SGBusinessStore = SGInMemoryBusinessStore(),
+        automation: SGAutomationEngine = SGAutomationEngine(),
+        safetyStore: (any SGSafetyStateStore)? = nil
+    ) {
         self.flags = flags
         self.store = store
         self.automation = automation
+        self.safetyStore = safetyStore ?? (store as? any SGSafetyStateStore)
+        restoreSafetyState()
+    }
+
+    /// Nạp trạng thái an toàn đã lưu; restart app không reset trần gửi,
+    /// không quên tin đã xử lý, không quên người thật đang takeover.
+    private func restoreSafetyState(now: Date = Date()) {
+        guard let safetyStore else { return }
+        if let snapshot = safetyStore.safetyValue(SGRateLimiterSnapshot.self, forKey: SafetyKey.rateLimiter) {
+            rateLimiter.restore(snapshot, now: now)
+        }
+        if let snapshot = safetyStore.safetyValue(SGDedupeSnapshot.self, forKey: SafetyKey.dedupe) {
+            dedupe.restore(snapshot)
+        }
+        if let snapshot = safetyStore.safetyValue(SGTakeoverSnapshot.self, forKey: SafetyKey.takeover) {
+            // Chỉ giữ mốc còn ý nghĩa: quá 24 giờ thì cooldown nào cũng hết.
+            takeoverByConversation = Dictionary(
+                snapshot.entries
+                    .filter { now.timeIntervalSince($0.lastManualReplyAt) < 24 * 60 * 60 }
+                    .map { ($0.conversation, $0.lastManualReplyAt) },
+                uniquingKeysWith: max
+            )
+        }
+    }
+
+    /// Ghi toàn bộ trạng thái an toàn xuống nơi lưu bền vững.
+    /// Coordinator tự gọi sau mỗi thay đổi; tầng app chỉ cần gọi thêm nếu
+    /// tự sửa trực tiếp `rateLimiter`/`dedupe` từ bên ngoài.
+    public func persistSafetyState(now: Date = Date()) {
+        guard let safetyStore else { return }
+        safetyStore.setSafetyValue(rateLimiter.snapshot(now: now), forKey: SafetyKey.rateLimiter)
+        safetyStore.setSafetyValue(dedupe.snapshot(), forKey: SafetyKey.dedupe)
+        safetyStore.setSafetyValue(
+            SGTakeoverSnapshot(entries: takeoverByConversation.map {
+                .init(conversation: $0.key, lastManualReplyAt: $0.value)
+            }),
+            forKey: SafetyKey.takeover
+        )
+    }
+
+    /// Người thật vừa trả lời tay trong hội thoại: AI dừng đủ cooldown,
+    /// kể cả khi app bị giết và mở lại giữa chừng.
+    public func recordManualReply(conversation: SGConversationKey, at date: Date = Date()) {
+        if let existing = takeoverByConversation[conversation], existing >= date { return }
+        takeoverByConversation[conversation] = date
+        persistSafetyState(now: date)
+    }
+
+    public func lastManualReplyAt(for conversation: SGConversationKey) -> Date? {
+        takeoverByConversation[conversation]
     }
 
     public func handleInbound(
@@ -197,16 +262,24 @@ public final class SGBusinessCoordinator {
         if !dedupe.register(dedupeKey) {
             return .ignore(reason: "duplicate")
         }
+        // Ghi dedupe ngay: app chết sau đây thì tin này vẫn bị coi là đã xử lý.
+        persistSafetyState(now: now)
         store.upsertConversation(summary)
         guard let account = store.account(for: event.message.conversation.account) else {
             return .ignore(reason: "unknown-account")
+        }
+        // Mốc takeover truyền vào được ghi nhớ bền vững; không truyền thì
+        // dùng mốc đã lưu từ trước (kể cả trước khi restart).
+        if let lastManualReplyAt {
+            recordManualReply(conversation: event.message.conversation, at: lastManualReplyAt)
         }
         let context = SGAutomationContext(
             flags: flags,
             account: account,
             customer: customer,
             consentRecords: consentRecords,
-            lastManualReplyAt: lastManualReplyAt,
+            lastManualReplyAt: lastManualReplyAt
+                ?? takeoverByConversation[event.message.conversation],
             now: now
         )
         let decision = automation.decide(event: event, context: context)
@@ -223,6 +296,7 @@ public final class SGBusinessCoordinator {
         job.state = .queued
         guard queue.enqueue(job) else { return false }
         rateLimiter.record(account: account, now: now)
+        persistSafetyState(now: now)
         return true
     }
 }

@@ -32,7 +32,7 @@ public enum SGBusinessStorageError: Error, Equatable {
 /// - Sau `close()` tường minh, thao tác tiếp theo sẽ ghi `lastError = .closed`
 ///   và không tự mở lại; gọi `openAndMigrate()` để mở lại. Nếu chưa từng mở,
 ///   thao tác đầu tiên tự mở + migration.
-public final class SGBusinessSQLiteStore: SGBusinessStore {
+public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
     public let path: String
 
     private let queue = DispatchQueue(label: "sg.business.sqlite")
@@ -114,6 +114,15 @@ public final class SGBusinessSQLiteStore: SGBusinessStore {
                 }
             }
             try ensurePayloadColumnsLocked()
+            // DB tạo bởi bản dev đã ghi user_version=2 nhưng thiếu bảng,
+            // hoặc DB v1 nâng cấp dở: đảm bảo bảng an toàn luôn tồn tại.
+            try executeLocked("""
+                CREATE TABLE IF NOT EXISTS safety_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """)
             try integrityCheckLocked()
             applyFileProtection()
         } catch {
@@ -403,6 +412,57 @@ public final class SGBusinessSQLiteStore: SGBusinessStore {
     public func deleteJob(id: UUID) {
         perform(()) {
             try runLocked("DELETE FROM jobs WHERE id=?", [.text(id.uuidString)])
+        }
+    }
+
+    // MARK: - Trạng thái an toàn bền vững (SGSafetyStateStore, bảng v2)
+
+    /// Phiên bản schema hiện tại của file DB (để test/chẩn đoán migration).
+    public func schemaVersion() -> Int {
+        #if canImport(SQLite3)
+        return perform(0) { try userVersionLocked() }
+        #else
+        return 0
+        #endif
+    }
+
+    public func safetyData(forKey key: String) -> Data? {
+        perform(nil) {
+            try payloadsLocked("SELECT value FROM safety_state WHERE key=?", [.text(key)])
+                .first.flatMap { $0 }
+                .flatMap { Data(base64Encoded: $0) }
+        }
+    }
+
+    public func setSafetyData(_ data: Data?, forKey key: String) {
+        perform(()) {
+            if let data {
+                try runLocked(
+                    """
+                    INSERT INTO safety_state (key, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value, updated_at=excluded.updated_at
+                    """,
+                    [.text(key), .text(data.base64EncodedString()),
+                     .double(Date().timeIntervalSince1970)])
+            } else {
+                try runLocked("DELETE FROM safety_state WHERE key=?", [.text(key)])
+            }
+        }
+    }
+
+    /// Xoá mọi trạng thái an toàn theo tiền tố (vd khi xoá một nick/Page:
+    /// `zalo.<nick>.`, `facebookPage.<page>.`).
+    public func removeSafetyValues(withPrefix prefix: String) {
+        perform(()) {
+            // Escape ký tự đặc biệt của LIKE để tiền tố chứa %/_ không xoá lan.
+            let escaped = prefix
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            try runLocked(
+                "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
+                [.text(escaped + "%")])
         }
     }
 

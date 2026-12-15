@@ -126,10 +126,56 @@ public final class SGZaloWebClient: @unchecked Sendable {
         return min(25, max(8, typing + jitter))
     }
 
-    public init(accountKey: SGAccountKey, rateLimiter: SGRateLimiter = SGRateLimiter()) {
+    /// Nơi persist rate-limit/dedupe/circuit/spacing. Tầng app truyền bản
+    /// SQLite; nil thì chỉ giữ trong RAM như trước.
+    private let safetyStore: (any SGSafetyStateStore)?
+
+    private struct SafetySnapshot: Codable {
+        var rateLimiter: SGRateLimiterSnapshot = .init()
+        var dedupeKeys: [String] = []
+        var consecutiveSendFailures: Int = 0
+        var circuitOpenUntil: Date?
+        var nextAllowedSendAt: Date?
+    }
+
+    private var safetyKey: String { "zalo.\(accountKey.localAccountID).safety.v1" }
+
+    public init(
+        accountKey: SGAccountKey,
+        rateLimiter: SGRateLimiter = SGRateLimiter(),
+        safetyStore: (any SGSafetyStateStore)? = nil
+    ) {
         precondition(accountKey.platform == .zalo, "SGZaloWebClient chỉ dùng cho tài khoản Zalo")
         self.accountKey = accountKey
         self.rateLimiter = rateLimiter
+        self.safetyStore = safetyStore
+        restoreSafetyState()
+    }
+
+    private func restoreSafetyState(now: Date = Date()) {
+        guard let snapshot = safetyStore?.safetyValue(SafetySnapshot.self, forKey: safetyKey)
+        else { return }
+        rateLimiter.restore(snapshot.rateLimiter, now: now)
+        dedupe.restore(SGDedupeSnapshot(keys: snapshot.dedupeKeys))
+        consecutiveSendFailures = snapshot.consecutiveSendFailures
+        circuitOpenUntil = snapshot.circuitOpenUntil
+        nextAllowedSendAt = snapshot.nextAllowedSendAt
+    }
+
+    /// Chụp trạng thái dưới lock, ghi ra ngoài lock. Gọi trước khi gửi thật
+    /// (trần/spacing đã tính) và sau khi có kết quả (circuit/bộ đếm lỗi).
+    private func persistSafetyState(now: Date = Date()) {
+        guard let safetyStore else { return }
+        let snapshot = withLock {
+            SafetySnapshot(
+                rateLimiter: rateLimiter.snapshot(now: now),
+                dedupeKeys: dedupe.snapshot().keys,
+                consecutiveSendFailures: consecutiveSendFailures,
+                circuitOpenUntil: circuitOpenUntil,
+                nextAllowedSendAt: nextAllowedSendAt
+            )
+        }
+        safetyStore.setSafetyValue(snapshot, forKey: safetyKey)
     }
 
     // MARK: - QR login state machine
@@ -211,6 +257,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         let isNew = dedupe.register("\(conversationKey)/\(raw.messageID)")
         lock.unlock()
         guard isNew else { return nil }
+        persistSafetyState(now: raw.timestamp)
 
         let event = SGInboundEvent(
             message: messageKey,
@@ -278,11 +325,13 @@ public final class SGZaloWebClient: @unchecked Sendable {
         now: Date = Date(),
         jitterUnit: Double = Double.random(in: 0...1)
     ) async -> SGJob? {
+        var circuitCleared = false
         let claimed: (job: SGJob, conversationID: String, text: String)? = withLock {
             if let until = circuitOpenUntil {
                 if now < until { return nil }
                 circuitOpenUntil = nil
                 consecutiveSendFailures = 0
+                circuitCleared = true
             }
             if let next = nextAllowedSendAt, now < next { return nil }
             guard qrState.isAuthorized,
@@ -301,8 +350,16 @@ public final class SGZaloWebClient: @unchecked Sendable {
             queue.update(job)
             return (job, pending.conversationID, pending.text)
         }
-        guard let claimed else { return nil }
+        guard let claimed else {
+            // Circuit vừa hết hạn mà chưa có tin để gửi: vẫn ghi lại,
+            // tránh restart xong nick bị dừng tiếp oan.
+            if circuitCleared { persistSafetyState(now: now) }
+            return nil
+        }
         var job = claimed.job
+        // Trần lần thử + giãn cách đã tính ở bước claim: persist TRƯỚC khi
+        // gửi thật, app chết giữa chừng cũng không reset trần/spacing.
+        persistSafetyState(now: now)
 
         do {
             _ = try await transport.sendText(conversationID: claimed.conversationID, text: claimed.text)
@@ -345,6 +402,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 queue.update(job)
             }
         }
+        // Bộ đếm lỗi/circuit sau kết quả gửi phải bền qua restart.
+        persistSafetyState(now: now)
         return job
     }
 }

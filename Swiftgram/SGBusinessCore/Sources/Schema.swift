@@ -3,7 +3,7 @@ import Foundation
 /// Schema SQLite cho Business Suite. Tách hoàn toàn khỏi Postbox của Telegram.
 /// Migration chạy theo thứ tự, mỗi bước trong một giao dịch, có sao lưu trước khi nâng cấp.
 public enum SGBusinessSchema {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     public static let migrations: [(version: Int, statements: [String])] = [
         (1, [
@@ -155,6 +155,18 @@ public enum SGBusinessSchema {
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC)",
+        ]),
+        // v2: trạng thái an toàn bền vững (rate-limit/dedupe/takeover/cửa sổ
+        // Facebook/private-replied/circuit). Key-value theo khoá có tiền tố
+        // theo module+nick; value là JSON mã hoá base64, không chứa bí mật.
+        (2, [
+            """
+            CREATE TABLE IF NOT EXISTS safety_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """,
         ]),
     ]
 

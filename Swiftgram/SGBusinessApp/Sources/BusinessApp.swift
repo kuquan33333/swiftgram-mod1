@@ -14,6 +14,9 @@ public final class SGBusinessApp {
     public static let shared = SGBusinessApp()
 
     public let coordinator: SGBusinessCoordinator
+    /// SQLite dùng chung: dữ liệu CRM + trạng thái an toàn bền vững
+    /// (rate-limit/dedupe/takeover/cửa sổ Facebook/circuit) qua restart.
+    public let sqliteStore: SGBusinessSQLiteStore
     public let inboxStore = SGUnifiedInboxStore()
     public let proxyManager = SGProxyManager()
     private let defaults: UserDefaults
@@ -26,8 +29,19 @@ public final class SGBusinessApp {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         let dbPath = support?.appendingPathComponent("sg-business.sqlite").path ?? NSTemporaryDirectory() + "sg-business.sqlite"
         if let support { try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
-        self.coordinator = SGBusinessCoordinator(flags: flags, store: SGBusinessSQLiteStore(path: dbPath))
+        self.sqliteStore = SGBusinessSQLiteStore(path: dbPath)
+        // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
+        // factory dưới đây cũng vậy, không còn trạng thái an toàn chỉ ở RAM.
+        self.coordinator = SGBusinessCoordinator(flags: flags, store: sqliteStore)
         restoreBackup()
+    }
+
+    public func makeZaloClient(accountKey: SGAccountKey) -> SGZaloWebClient {
+        SGZaloWebClient(accountKey: accountKey, safetyStore: sqliteStore)
+    }
+
+    public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {
+        SGFacebookPageClient(page: page, safetyStore: sqliteStore)
     }
 
     public var flags: SGFeatureFlags {
@@ -54,6 +68,51 @@ public final class SGBusinessApp {
                     exitIP: health.exitIP,
                     accountNames: []
                 )
+            }
+        )
+    }
+
+    public func uiActions() -> SGBusinessUIActions {
+        SGBusinessUIActions(
+            onFlagsChanged: { [weak self] flags in self?.flags = flags; self?.persist() },
+            onRulesChanged: { [weak self] rules in
+                guard let self, let data = try? JSONEncoder().encode(rules) else { return }
+                self.defaults.set(data, forKey: "sg.business.rules.v1")
+            },
+            onAIConfigSaved: { [weak self] config, apiKey in
+                guard let self else { return }
+                if let data = try? JSONEncoder().encode(config) {
+                    self.defaults.set(data, forKey: "sg.business.ai-config.v1")
+                }
+                if !apiKey.isEmpty {
+                    try? SGBusinessKeychain().set(Data(apiKey.utf8), account: config.apiKeyRef)
+                }
+            },
+            onUpsertCustomer: { [weak self] customer in
+                self?.coordinator.store.upsertCustomer(customer); self?.persist()
+            },
+            onAccountEnabledChanged: { [weak self] account, enabled in
+                var updated = account
+                updated.state = enabled ? .active : .paused
+                self?.coordinator.store.upsertAccount(updated); self?.persist()
+            },
+            onCheckProxy: { [weak self] profileID in
+                guard let self else { return nil }
+                let health = await self.proxyManager.checkHealth(profileID: profileID, transport: SGProxyURLSessionProbe(passwordProvider: { ref in
+                    guard let ref, let data = try? SGBusinessKeychain().get(account: ref) else { return nil }
+                    return String(data: data, encoding: .utf8)
+                }))
+                guard let profile = self.proxyManager.profile(id: profileID) else { return nil }
+                return SGProxySummary(id: profile.id, name: profile.name, kind: profile.kind.rawValue.uppercased(), isHealthy: health.status == .healthy, latencyMs: health.latencyMs, exitIP: health.exitIP, accountNames: [])
+            },
+            onCreateCampaign: { [weak self] name, accountName, template in
+                guard let self else { return nil }
+                let id = UUID().uuidString
+                self.defaults.set([name, accountName, template], forKey: "sg.business.campaign.\(id)")
+                return SGCampaignSummary(id: id, name: name, accountName: accountName, sent: 0, total: 0, replies: 0, orders: 0, failures: 0, isRunning: false)
+            },
+            onCampaignRunningChanged: { [weak self] id, running in
+                self?.defaults.set(running, forKey: "sg.business.campaign-running.\(id)")
             }
         )
     }
