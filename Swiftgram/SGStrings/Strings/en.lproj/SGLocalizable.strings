@@ -862,3 +862,9 @@
 "BusinessTools.RuleChanged" = "Rule changed or could not be loaded. Refresh the list.";
 "BusinessTools.RuleEnabledState" = "Enabled";
 "BusinessTools.RuleDisabledState" = "Disabled";
+
+"BusinessTools.RuleActivity" = "Recent local activity";
+"BusinessTools.RuleActivityNone" = "No recorded events.";
+"BusinessTools.RuleActivityClaimed" = "Request claimed; delivery not verified";
+"BusinessTools.RuleActivityOther" = "Local event; outcome unverified";
+"BusinessTools.RuleActivityScope" = "Up to 20 recent retained events. Not a count of delivered messages.";
