@@ -4341,6 +4341,7 @@ final class SGBusinessToolsController: ViewController {
               peerID.namespace == Namespaces.Peer.CloudUser, peerID != self.context.account.peerId,
               let index = self.screens.firstIndex(where: { $0.module == .crm }) else { return }
         _ = self.view // Ensure the lazy workspace hierarchy exists before native navigation.
+        self.returnFromFlags = nil
         self.closeCRM()
         self.showModule(index, nativeCRM: (id: peerID.toInt64(), name: displayName))
     }
