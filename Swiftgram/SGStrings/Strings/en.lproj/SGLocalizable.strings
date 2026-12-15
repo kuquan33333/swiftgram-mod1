@@ -761,3 +761,9 @@
 "BusinessTools.WorkspaceGroupOperations" = "Content & operations";
 "BusinessTools.WorkspaceGroupAutomation" = "AI & automation";
 "BusinessTools.WorkspaceGroupSystem" = "System";
+
+"BusinessCRM.Source" = "Customer source (e.g. referral)";
+"BusinessCRM.FollowUpDate" = "Follow-up date and time";
+"BusinessCRM.FollowUpSaveDate" = "Save selected follow-up";
+"BusinessCRM.FollowUpSaved" = "Local follow-up saved.";
+"BusinessCRM.FollowUpFuture" = "Choose a future date and time.";
