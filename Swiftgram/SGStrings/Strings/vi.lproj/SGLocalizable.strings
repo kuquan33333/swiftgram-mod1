@@ -869,3 +869,5 @@
 "BusinessTools.StoryOpenChannel" = "Mở trình đăng Story của kênh";
 "BusinessTools.StoryChannelTitle" = "Chọn kênh";
 "BusinessTools.StoryChannelNote" = "Tối đa 20 kênh từ danh sách Story hiện tại của Telegram. Trình soạn thảo gốc kiểm tra điều kiện và quyền đăng. Media và quyền riêng tư cục bộ không tự chuyển sang.";
+"BusinessTools.PublishChooseChat" = "Chọn nhóm hoặc kênh hiện có";
+"BusinessTools.PublishOpenScheduled" = "Mở bài đã lên lịch trong Telegram";
