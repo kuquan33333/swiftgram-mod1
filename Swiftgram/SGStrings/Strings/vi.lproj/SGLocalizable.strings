@@ -822,3 +822,13 @@
 "BusinessCRM.ReviewedLinkUnavailable" = "Không mở được liên kết khách hàng đã xác minh. Liên kết có thể đã thay đổi; hãy quay lại Hộp thư và đồng bộ lại CRM.";
 
 "BusinessCRM.LinkBeforeChat" = "Hãy xác minh và liên kết username với hồ sơ trước khi mở hội thoại.";
+
+"BusinessTools.RuleSelect" = "Chọn quy tắc đã lưu";
+"BusinessTools.RuleDisable" = "Tắt quy tắc đã chọn";
+"BusinessTools.RuleDeleteSelected" = "Xóa quy tắc đã chọn";
+"BusinessTools.RuleDisabled" = "Đã tắt quy tắc.";
+"BusinessTools.RuleDeleted" = "Đã xóa quy tắc.";
+"BusinessTools.RuleStopReview" = "Chỉ thay đổi quy tắc đã chọn. Tin đã gửi không được thu hồi.";
+"BusinessTools.RuleChanged" = "Quy tắc đã thay đổi hoặc không đọc được. Hãy tải lại danh sách.";
+"BusinessTools.RuleEnabledState" = "Đang bật";
+"BusinessTools.RuleDisabledState" = "Đã tắt";
