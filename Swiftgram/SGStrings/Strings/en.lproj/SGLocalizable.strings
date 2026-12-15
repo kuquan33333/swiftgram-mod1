@@ -902,3 +902,8 @@
 "BusinessTools.PublishChooseChat" = "Choose existing group or channel";
 "BusinessTools.PublishOpenScheduled" = "Open native scheduled messages";
 "BusinessTools.GroupChooseExisting" = "Choose joined group or channel";
+"BusinessTools.TaskReportExport" = "Export selected task report (CSV)";
+"BusinessTools.TaskReportLocalEnqueue" = "Queued locally";
+"BusinessTools.TaskReportUnverified" = "Receipt recorded, unverified";
+"BusinessTools.TaskReportNoEvidence" = "No receipt recorded";
+"BusinessTools.TaskReportDisclaimer" = "Local ledger evidence only; neither delivery nor read status is verified. CSV excludes destinations, message content and raw receipts.";
