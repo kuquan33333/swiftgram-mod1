@@ -133,6 +133,9 @@ final class SGBusinessToolsController: ViewController {
     private var inboxOverviewRequest: UUID?
     private var inboxOverviewAccountIDs: Set<Int64> = []
     private var inboxOverviewVisible = false
+    private let inboxSearchField = UITextField()
+    private let inboxSearchButton = UIButton(type: .system)
+    private var inboxQuery = ""
     private let inboxFilterButton = UIButton(type: .system)
     private let inboxPrevious = UIButton(type: .system)
     private let inboxNext = UIButton(type: .system)
@@ -818,6 +821,13 @@ final class SGBusinessToolsController: ViewController {
         self.inboxScope.numberOfLines = 0
         self.inboxScope.font = .preferredFont(forTextStyle: .footnote)
         self.inboxScope.adjustsFontForContentSizeCategory = true
+        self.inboxSearchField.borderStyle = .roundedRect
+        self.inboxSearchField.font = .preferredFont(forTextStyle: .body)
+        self.inboxSearchField.adjustsFontForContentSizeCategory = true
+        self.inboxSearchField.returnKeyType = .search
+        self.inboxSearchField.clearButtonMode = .whileEditing
+        self.inboxSearchField.addTarget(self, action: #selector(applyInboxSearch), for: .editingDidEndOnExit)
+        self.inboxSearchButton.addTarget(self, action: #selector(applyInboxSearch), for: .touchUpInside)
         self.inboxFilterButton.showsMenuAsPrimaryAction = true
         self.quickReplyPicker.showsMenuAsPrimaryAction = true
         self.dashboardNav.axis = .vertical
@@ -2363,17 +2373,21 @@ final class SGBusinessToolsController: ViewController {
     @objc private func previewBackup() {
         guard self.moduleEnabled(.account) else { self.backupNote.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.zip-archive"], completion: { [weak self] urls in
-            guard let self, self.toolsActive, let url = urls.first else { return }
+            guard let self, self.moduleEnabled(.account), let url = urls.first else { return }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 var message: String?
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-                   let preview = try? BackupPreview.preview(zip: data) {
-                    message = preview.entries.prefix(20).joined(separator: "\n")
+                if let handle = try? FileHandle(forReadingFrom: url) {
+                    defer { try? handle.close() }
+                    if let data = try? handle.read(upToCount: CRMCSV.maximumBytes + 1),
+                       data.count <= CRMCSV.maximumBytes,
+                       let preview = try? BackupPreview.preview(zip: data) {
+                        message = preview.entries.prefix(20).joined(separator: "\n")
+                    }
                 }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.toolsActive else { return }
+                    guard let self, self.moduleEnabled(.account) else { return }
                     self.backupNote.text = message ?? self.text("BackupPreviewFailed")
                     self.updateAccountTools()
                 }
@@ -2533,6 +2547,8 @@ final class SGBusinessToolsController: ViewController {
         self.inboxFilter = nil
         self.inboxDueOnly = false
         self.inboxPage = 0
+        self.inboxQuery = ""
+        self.inboxSearchField.text = nil
         self.quickReplyTitle.text = nil
         self.quickReplyText.text = nil
         self.quickReplyPicker.menu = nil
@@ -2751,13 +2767,26 @@ final class SGBusinessToolsController: ViewController {
         self.updateInboxControls()
     }
 
+    @objc private func applyInboxSearch() {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+        self.inboxSearchField.resignFirstResponder()
+        self.inboxQuery = (self.inboxSearchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.inboxPage = 0
+        self.renderInbox()
+        self.updateInboxControls()
+    }
+
     private func filteredInboxEntries() -> [InboxEntry] {
         let now = Date()
+        let search = InboxSearch(query: self.inboxQuery)
         return self.inboxEntries.filter { entry in
+            guard entry.accountID == self.accountID else { return false }
             if self.inboxDueOnly {
-                return entry.status != .done && (entry.followUp.map { $0 <= now } ?? false)
+                guard entry.status != .done && (entry.followUp.map { $0 <= now } ?? false) else { return false }
+            } else if let status = self.inboxFilter, entry.status != status {
+                return false
             }
-            return self.inboxFilter == nil || entry.status == self.inboxFilter
+            return search.matches(name: self.inboxNames[entry.peerID], peerID: entry.peerID, labels: entry.labels)
         }
     }
 
@@ -2844,6 +2873,12 @@ final class SGBusinessToolsController: ViewController {
         self.inboxOverviewRows.isUserInteractionEnabled = enabled && self.inboxOverviewRequest == nil
         self.inboxScope.text = self.text("InboxLocalScope")
         self.inboxScope.textColor = theme.list.itemSecondaryTextColor
+        self.inboxSearchField.placeholder = self.text("InboxSearchHint")
+        self.inboxSearchField.textColor = theme.list.itemPrimaryTextColor
+        self.inboxSearchField.isEnabled = enabled
+        self.inboxSearchButton.setTitle(self.text("InboxSearchAction"), for: .normal)
+        self.inboxSearchButton.tintColor = theme.list.itemAccentColor
+        self.inboxSearchButton.isEnabled = enabled
         for (button, title) in [(self.inboxFilterButton, self.inboxDueOnly ? self.text("InboxDueOnly") : (self.inboxFilter.map { self.inboxStatusTitle($0) } ?? self.text("InboxFilterAll"))),
                                 (self.inboxPrevious, self.text("InboxPrevious")),
                                 (self.inboxNext, self.text("InboxNext")),
@@ -2910,7 +2945,7 @@ final class SGBusinessToolsController: ViewController {
         let end = min(start + 30, filtered.count)
         let theme = self.presentationData.theme
         if filtered.isEmpty {
-            self.setInboxStatus(self.text("InboxEmpty"))
+            self.setInboxStatus(self.text(self.inboxQuery.isEmpty && self.inboxFilter == nil && !self.inboxDueOnly ? "InboxEmpty" : "InboxNoMatches"))
             return
         }
         self.setInboxStatus(self.text("InboxCount") + ": " + String(filtered.count) + " · " + self.text("InboxPage") + " " + String(self.inboxPage + 1))
@@ -3383,7 +3418,7 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
-        if !self.moduleEnabled(.inbox), self.inboxOverviewVisible || self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
+        if !self.moduleEnabled(.inbox), self.inboxOverviewVisible || self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || !self.inboxQuery.isEmpty || self.inboxSearchField.text != nil || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
@@ -4358,7 +4393,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
-            [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
+            [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
