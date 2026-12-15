@@ -50,6 +50,8 @@ final class SGBusinessToolsController: ViewController {
     private var crmWriteAdmission: AccountGate?
     private let groupHeading = UILabel()
     private let groupSearch = UITextField()
+    private let groupChooseExisting = UIButton(type: .system)
+    private var selectedGroupPeer: (id: EnginePeer.Id, title: String)?
     private let groupCheck = UIButton(type: .system)
     private let groupManaged = UIButton(type: .system)
     private let groupStatus = UILabel()
@@ -904,6 +906,8 @@ final class SGBusinessToolsController: ViewController {
         self.taskRetry.titleLabel?.numberOfLines = 0
         self.taskRetry.addTarget(self, action: #selector(retryLatestFailedTask), for: .touchUpInside)
         self.groupCheck.addTarget(self, action: #selector(checkGroupLink), for: .touchUpInside)
+        self.groupChooseExisting.addTarget(self, action: #selector(chooseExistingGroup), for: .touchUpInside)
+        self.groupSearch.addTarget(self, action: #selector(groupSearchEdited), for: .editingChanged)
         self.groupTitle.borderStyle = .roundedRect
         self.groupTitle.font = .preferredFont(forTextStyle: .body)
         self.groupTitle.adjustsFontForContentSizeCategory = true
@@ -3668,7 +3672,7 @@ final class SGBusinessToolsController: ViewController {
     private func updateAccountTools() {
         self.startAutomationCoordinator()
         if !self.moduleEnabled(.automation), self.ruleReviewRequest != nil || !self.reviewedRules.isEmpty || self.ruleActivity.text != nil { self.clearRuleReview() }
-        if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil { self.clearGroupWorkspace() }
+        if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil || self.selectedGroupPeer != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) {
             self.clearPublishLookup(); self.publishStatus.text = nil
@@ -3703,6 +3707,9 @@ final class SGBusinessToolsController: ViewController {
         self.groupHeading.textColor = theme.list.itemPrimaryTextColor
         self.groupSearch.placeholder = self.text("GroupSearch")
         self.groupSearch.textColor = theme.list.itemPrimaryTextColor
+        self.groupChooseExisting.setTitle(self.text("GroupChooseExisting"), for: .normal)
+        self.groupChooseExisting.tintColor = theme.list.itemAccentColor
+        self.groupChooseExisting.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         self.groupSearch.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         self.groupStatus.textColor = theme.list.itemSecondaryTextColor
         self.groupStatus.isHidden = self.groupStatus.text == nil
@@ -4330,6 +4337,8 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable?.dispose()
         self.groupDisposable = nil
         self.groupRosterPeers.removeAll()
+        if self.selectedGroupPeer != nil { self.groupSearch.text = nil }
+        self.selectedGroupPeer = nil
         self.groupRosterLoaded = false
         self.groupRosterAdminOnly = false
         self.groupRosterHasMore = false
@@ -4346,24 +4355,74 @@ final class SGBusinessToolsController: ViewController {
         self.groupStatus.text = pending ? self.text("GroupOperationUnknown") : nil
     }
 
+    @objc private func groupSearchEdited() {
+        self.selectedGroupPeer = nil
+    }
+
+    private func groupWorkspaceIsActive() -> Bool {
+        guard let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == .group else { return false }
+        return self.moduleEnabled(.group)
+    }
+
+    @objc private func chooseExistingGroup() {
+        guard self.groupWorkspaceIsActive(), self.groupRequestID == nil else { return }
+        let picker = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
+            context: self.context, filter: [.onlyGroupsAndChannels, .excludeSecretChats, .doNotSearchMessages],
+            hasContactSelector: false, hasGlobalSearch: false, title: self.text("GroupChooseExisting")))
+        picker.peerSelected = { [weak self, weak picker] peer, _ in
+            guard let self, self.groupWorkspaceIsActive(), self.groupRequestID == nil else { picker?.dismiss(); return }
+            guard self.groupIsMember(peer) else {
+                self.setGroupStatus(self.text("PublishMembershipRequired"))
+                picker?.dismiss()
+                return
+            }
+            self.selectedGroupPeer = (peer.id, peer.debugDisplayTitle)
+            self.groupSearch.text = peer.debugDisplayTitle
+            self.setGroupStatus(peer.debugDisplayTitle)
+            picker?.dismiss()
+        }
+        self.push(picker)
+    }
+
     private func withSearchedPeer(_ action: @escaping (EnginePeer) -> Void) {
-        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+        guard self.groupWorkspaceIsActive(), self.groupRequestID == nil else { return }
         let raw = self.groupSearch.text ?? ""
-        guard case .username(let name) = GroupLink.parse(raw) else {
-            self.setGroupStatus(self.text("GroupInvalidLink")); return
+        let selectedID = self.selectedGroupPeer.flatMap { $0.title == raw ? $0.id : nil }
+        var publicName: String?
+        if selectedID == nil {
+            guard case .username(let name) = GroupLink.parse(raw) else {
+                self.setGroupStatus(self.text("GroupInvalidLink")); return
+            }
+            publicName = name
         }
         guard let (request, disposable) = self.beginGroupRequest() else { return }
-        disposable.set((self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-            |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, case .result(let peer) = result, self.finishGroupRequest(request) else { return }
-            guard self.groupSearch.text == raw, self.selectedModule.flatMap({ self.screens[$0].module }) == .group else { self.updateAccountTools(); return }
+        let resolved: (EnginePeer?) -> Void = { [weak self] peer in
+            guard let self, self.finishGroupRequest(request) else { return }
+            guard self.groupSearch.text == raw, self.selectedGroupPeer?.id == selectedID,
+                  self.groupWorkspaceIsActive() else { self.updateAccountTools(); return }
             guard let peer else { self.setGroupStatus(self.text("GroupNotFound")); return }
+            if let selectedID {
+                guard peer.id == selectedID, self.groupIsMember(peer) else {
+                    self.setGroupStatus(self.text("PublishMembershipRequired")); return
+                }
+            }
             switch peer {
             case .channel, .legacyGroup: action(peer)
             default: self.setGroupStatus(self.text("GroupInvalidLink"))
             }
             self.updateAccountTools()
-        }))
+        }
+        if let selectedID {
+            disposable.set((self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: selectedID))
+                |> take(1)
+                |> deliverOnMainQueue).start(next: resolved))
+        } else if let publicName {
+            disposable.set((self.context.engine.peers.resolvePeerByName(name: publicName, referrer: nil)
+                |> deliverOnMainQueue).start(next: { result in
+                if case .result(let peer) = result { resolved(peer) }
+            }))
+        }
     }
 
     private func confirmGroupAction(title: String, detail: String, action: @escaping () -> Void) {
@@ -4430,6 +4489,20 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func joinGroupTapped() {
+        guard self.groupWorkspaceIsActive(), self.groupRequestID == nil else { return }
+        if self.selectedGroupPeer == nil, case let .inviteHash(hash) = GroupLink.parse(self.groupSearch.text ?? "") {
+            // Only canonical Telegram invite URLs; never execute raw user URLs.
+            guard (8...128).contains(hash.utf8.count),
+                  hash.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
+                  let root = self.context.sharedContext.mainWindow?.viewController as? TelegramRootController else {
+                self.setGroupStatus(self.text("GroupInvalidLink")); return
+            }
+            self.setGroupStatus(self.text("GroupNativeJoin"))
+            self.context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic,
+                url: "https://t.me/+" + hash, forceExternal: false, presentationData: self.presentationData,
+                navigationController: root, dismissInput: { [weak self] in self?.displayNode.view.endEditing(true) })
+            return
+        }
         // Native Telegram performs the join/leave action and displays actual
         // membership or a pending approval; never infer a successful join.
         self.withSearchedPeer { [weak self] peer in
@@ -4709,7 +4782,7 @@ final class SGBusinessToolsController: ViewController {
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
-            [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
+            [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupChooseExisting, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishChooseChat, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
@@ -4844,6 +4917,10 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func checkGroupLink() {
         guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+        if self.selectedGroupPeer != nil {
+            self.withSearchedPeer { [weak self] peer in self?.setGroupStatus(peer.debugDisplayTitle) }
+            return
+        }
         switch GroupLink.parse(self.groupSearch.text ?? "") {
         case .username:
             self.withSearchedPeer { [weak self] peer in
