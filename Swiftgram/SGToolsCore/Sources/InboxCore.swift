@@ -89,6 +89,23 @@ public final class InboxStore {
         try data.write(to: file, options: .atomic)
         #endif
     }
+    /// Minimal read-only counts for the explicitly opened multi-account overview.
+    /// No message text, peer identities, labels or reply templates leave this store.
+    public func workflowCounts() throws -> (total: Int, unanswered: Int, inProgress: Int, done: Int) {
+        try locked {
+            let entries = try load().entries
+            var unanswered = 0, inProgress = 0, done = 0
+            for entry in entries {
+                switch entry.status {
+                case .unanswered: unanswered += 1
+                case .inProgress: inProgress += 1
+                case .done: done += 1
+                }
+            }
+            return (entries.count, unanswered, inProgress, done)
+        }
+    }
+
     public func entries(status: InboxStatus? = nil, label: String? = nil) throws -> [InboxEntry] {
         try locked {
             try load().entries.filter { entry in
