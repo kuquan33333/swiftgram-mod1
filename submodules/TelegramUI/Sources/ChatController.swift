@@ -6132,6 +6132,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                     items = context.engine.data.get(
                         TelegramEngine.EngineData.Item.Peer.CanViewStats(id: peer.id)
                     )
+                    |> deliverOnMainQueue
                     |> map { canViewStats -> [ContextMenuItem] in
                         var items: [ContextMenuItem] = []
                         
