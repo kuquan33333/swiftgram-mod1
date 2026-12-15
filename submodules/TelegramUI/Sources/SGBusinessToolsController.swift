@@ -52,6 +52,7 @@ final class SGBusinessToolsController: ViewController {
     private let groupStatus = UILabel()
     private var groupDisposable: Disposable?
     private var automationDisposable: Disposable?
+    private let inboxEventQueue = DispatchQueue(label: "swiftgram.business.inbox-events", qos: .utility)
     private var automationEngine = AutomationEngine()
     private let accountGate = AccountGate()
     private let aiHeading = UILabel()
@@ -1871,21 +1872,55 @@ final class SGBusinessToolsController: ViewController {
         self.automationDisposable = (self.context.account.stateManager.notificationMessages
             |> deliverOnMainQueue).start(next: { [weak self] messageList in
             guard let self, self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else { return }
+            let inboxEnabled = self.moduleEnabled(.inbox)
+            let automationEnabled = self.moduleEnabled(.automation)
+            var inboxEvents: [InboxStore.InboundEvent] = []
             for (messages, _, _, _) in messageList {
                 for message in messages {
-                    self.handleIncomingMessage(EngineMessage(message))
+                    let engineMessage = EngineMessage(message)
+                    guard engineMessage.flags.contains(.Incoming) else { continue }
+                    if inboxEnabled {
+                        inboxEvents.append(InboxStore.InboundEvent(peerID: engineMessage.id.peerId.toInt64(),
+                            messageID: Int64(engineMessage.id.id),
+                            date: Date(timeIntervalSince1970: TimeInterval(engineMessage.timestamp))))
+                    }
+                    if automationEnabled { self.handleIncomingMessage(engineMessage) }
                 }
             }
+            self.persistInboxEvents(inboxEvents)
         })
     }
+    private func persistInboxEvents(_ events: [InboxStore.InboundEvent]) {
+        guard !events.isEmpty, self.moduleEnabled(.inbox),
+              let inbox = try? self.inboxStore(), let flags = try? self.flagsStore() else { return }
+        let accountID = self.accountID
+        let gate = self.accountGate
+        self.inboxEventQueue.async { [weak self] in
+            do {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.inbox) else { return }
+                    // Keep batches bounded, with no copied message text.
+                    for start in stride(from: 0, to: events.count, by: 256) {
+                        guard flags.isEnabled(.inbox) else { return }
+                        _ = try inbox.recordInboundBatch(Array(events[start..<min(start + 256, events.count)]))
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.moduleEnabled(.inbox),
+                          let selected = self.selectedModule,
+                          self.screens.indices.contains(selected),
+                          self.screens[selected].module == .inbox else { return }
+                    self.setInboxStatus(self.text("InboxRefreshError"))
+                }
+            }
+        }
+    }
+
     private func handleIncomingMessage(_ message: EngineMessage) {
         let peerID = message.id.peerId.toInt64()
         guard message.flags.contains(.Incoming) else { return }
         let messageID = Int64(message.id.id)
-        if self.moduleEnabled(.inbox) {
-            _ = try? self.inboxStore().recordInbound(peerID: peerID, messageID: messageID,
-                                                      at: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
-        }
         // Restrict automatic actions to explicitly scoped, consented private
         // human text messages while the app is active. Unsupported triggers
         // and AI modes remain disabled until their real context is available.
