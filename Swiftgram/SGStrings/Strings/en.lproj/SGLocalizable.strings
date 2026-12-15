@@ -756,3 +756,8 @@
 "BusinessCRM.FollowUpSection" = "Follow-up & history";
 "BusinessCRM.LinkSection" = "Chat link & duplicates";
 "BusinessCRM.DeleteSection" = "Delete profile";
+
+"BusinessTools.WorkspaceGroupCustomers" = "Accounts & customers";
+"BusinessTools.WorkspaceGroupOperations" = "Content & operations";
+"BusinessTools.WorkspaceGroupAutomation" = "AI & automation";
+"BusinessTools.WorkspaceGroupSystem" = "System";
