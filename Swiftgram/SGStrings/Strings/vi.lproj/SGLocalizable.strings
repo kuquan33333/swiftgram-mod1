@@ -908,3 +908,11 @@
 "BusinessTools.StoryNativeReview" = "Đã mở bản nháp trong trình soạn Telegram. Hãy kiểm tra và xác nhận tại đó.";
 "BusinessTools.PublishTransferScheduled" = "Soạn nội dung hẹn giờ trong Telegram";
 "BusinessTools.PublishTransferScheduledNote" = "Trình soạn bài hẹn giờ cho phép chọn thời điểm gửi thật trên Telegram. Lịch cục bộ không phải lịch máy chủ; chỉ mở trình soạn sẽ không gửi gì.";
+"BusinessTools.ContentMediaTelegram" = "Mở tệp trong Telegram";
+"BusinessTools.ContentMediaTelegramNote" = "Chọn một tệp cục bộ. Nội dung bản nháp được điền sẵn; chọn nơi nhận và xác nhận trong Telegram. Chỉ mở màn hình sẽ không gửi gì.";
+"BusinessTools.ContentMediaTelegramReview" = "Đã mở màn hình xác nhận chia sẻ của Telegram; chưa xác minh việc gửi.";
+"BusinessTools.RuleEditSelected" = "Sửa quy tắc đã chọn";
+"BusinessTools.RuleEditNote" = "Chỉ sửa từ khóa và câu trả lời kịch bản. Giữ nguyên người nhận đã đồng ý và trạng thái bật/tắt. Tin nhắn đã gửi không thay đổi.";
+"BusinessTools.RuleEditSave" = "Lưu thay đổi";
+"BusinessTools.RuleEditDone" = "Đã lưu thay đổi quy tắc.";
+"BusinessTools.BackupNativeUnavailable" = "Trình sao lưu gốc chưa khả dụng với quyền truy cập hiện tại. Chưa thực hiện khôi phục.";
