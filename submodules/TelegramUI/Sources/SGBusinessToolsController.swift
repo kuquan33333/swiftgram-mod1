@@ -221,6 +221,10 @@ final class SGBusinessToolsController: ViewController {
     private var accountMeta: [Int64: ToolsAccountMeta] = [:]
     private let accountRows = UIStackView()
     private let accountSettings = UIButton(type: .system)
+    private let accountEditProfile = UIButton(type: .system)
+    private let accountMetaStatus = UILabel()
+    private var accountMetaRequest: UUID?
+    private var accountMetaLoadGeneration = 0
     private let backup = UIButton(type: .system)
     private let backupNote = UILabel()
     private let security = UIButton(type: .system)
@@ -345,6 +349,11 @@ final class SGBusinessToolsController: ViewController {
         self.primaryID = nil
         self.accounts = []
         self.accountMeta = [:]
+        self.accountMetaLoadGeneration += 1
+        self.accountMetaRequest = nil
+        self.accountMetaStatus.text = nil
+        self.analyticsRequest = nil
+        self.analyticsStatus.text = nil
         for view in self.accountRows.arrangedSubviews {
             self.accountRows.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -803,12 +812,13 @@ final class SGBusinessToolsController: ViewController {
         self.saveAccountMeta.addTarget(self, action: #selector(saveMeta), for: .touchUpInside)
         self.testProxy.addTarget(self, action: #selector(testPendingProxies), for: .touchUpInside)
         self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
+        self.accountEditProfile.addTarget(self, action: #selector(editAccountProfile), for: .touchUpInside)
         self.backup.addTarget(self, action: #selector(openBackup), for: .touchUpInside)
         self.security.addTarget(self, action: #selector(openSecurity), for: .touchUpInside)
         self.proxy.addTarget(self, action: #selector(openProxy), for: .touchUpInside)
         self.importProxy.addTarget(self, action: #selector(pickProxy), for: .touchUpInside)
         self.saveProxy.addTarget(self, action: #selector(confirmProxy), for: .touchUpInside)
-        for button in [self.accountSettings, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy, self.testProxy, self.saveAccountMeta] {
+        for button in [self.accountSettings, self.accountEditProfile, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy, self.testProxy, self.saveAccountMeta] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -856,6 +866,8 @@ final class SGBusinessToolsController: ViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         self.closeCRM()
+        self.analyticsRequest = nil
+        self.analyticsStatus.text = nil
     }
 
     private func crmText(_ key: String) -> String {
@@ -2631,6 +2643,9 @@ final class SGBusinessToolsController: ViewController {
         self.clearTaskReview()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
+        self.accountMetaLoadGeneration += 1
+        self.accountMetaRequest = nil
+        self.accountMetaStatus.text = nil
     }
     @objc private func activateKillSwitch() {
         self.flags.killSwitch()
@@ -2966,7 +2981,14 @@ final class SGBusinessToolsController: ViewController {
         }
         self.saveAccountMeta.tintColor = theme.list.itemAccentColor
         self.saveAccountMeta.setTitle(self.text("SaveAccountMeta"), for: .normal)
-        self.saveAccountMeta.isEnabled = self.moduleEnabled(.account)
+        self.saveAccountMeta.isEnabled = self.moduleEnabled(.account) && self.accountMetaRequest == nil
+        self.accountMetaStatus.numberOfLines = 0
+        self.accountMetaStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.accountMetaStatus.adjustsFontForContentSizeCategory = true
+        self.accountMetaStatus.textColor = theme.list.itemSecondaryTextColor
+        self.accountMetaStatus.isHidden = self.accountMetaStatus.text == nil
+        self.accountLabel.isEnabled = self.saveAccountMeta.isEnabled
+        self.accountGroup.isEnabled = self.saveAccountMeta.isEnabled
         self.testProxy.tintColor = theme.list.itemAccentColor
         self.testProxy.setTitle(self.text("TestProxy"), for: .normal)
         self.testProxy.isHidden = self.pendingProxies.isEmpty
@@ -2975,11 +2997,11 @@ final class SGBusinessToolsController: ViewController {
         for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
         self.backupNote.text = self.text("BackupNote")
         self.proxyNote.text = self.text("ProxyNote")
-        for (button, key) in [(self.accountSettings, "AccountSettings"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
+        for (button, key) in [(self.accountSettings, "AccountSettings"), (self.accountEditProfile, "AccountEditProfile"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             let isProxy = button === self.proxy || button === self.importProxy || button === self.saveProxy
-            button.isEnabled = self.moduleEnabled(isProxy ? .proxy : .account)
+            button.isEnabled = button === self.security ? self.toolsActive : self.moduleEnabled(isProxy ? .proxy : .account)
         }
         self.saveProxy.isHidden = self.pendingProxies.isEmpty
         self.saveProxy.isEnabled = self.moduleEnabled(.proxy) && !self.proxyBusy && !self.pendingProxies.isEmpty
@@ -3023,6 +3045,15 @@ final class SGBusinessToolsController: ViewController {
             button.isEnabled = self.moduleEnabled(.account) && ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: ids, enabled: true)
             button.addAction(UIAction { [weak self] _ in self?.switchAccount(id) }, for: .touchUpInside)
             self.accountRows.addArrangedSubview(button)
+        }
+        if !ids.isEmpty && self.accountRows.arrangedSubviews.isEmpty {
+            let empty = UILabel()
+            empty.numberOfLines = 0
+            empty.font = .preferredFont(forTextStyle: .body)
+            empty.adjustsFontForContentSizeCategory = true
+            empty.textColor = theme.list.itemSecondaryTextColor
+            empty.text = self.text("AccountNoMatches")
+            self.accountRows.addArrangedSubview(empty)
         }
     }
 
@@ -3475,7 +3506,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func moduleGroups() -> [[UIView]] {
         [
-            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote],
+            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
@@ -3659,36 +3690,60 @@ final class SGBusinessToolsController: ViewController {
         return ToolsAccountMetaStore(directory: directory)
     }
     private func loadAccountMeta() {
-        guard SGSimpleSettings.shared.businessToolsEnabled else { return }
+        guard SGSimpleSettings.shared.businessToolsEnabled, self.accountMetaRequest == nil,
+              let store = try? self.metaStore() else { return }
+        self.accountMetaLoadGeneration += 1
+        let generation = self.accountMetaLoadGeneration
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let loaded = (try? self?.metaStore().all()) ?? nil
+            let loaded = try? store.all()
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.accountGate.allows(accountID: self.accountID), let loaded else { return }
+                guard let self, self.accountGate.allows(accountID: self.accountID),
+                      self.accountMetaLoadGeneration == generation, self.accountMetaRequest == nil, let loaded else { return }
                 self.accountMeta = loaded
                 if let current = loaded[self.accountID] {
-                    if (self.accountLabel.text ?? "").isEmpty { self.accountLabel.text = current.label }
-                    if (self.accountGroup.text ?? "").isEmpty { self.accountGroup.text = current.group }
+                    if (self.accountLabel.text ?? "").isEmpty && !self.accountLabel.isFirstResponder { self.accountLabel.text = current.label }
+                    if (self.accountGroup.text ?? "").isEmpty && !self.accountGroup.isFirstResponder { self.accountGroup.text = current.group }
                 }
                 self.updateAccountTools()
             }
         }
     }
     @objc private func saveMeta() {
-        guard self.moduleEnabled(.account) else { return }
+        guard self.moduleEnabled(.account), self.accountMetaRequest == nil else { return }
+        guard let store = try? self.metaStore(), let flags = try? self.flagsStore() else {
+            self.accountMetaStatus.text = self.text("AccountMetaFailed")
+            self.updateAccountTools()
+            return
+        }
         let meta = ToolsAccountMeta(label: self.accountLabel.text ?? "", group: self.accountGroup.text ?? "")
         let accountID = self.accountID, gate = self.accountGate
+        let request = UUID()
+        self.accountMetaLoadGeneration += 1
+        self.accountMetaRequest = request
+        self.accountMetaStatus.text = self.text("Loading")
+        self.updateAccountTools()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let ok: Bool
-            do {
-                guard let store = try self?.metaStore() else { throw CRMError.invalid }
-                try gate.withLocalAccess(accountID: accountID) { try store.set(meta, for: accountID) }
-                ok = true
-            } catch { ok = false }
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.account) else { throw ToolsStoreError.authorizationRequired }
+                    try store.set(meta, for: accountID)
+                    return try store.all()
+                }
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.moduleEnabled(.account) else { return }
-                guard ok else { self.flagsStatus.text = self.text("TasksUnavailable"); self.updateAccountTools(); return }
-                self.accountMeta[accountID] = meta
-                self.loadAccountMeta()
+                guard let self, self.accountMetaRequest == request else { return }
+                self.accountMetaRequest = nil
+                guard self.moduleEnabled(.account) else { self.accountMetaStatus.text = nil; self.updateAccountTools(); return }
+                switch result {
+                case let .success(loaded):
+                    self.accountMeta = loaded
+                    self.accountLabel.text = loaded[accountID]?.label ?? ""
+                    self.accountGroup.text = loaded[accountID]?.group ?? ""
+                    self.accountMetaStatus.text = self.text("AccountMetaSaved")
+                case .failure:
+                    self.accountMetaStatus.text = self.text("AccountMetaFailed")
+                }
+                self.updateAccountTools()
             }
         }
     }
@@ -3753,6 +3808,11 @@ final class SGBusinessToolsController: ViewController {
         (self.context.sharedContext.mainWindow?.viewController as? TelegramRootController)?.openSettings(edit: false)
     }
 
+    @objc private func editAccountProfile() {
+        guard self.moduleEnabled(.account) else { return }
+        (self.context.sharedContext.mainWindow?.viewController as? TelegramRootController)?.openSettings(edit: true)
+    }
+
     @objc private func openBackup() {
         guard self.moduleEnabled(.account) else { return }
         if self.context.sharedContext.immediateSGStatus.status > 1 {
@@ -3763,7 +3823,8 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func openSecurity() {
-        guard self.moduleEnabled(.account) else { return }
+        // Native privacy/security settings do not depend on an optional business module.
+        guard self.toolsActive else { return }
         self.push(self.context.sharedContext.makePrivacyAndSecurityController(context: self.context))
     }
 
