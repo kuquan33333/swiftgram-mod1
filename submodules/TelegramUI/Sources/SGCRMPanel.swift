@@ -45,6 +45,7 @@ final class SGCRMPanel: UIStackView {
     private let detail = UILabel()
     private let mergeButton = UIButton(type: .system)
     private var mergeCandidate: CRMCustomer?
+    private var colorsApplied = false
     private var primaryColor: UIColor = .label
     private var accentColor: UIColor = .systemBlue
 
@@ -147,6 +148,10 @@ final class SGCRMPanel: UIStackView {
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func applyColors(primary: UIColor, accent: UIColor) {
+        // Frequent account/presentation updates must not rebuild customer rows
+        // unless their colors actually changed. Data changes render via reload.
+        guard !colorsApplied || !primaryColor.isEqual(primary) || !accentColor.isEqual(accent) else { return }
+        colorsApplied = true
         primaryColor = primary; accentColor = accent
         for field in [query, name, username, phone, labels, purpose, consentEvidence, historyInput] {
             field.textColor = primary
