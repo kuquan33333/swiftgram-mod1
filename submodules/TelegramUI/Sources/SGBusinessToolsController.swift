@@ -372,8 +372,8 @@ final class SGBusinessToolsController: ViewController {
         self.logoutDisposable = (context.account.loggedOut |> deliverOnMainQueue).start(next: { [weak self] loggedOut in
             if loggedOut { self?.invalidateBusinessAccount() }
         })
-        // Read-only account availability for the native chat CRM entry.
-        // Do not instantiate module layouts or start Automation on startup.
+        // Read-only account availability for native CRM and opt-in Inbox.
+        // Do not instantiate module layouts or start automated replies on startup.
         if SGSimpleSettings.shared.businessToolsEnabled, self.accountGate.allows(accountID: self.accountID) {
             self.flags = (try? self.flagsStore().flags()) ?? ToolsFeatureFlags()
             self.observeAccountsIfNeeded()
@@ -997,6 +997,10 @@ final class SGBusinessToolsController: ViewController {
             if self.isNodeLoaded && self.hasOpenedWorkspace {
                 self.updateAccountTools()
                 self.openCRMIfVisible()
+            } else {
+                // The root owns this controller for the primary account. An
+                // explicitly enabled Inbox must not require visiting Tools.
+                self.startAutomationCoordinator()
             }
         })
     }
@@ -1017,6 +1021,7 @@ final class SGBusinessToolsController: ViewController {
         self.closeCRM()
         self.clearInboxOverview()
         self.clearPublishLookup()
+        self.clearStoryTargetLookup()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
     }
@@ -2571,11 +2576,11 @@ final class SGBusinessToolsController: ViewController {
         self.setInboxStatus(self.text("InboxQuickReplyCopied"))
     }
 
-    /// Foreground coordinator: real incoming messages from the native
-    /// state manager. Not dependent on the Tools tab being visible after
-    /// first load; gated by automation/inbox flags at event time.
+    /// Native account-owned notification subscription. Local Inbox metadata
+    /// may be collected when explicitly enabled, before the Tools UI opens.
+    /// Automated reply eligibility is unchanged and still requires opening it.
     func startAutomationCoordinator() {
-        guard self.hasOpenedWorkspace, self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else {
+        guard self.moduleEnabled(.inbox) || (self.hasOpenedWorkspace && self.moduleEnabled(.automation)) else {
             self.automationDisposable?.dispose()
             self.automationDisposable = nil
             return
@@ -2583,9 +2588,10 @@ final class SGBusinessToolsController: ViewController {
         guard self.automationDisposable == nil else { return }
         self.automationDisposable = (self.context.account.stateManager.notificationMessages
             |> deliverOnMainQueue).start(next: { [weak self] messageList in
-            guard let self, self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else { return }
+            guard let self else { return }
             let inboxEnabled = self.moduleEnabled(.inbox)
-            let automationEnabled = self.moduleEnabled(.automation)
+            let automationEnabled = self.hasOpenedWorkspace && self.moduleEnabled(.automation)
+            guard inboxEnabled || automationEnabled else { return }
             var inboxEvents: [InboxStore.InboundEvent] = []
             for (messages, _, _, _) in messageList {
                 for message in messages {
@@ -2638,7 +2644,7 @@ final class SGBusinessToolsController: ViewController {
         // Restrict automatic actions to explicitly scoped, consented private
         // human text messages while the app is active. Unsupported triggers
         // and AI modes remain disabled until their real context is available.
-        guard self.moduleEnabled(.automation), self.accountGate.allows(accountID: self.accountID),
+        guard self.hasOpenedWorkspace, self.moduleEnabled(.automation), self.accountGate.allows(accountID: self.accountID),
               UIApplication.shared.applicationState == .active,
               message.id.peerId.namespace == Namespaces.Peer.CloudUser,
               case let .user(author)? = message.author, author.botInfo == nil,
@@ -3675,7 +3681,7 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil || self.selectedGroupPeer != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) {
-            self.clearPublishLookup(); self.publishStatus.text = nil
+            self.clearPublishLookup(); self.clearPublishSelection(); self.publishStatus.text = nil
             self.contentRequest = nil; self.contentSnapshot = nil; self.clearContentRows()
         }
         if !self.moduleEnabled(.story) { self.clearStoryTargetLookup(); self.storyRequest = nil; self.storySnapshot = nil; self.clearStoryRows() }
