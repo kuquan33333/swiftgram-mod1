@@ -41,13 +41,23 @@ public final class AccountMediaLibrary {
             guard size <= Self.maximumFileBytes else { throw Failure.limitExceeded }
             try ensureDirectory()
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard files.count < Self.maximumFiles else { throw Failure.limitExceeded }
             var occupied = 0
+            var committedFiles = 0
             for file in files {
                 let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                // The process-wide lock excludes another import in this library.
+                // Only the reserved staging namespace is eligible for recovery;
+                // older UUID.sgpart names may be genuine imported files.
+                if BoundedMediaCopy.isStagingName(file.lastPathComponent) {
+                    guard info.isRegularFile == true, info.isSymbolicLink != true else { throw Failure.invalidFile }
+                    try FileManager.default.removeItem(at: file)
+                    continue
+                }
                 guard isReference(file.lastPathComponent), info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes >= 0, bytes <= Self.maximumAccountBytes - occupied else { throw Failure.invalidFile }
                 occupied += bytes
+                committedFiles += 1
             }
+            guard committedFiles < Self.maximumFiles else { throw Failure.limitExceeded }
             guard size <= Self.maximumAccountBytes - occupied else { throw Failure.limitExceeded }
             let ext = source.pathExtension.lowercased()
             let safeExtension = !ext.isEmpty && ext.count <= 12 && ext.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) }
