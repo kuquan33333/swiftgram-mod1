@@ -466,7 +466,7 @@
 "BusinessTools.TasksRefresh" = "Refresh tasks";
 "BusinessTools.TasksUnavailable" = "Task data unavailable.";
 "BusinessTools.Automation" = "Bot and automation";
-"BusinessTools.AutomationNote" = "Local automation runs in the foreground and is not guaranteed 24/7. Cloud automation is off by default. AI replies are drafts unless you explicitly enable auto-send.";
+"BusinessTools.AutomationNote" = "Local scripted rules run only in the foreground after opening Tools and only for approved private contacts. AI drafts require manual review; cloud automation is not active.";
 "BusinessTools.AutomationCreate" = "Create welcome rule (off by default)";
 "BusinessTools.AutomationRuleName" = "Welcome";
 "BusinessTools.AutomationWelcomeText" = "Hello, thank you for messaging us.";
@@ -898,7 +898,7 @@
 "BusinessTools.InboxOverviewConversationScope" = "Local workflow metadata only: up to 50 recent conversations per account, up to 20 accounts. Filters apply to this sample. Select a conversation in another account to switch and open its native chat; messages are not copied.";
 "BusinessTools.StoryOpenChannel" = "Open channel Story editor";
 "BusinessTools.StoryChannelTitle" = "Choose a channel";
-"BusinessTools.StoryChannelNote" = "Up to 20 channels from Telegram's current Story list. The native editor checks final eligibility and permissions. Local media and privacy settings are not transferred automatically.";
+"BusinessTools.StoryChannelNote" = "Up to 20 channels from Telegram's current Story list. Choose one saved attachment and caption, or open the camera. Review the final privacy and duration in the native editor.";
 "BusinessTools.PublishChooseChat" = "Choose existing group or channel";
 "BusinessTools.PublishOpenScheduled" = "Open native scheduled messages";
 "BusinessTools.GroupChooseExisting" = "Choose joined group or channel";
@@ -939,10 +939,11 @@
 "BusinessTools.PublishTransferScheduled" = "Review text in native scheduled composer";
 "BusinessTools.PublishTransferScheduledNote" = "The scheduled composer lets you choose the actual Telegram send time. The local calendar is not a server schedule; nothing is sent merely by opening it.";
 "BusinessTools.ContentMediaTelegram" = "Open attachment in Telegram";
-"BusinessTools.ContentMediaTelegramNote" = "Choose one local file. Its draft text is prefilled; select the destination and confirm in Telegram. Nothing is sent by opening this screen.";
+"BusinessTools.ContentMediaTelegramNote" = "Choose one local attachment to share as a file with its draft text. Review the caption and destination in Telegram before confirming. Keep the attachment until upload finishes.";
 "BusinessTools.ContentMediaTelegramReview" = "Opened native sharing review; delivery is not verified.";
 "BusinessTools.RuleEditSelected" = "Edit selected rule";
 "BusinessTools.RuleEditNote" = "Edit the keyword and scripted reply only. The same approved recipient and enabled/disabled state are retained. Previously sent messages are unaffected.";
 "BusinessTools.RuleEditSave" = "Save changes";
 "BusinessTools.RuleEditDone" = "Rule changes saved.";
 "BusinessTools.BackupNativeUnavailable" = "Native backup manager is unavailable at the current access level. No restore was attempted.";
+"BusinessTools.ContentMediaCaptionTooLong" = "The draft is too long for the file handoff. Shorten it before continuing.";
