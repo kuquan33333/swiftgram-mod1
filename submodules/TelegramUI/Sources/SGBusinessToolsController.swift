@@ -52,6 +52,22 @@ final class SGBusinessToolsController: ViewController {
     private let groupManaged = UIButton(type: .system)
     private let groupStatus = UILabel()
     private var groupDisposable: Disposable?
+    private var crmPeerDisposable: Disposable?
+    private var campaignDisposable: Disposable?
+    private var groupRequestID: UUID?
+    private let groupRoster = UIButton(type: .system)
+    private let groupRosterFilter = UIButton(type: .system)
+    private let groupRosterRows = UIStackView()
+    private let groupRosterStatus = UILabel()
+    private let groupRosterPrevious = UIButton(type: .system)
+    private let groupRosterNext = UIButton(type: .system)
+    private let groupCopyInvite = UIButton(type: .system)
+    private var groupRosterPeers: [EnginePeer] = []
+    private var groupRosterHasMore = false
+    private var groupRosterLoaded = false
+    private var groupRosterAdminOnly = false
+    private var groupRosterPage = 0
+    private var createdGroupInvite: String?
     private var automationDisposable: Disposable?
     private let inboxEventQueue = DispatchQueue(label: "swiftgram.business.inbox-events", qos: .utility)
     private var automationEngine = AutomationEngine()
@@ -325,6 +341,8 @@ final class SGBusinessToolsController: ViewController {
         self.accountsDisposable?.dispose()
         self.logoutDisposable?.dispose()
         self.groupDisposable?.dispose()
+        self.crmPeerDisposable?.dispose()
+        self.campaignDisposable?.dispose()
         self.automationDisposable?.dispose()
         self.aiTask?.cancel()
         self.aiSession?.invalidateAndCancel()
@@ -347,8 +365,11 @@ final class SGBusinessToolsController: ViewController {
         self.campaignRunning = false
         self.automationDisposable?.dispose()
         self.automationDisposable = nil
-        self.groupDisposable?.dispose()
-        self.groupDisposable = nil
+        self.clearGroupWorkspace()
+        self.campaignDisposable?.dispose()
+        self.campaignDisposable = nil
+        self.crmPeerDisposable?.dispose()
+        self.crmPeerDisposable = nil
         self.stopProviderRequests()
         // Local subscriptions are stopped. Persist uncertain outcomes, not
         // a false remote cancellation or a resumable pending send.
@@ -823,6 +844,20 @@ final class SGBusinessToolsController: ViewController {
         self.groupJoinRequest.titleLabel?.numberOfLines = 0
         self.groupJoinRequest.addTarget(self, action: #selector(joinRequestTapped), for: .touchUpInside)
         self.groupManaged.addTarget(self, action: #selector(loadManagedChannels), for: .touchUpInside)
+        self.groupRoster.addTarget(self, action: #selector(loadGroupRoster), for: .touchUpInside)
+        self.groupRosterFilter.addTarget(self, action: #selector(toggleGroupRosterFilter), for: .touchUpInside)
+        self.groupRosterPrevious.addTarget(self, action: #selector(previousGroupRosterPage), for: .touchUpInside)
+        self.groupRosterNext.addTarget(self, action: #selector(nextGroupRosterPage), for: .touchUpInside)
+        self.groupCopyInvite.addTarget(self, action: #selector(copyGroupInvite), for: .touchUpInside)
+        self.groupRosterRows.axis = .vertical
+        self.groupRosterRows.spacing = 8
+        self.groupRosterStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.groupRosterStatus.adjustsFontForContentSizeCategory = true
+        self.groupRosterStatus.numberOfLines = 0
+        self.groupRosterPrevious.isHidden = true
+        self.groupRosterNext.isHidden = true
+        self.groupRosterFilter.isHidden = true
+        self.groupCopyInvite.isHidden = true
         self.groupOpenRequests.addTarget(self, action: #selector(openGroupRequests), for: .touchUpInside)
         self.groupOpenInfo.addTarget(self, action: #selector(openGroupInfo), for: .touchUpInside)
         for button in [self.groupCheck, self.groupManaged, self.groupOpenRequests, self.groupOpenInfo] {
@@ -897,6 +932,8 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func closeCRM() {
+        self.crmPeerDisposable?.dispose()
+        self.crmPeerDisposable = nil
         if let panel = self.crmPanel {
             panel.onPageChanged = nil
             panel.clear()
@@ -932,8 +969,8 @@ final class SGBusinessToolsController: ViewController {
                 self.updateAccountTools()
                 return
             }
-            self.groupDisposable?.dispose()
-            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+            self.crmPeerDisposable?.dispose()
+            self.crmPeerDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
                 |> deliverOnMainQueue).start(next: { [weak self, weak panel] result in
                 guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm), case .result(let peer) = result, let peer else { return }
                 let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
@@ -943,8 +980,8 @@ final class SGBusinessToolsController: ViewController {
         panel.resolveLink = { [weak self, weak panel] username, completion in
             guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm),
                   case .username(let name) = GroupLink.parse(username) else { completion(nil, nil); return }
-            self.groupDisposable?.dispose()
-            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+            self.crmPeerDisposable?.dispose()
+            self.crmPeerDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
                 |> deliverOnMainQueue).start(next: { [weak self, weak panel] result in
                 guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm) else { return }
                 guard case .result(let peer) = result else { return }
@@ -1808,8 +1845,8 @@ final class SGBusinessToolsController: ViewController {
             _ = try ledger.updateItem(jobID: jobID, itemID: item.id, state: .running)
             let text = campaign.rendered(for: customer)
             let account = self.context.account
-            self.groupDisposable?.dispose()
-            self.groupDisposable = (enqueueMessages(account: account, peerId: EnginePeer.Id(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
+            self.campaignDisposable?.dispose()
+            self.campaignDisposable = (enqueueMessages(account: account, peerId: EnginePeer.Id(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
                 |> deliverOnMainQueue).start(completed: { [weak self] in
                 guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
                 // Enqueue is local only: item becomes unknown pending server
@@ -2825,6 +2862,7 @@ final class SGBusinessToolsController: ViewController {
         else {
             self.flags.enabledModules.remove(module)
             if module == .inbox { self.clearInboxView() }
+            if module == .group { self.clearGroupWorkspace() }
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
             if module == .automation {
@@ -2857,8 +2895,9 @@ final class SGBusinessToolsController: ViewController {
         self.automationDisposable = nil
         self.stopProviderRequests()
         self.clearPublishLookup()
-        self.groupDisposable?.dispose()
-        self.groupDisposable = nil
+        self.clearGroupWorkspace()
+        self.campaignDisposable?.dispose()
+        self.campaignDisposable = nil
         self.closeCRM()
         self.pendingImport.removeAll()
         self.pendingRestore = nil
@@ -2983,6 +3022,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         self.startAutomationCoordinator()
+        if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) {
             self.clearPublishLookup(); self.publishStatus.text = nil
@@ -3014,21 +3054,31 @@ final class SGBusinessToolsController: ViewController {
         self.groupHeading.textColor = theme.list.itemPrimaryTextColor
         self.groupSearch.placeholder = self.text("GroupSearch")
         self.groupSearch.textColor = theme.list.itemPrimaryTextColor
-        self.groupSearch.isEnabled = self.moduleEnabled(.group)
+        self.groupSearch.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         self.groupStatus.textColor = theme.list.itemSecondaryTextColor
         self.groupStatus.isHidden = self.groupStatus.text == nil
         for (button, key) in [(self.groupCheck, "GroupCheck"), (self.groupManaged, "GroupStoryChannels"), (self.groupOpenRequests, "GroupOpenRequests"), (self.groupOpenInfo, "GroupOpenInfo")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.group)
+            button.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         }
         self.groupTitle.placeholder = self.text("GroupTitle")
-        self.groupTitle.isEnabled = self.moduleEnabled(.group)
+        self.groupTitle.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         for (button, key) in [(self.groupCreateChannel, "GroupCreateChannel"), (self.groupCreateGroup, "GroupCreateGroup"), (self.groupInvite, "GroupInvite"), (self.groupJoin, "GroupJoin"), (self.groupMembers, "GroupMembers"), (self.groupJoinRequest, "GroupJoinRequest")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.group)
+            button.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
         }
+        for (button, key) in [(self.groupRoster, "GroupRoster"), (self.groupRosterFilter, self.groupRosterAdminOnly ? "GroupRosterAdminOnly" : "GroupRosterAll"), (self.groupRosterPrevious, "TaskPrevious"), (self.groupRosterNext, "ContentNext"), (self.groupCopyInvite, "GroupCopyInvite")] {
+            button.setTitle(self.text(key), for: .normal)
+            button.tintColor = theme.list.itemAccentColor
+            button.isEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
+        }
+        self.groupJoin.setTitle(self.text("GroupNativeJoin"), for: .normal)
+        self.groupCopyInvite.isHidden = self.createdGroupInvite == nil
+        self.groupRosterRows.isUserInteractionEnabled = self.moduleEnabled(.group) && self.groupRequestID == nil
+        self.groupRosterStatus.textColor = theme.list.itemSecondaryTextColor
+        self.groupRosterStatus.isHidden = self.groupRosterStatus.text == nil
         self.aiHeading.text = self.text("AI")
         self.aiHeading.textColor = theme.list.itemPrimaryTextColor
         self.aiModel.placeholder = self.text("AIModel")
@@ -3512,97 +3562,259 @@ final class SGBusinessToolsController: ViewController {
         })
     }
 
-    private func withSearchedPeer(_ action: @escaping (EnginePeer) -> Void) {
-        guard self.moduleEnabled(.group) else {
-            self.groupStatus.text = self.text("ModuleOff")
-            self.updateAccountTools()
-            return
+    private func groupIsMember(_ peer: EnginePeer) -> Bool {
+        switch peer {
+        case let .channel(channel): return channel.participationStatus == .member
+        case let .legacyGroup(group): return group.membership == .Member && !group.flags.contains(.deactivated)
+        default: return false
         }
-        guard case .username(let name) = GroupLink.parse(self.groupSearch.text ?? "") else {
-            self.groupStatus.text = self.text("GroupInvalidLink")
-            self.updateAccountTools()
-            return
-        }
-        self.groupDisposable?.dispose()
-        self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-            |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, self.moduleEnabled(.group), case .result(let peer) = result else { return }
-            guard let peer else {
-                self.groupStatus.text = self.text("GroupNotFound")
-                self.updateAccountTools()
-                return
-            }
-            action(peer)
-        })
     }
+
+    private func groupIsAdmin(_ peer: EnginePeer) -> Bool {
+        guard self.groupIsMember(peer) else { return false }
+        switch peer {
+        case let .channel(channel): return channel.flags.contains(.isCreator) || channel.adminRights != nil
+        case let .legacyGroup(group):
+            switch group.role {
+            case .creator, .admin: return true
+            case .member: return false
+            }
+        default: return false
+        }
+    }
+
+    private func groupCanInvite(_ peer: EnginePeer) -> Bool {
+        guard self.groupIsMember(peer) else { return false }
+        switch peer {
+        case let .channel(channel):
+            return channel.flags.contains(.isCreator) || channel.adminRights?.rights.contains(.canInviteUsers) == true
+        case let .legacyGroup(group):
+            switch group.role {
+            case .creator: return true
+            case let .admin(rights, _): return rights.rights.contains(.canInviteUsers)
+            case .member: return false
+            }
+        default: return false
+        }
+    }
+
+    private func setGroupStatus(_ text: String) {
+        self.groupStatus.text = text
+        self.updateAccountTools()
+    }
+
+    private func beginGroupRequest() -> (UUID, MetaDisposable)? {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return nil }
+        let request = UUID()
+        let disposable = MetaDisposable()
+        self.groupRequestID = request
+        self.groupDisposable = disposable
+        self.setGroupStatus(self.text("GroupChecking"))
+        return (request, disposable)
+    }
+
+    @discardableResult private func finishGroupRequest(_ request: UUID) -> Bool {
+        guard self.groupRequestID == request else { return false }
+        self.groupRequestID = nil
+        let disposable = self.groupDisposable
+        self.groupDisposable = nil
+        disposable?.dispose()
+        return self.moduleEnabled(.group)
+    }
+
+    private func clearGroupWorkspace() {
+        let pending = self.groupRequestID != nil
+        self.groupRequestID = nil
+        self.groupDisposable?.dispose()
+        self.groupDisposable = nil
+        self.groupRosterPeers.removeAll()
+        self.groupRosterLoaded = false
+        self.groupRosterHasMore = false
+        self.groupRosterPage = 0
+        self.createdGroupInvite = nil
+        self.groupRosterStatus.text = nil
+        self.groupRosterFilter.isHidden = true
+        self.groupRosterPrevious.isHidden = true
+        self.groupRosterNext.isHidden = true
+        self.groupCopyInvite.isHidden = true
+        for view in self.groupRosterRows.arrangedSubviews {
+            self.groupRosterRows.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+        self.groupStatus.text = pending ? self.text("GroupOperationUnknown") : nil
+    }
+
+    private func withSearchedPeer(_ action: @escaping (EnginePeer) -> Void) {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+        let raw = self.groupSearch.text ?? ""
+        guard case .username(let name) = GroupLink.parse(raw) else {
+            self.setGroupStatus(self.text("GroupInvalidLink")); return
+        }
+        guard let (request, disposable) = self.beginGroupRequest() else { return }
+        disposable.set((self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
+            |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, case .result(let peer) = result, self.finishGroupRequest(request) else { return }
+            guard self.groupSearch.text == raw else { self.updateAccountTools(); return }
+            guard let peer else { self.setGroupStatus(self.text("GroupNotFound")); return }
+            switch peer {
+            case .channel, .legacyGroup: action(peer)
+            default: self.setGroupStatus(self.text("GroupInvalidLink"))
+            }
+            self.updateAccountTools()
+        }))
+    }
+
+    private func confirmGroupAction(title: String, detail: String, action: @escaping () -> Void) {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+        let alert = UIAlertController(title: self.text("GroupReviewAction"), message: title + "\n" + detail, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+            guard let self, self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+            action()
+        })
+        self.present(alert, animated: true)
+    }
+
     @objc private func createChannelTapped() { self.createGroupOrChannel(channel: true) }
     @objc private func createGroupTapped() { self.createGroupOrChannel(channel: false) }
     private func createGroupOrChannel(channel: Bool) {
-        guard self.moduleEnabled(.group) else { self.groupStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
         let title = (self.groupTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { self.groupStatus.text = self.text("GroupTitleNeeded"); self.updateAccountTools(); return }
-        self.groupStatus.text = self.text("GroupChecking")
-        self.updateAccountTools()
-        let signal = channel
-            ? self.context.engine.peers.createChannel(title: title, description: nil)
-            : self.context.engine.peers.createSupergroup(title: title, description: nil)
-        self.groupDisposable?.dispose()
-        self.groupDisposable = (signal |> deliverOnMainQueue).start(next: { [weak self] peerId in
-            guard let self else { return }
-            self.groupStatus.text = self.text("GroupCreated") + ": " + title
-            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
-            self.present(chat, in: .window(.root))
-            self.updateAccountTools()
-        }, error: { [weak self] _ in
-            guard let self else { return }
-            self.groupStatus.text = self.text("GroupCreateFailed")
-            self.updateAccountTools()
-        })
+        guard !title.isEmpty else { self.setGroupStatus(self.text("GroupTitleNeeded")); return }
+        self.confirmGroupAction(title: self.text(channel ? "GroupCreateChannel" : "GroupCreateGroup"), detail: title) { [weak self] in
+            guard let self, let (request, disposable) = self.beginGroupRequest() else { return }
+            let signal = channel
+                ? self.context.engine.peers.createChannel(title: title, description: nil)
+                : self.context.engine.peers.createSupergroup(title: title, description: nil)
+            disposable.set((signal |> deliverOnMainQueue).start(next: { [weak self] peerId in
+                guard let self, self.finishGroupRequest(request) else { return }
+                self.setGroupStatus(self.text("GroupCreated") + ": " + title)
+                if self.selectedModule.flatMap({ self.screens[$0].module }) == .group {
+                    let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                    self.present(chat, in: .window(.root))
+                }
+            }, error: { [weak self] _ in
+                guard let self, self.finishGroupRequest(request) else { return }
+                self.setGroupStatus(self.text("GroupCreateFailed"))
+            }))
+        }
     }
+
     @objc private func createInviteTapped() {
         self.withSearchedPeer { [weak self] peer in
             guard let self else { return }
-            self.groupDisposable = (self.context.engine.peers.createPeerExportedInvitation(peerId: peer.id, title: "Business Suite", expireDate: nil, usageLimit: nil, requestNeeded: true, subscriptionPricing: nil)
-                |> deliverOnMainQueue).start(next: { [weak self] invitation in
-                guard let self else { return }
-                self.groupStatus.text = invitation.map { $0.link } ?? self.text("GroupInviteFailed")
-                self.updateAccountTools()
-            }, error: { [weak self] _ in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupInviteFailed")
-                self.updateAccountTools()
-            })
+            guard self.groupCanInvite(peer) else { self.setGroupStatus(self.text("GroupAdminRequired")); return }
+            self.confirmGroupAction(title: self.text("GroupInvite"), detail: peer.debugDisplayTitle) { [weak self] in
+                guard let self, let (request, disposable) = self.beginGroupRequest() else { return }
+                self.createdGroupInvite = nil
+                disposable.set((self.context.engine.peers.createPeerExportedInvitation(peerId: peer.id, title: "Business Suite", expireDate: nil, usageLimit: nil, requestNeeded: true, subscriptionPricing: nil)
+                    |> deliverOnMainQueue).start(next: { [weak self] invitation in
+                    guard let self, self.finishGroupRequest(request) else { return }
+                    self.createdGroupInvite = invitation.map { $0.link }
+                    self.setGroupStatus(self.createdGroupInvite ?? self.text("GroupInviteFailed"))
+                }, error: { [weak self] _ in
+                    guard let self, self.finishGroupRequest(request) else { return }
+                    self.setGroupStatus(self.text("GroupInviteFailed"))
+                }))
+            }
         }
     }
+
+    @objc private func copyGroupInvite() {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil, let link = self.createdGroupInvite else { return }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": link]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+        self.setGroupStatus(self.text("GroupInviteCopied"))
+    }
+
     @objc private func joinGroupTapped() {
+        // Native Telegram performs the join/leave action and displays actual
+        // membership or a pending approval; never infer a successful join.
         self.withSearchedPeer { [weak self] peer in
             guard let self else { return }
-            self.groupDisposable = (self.context.engine.peers.joinChannel(peerId: peer.id, hash: nil)
-                |> deliverOnMainQueue).start(next: { [weak self] _ in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupJoined") + " " + peer.debugDisplayTitle
-                self.updateAccountTools()
-            }, error: { [weak self] _ in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupJoinFailed")
-                self.updateAccountTools()
-            })
+            self.setGroupStatus(self.text("GroupNativeJoin"))
+            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+            self.present(chat, in: .window(.root))
         }
     }
+
     @objc private func membersTapped() {
         self.withSearchedPeer { [weak self] peer in
-            guard let self else { return }
-            self.groupDisposable = (self.context.engine.peers.channelMembers(peerId: peer.id, limit: 64)
-                |> deliverOnMainQueue).start(next: { [weak self] members in
-                guard let self else { return }
-                if let members {
-                    self.groupStatus.text = self.text("GroupMembersCount") + ": " + String(members.count) + (members.count >= 64 ? "+" : "")
-                } else {
-                    self.groupStatus.text = self.text("GroupMembersUnavailable")
-                }
-                self.updateAccountTools()
-            })
+            guard let self, let (request, disposable) = self.beginGroupRequest() else { return }
+            disposable.set((self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.ParticipantCount(id: peer.id))
+                |> deliverOnMainQueue).start(next: { [weak self] count in
+                guard let self, self.finishGroupRequest(request) else { return }
+                self.setGroupStatus(count.map { self.text("GroupCachedCount") + ": " + String($0) } ?? self.text("GroupCachedUnknown"))
+            }))
         }
+    }
+
+    @objc private func loadGroupRoster() {
+        guard let (request, disposable) = self.beginGroupRequest() else { return }
+        disposable.set((combineLatest(
+            self.context.engine.messages.chatListPeers(group: .root, filterPredicate: nil, count: 200),
+            self.context.engine.messages.chatListPeers(group: .archive, filterPredicate: nil, count: 200))
+            |> take(1)
+            |> deliverOnMainQueue).start(next: { [weak self] root, archive in
+                guard let self, self.finishGroupRequest(request) else { return }
+                var seen = Set<EnginePeer.Id>()
+                self.groupRosterPeers = (root.0 + archive.0).filter { peer in
+                    self.groupIsMember(peer) && seen.insert(peer.id).inserted
+                }.sorted {
+                    let comparison = $0.debugDisplayTitle.localizedStandardCompare($1.debugDisplayTitle)
+                    return comparison == .orderedSame ? $0.id.toInt64() < $1.id.toInt64() : comparison == .orderedAscending
+                }
+                self.groupRosterHasMore = root.1 || archive.1
+                self.groupRosterLoaded = true
+                self.groupRosterPage = 0
+                self.groupStatus.text = nil
+                self.renderGroupRoster()
+            }))
+    }
+
+    @objc private func toggleGroupRosterFilter() {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil, self.groupRosterLoaded else { return }
+        self.groupRosterAdminOnly.toggle()
+        self.groupRosterPage = 0
+        self.renderGroupRoster()
+    }
+    @objc private func previousGroupRosterPage() {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil, self.groupRosterPage > 0 else { return }
+        self.groupRosterPage -= 1
+        self.renderGroupRoster()
+    }
+    @objc private func nextGroupRosterPage() {
+        guard self.moduleEnabled(.group), self.groupRequestID == nil, self.groupRosterLoaded else { return }
+        self.groupRosterPage += 1
+        self.renderGroupRoster()
+    }
+    private func renderGroupRoster() {
+        for view in self.groupRosterRows.arrangedSubviews {
+            self.groupRosterRows.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+        let peers = self.groupRosterPeers.filter { !self.groupRosterAdminOnly || self.groupIsAdmin($0) }
+        let pages = max(1, (peers.count + 19) / 20)
+        self.groupRosterPage = min(max(0, self.groupRosterPage), pages - 1)
+        let start = self.groupRosterPage * 20
+        self.groupRosterStatus.text = self.text("GroupRosterScope") + "\n"
+            + (peers.isEmpty ? self.text("GroupRosterEmpty") : String(peers.count) + " · " + String(self.groupRosterPage + 1) + "/" + String(pages))
+            + (self.groupRosterHasMore ? "\n" + self.text("GroupRosterMore") : "")
+        for peer in peers[start..<min(peers.count, start + 20)] {
+            let button = UIButton(type: .system)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = self.presentationData.theme.list.itemAccentColor
+            button.setTitle(peer.debugDisplayTitle + " · " + self.text(self.groupIsAdmin(peer) ? "GroupAdmin" : "GroupMember"), for: .normal)
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+                self.presentGroupInfo(peer)
+            }, for: .touchUpInside)
+            self.groupRosterRows.addArrangedSubview(button)
+        }
+        self.groupRosterFilter.isHidden = false
+        self.groupRosterPrevious.isHidden = self.groupRosterPage == 0
+        self.groupRosterNext.isHidden = self.groupRosterPage + 1 >= pages
+        self.updateAccountTools()
     }
 
     private var visibleScroll: UIScrollView {
@@ -3795,7 +4007,7 @@ final class SGBusinessToolsController: ViewController {
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
-            [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
+            [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
@@ -3832,6 +4044,7 @@ final class SGBusinessToolsController: ViewController {
             self.updateInboxControls()
             if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
         }
+        if let selected, self.screens[selected].module == .group, self.moduleEnabled(.group), !self.groupRosterLoaded { self.loadGroupRoster() }
         if let selected, self.screens[selected].module == .task, self.moduleEnabled(.task) { self.refreshTaskCenter() }
         if let selected, self.screens[selected].module == .content, self.moduleEnabled(.content) { self.listContent() }
         if let selected, self.screens[selected].module == .story, self.moduleEnabled(.story) { self.listStoryDrafts() }
@@ -3864,113 +4077,68 @@ final class SGBusinessToolsController: ViewController {
     /// The server retains final authorization; no approval runs in this tab.
     @objc private func openGroupRequests() {
         self.withSearchedPeer { [weak self] peer in
-            guard let self, self.moduleEnabled(.group) else { return }
-            let allowed: Bool
-            switch peer {
-            case let .channel(channel):
-                allowed = channel.participationStatus == .member &&
-                    (channel.flags.contains(.isCreator) || channel.adminRights?.rights.contains(.canInviteUsers) == true)
-            case let .legacyGroup(group):
-                if group.membership != .Member || group.flags.contains(.deactivated) { allowed = false }
-                else {
-                    switch group.role {
-                    case .creator: allowed = true
-                    case let .admin(rights, _): allowed = rights.rights.contains(.canInviteUsers)
-                    case .member: allowed = false
-                    }
-                }
-            default: allowed = false
-            }
-            guard allowed else {
-                self.groupStatus.text = self.text("GroupAdminRequired")
-                self.updateAccountTools()
-                return
-            }
+            guard let self else { return }
+            guard self.groupCanInvite(peer) else { self.setGroupStatus(self.text("GroupAdminRequired")); return }
             self.push(inviteRequestsController(context: self.context, peerId: peer.id))
         }
     }
 
-    @objc private func openGroupInfo() {
-        self.withSearchedPeer { [weak self] peer in
-            guard let self, self.moduleEnabled(.group) else { return }
-            switch peer {
-            case .channel, .legacyGroup: break
-            default:
-                self.groupStatus.text = self.text("GroupInvalidLink")
-                self.updateAccountTools()
-                return
-            }
-            guard let controller = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
-                self.groupStatus.text = self.text("TasksUnavailable")
-                self.updateAccountTools()
-                return
-            }
-            self.push(controller)
+    private func presentGroupInfo(_ peer: EnginePeer) {
+        guard self.moduleEnabled(.group) else { return }
+        guard let controller = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) else {
+            self.setGroupStatus(self.text("TasksUnavailable")); return
         }
+        self.push(controller)
+    }
+    @objc private func openGroupInfo() {
+        self.withSearchedPeer { [weak self] peer in self?.presentGroupInfo(peer) }
     }
 
     @objc private func joinRequestTapped() {
         self.withSearchedPeer { [weak self] peer in
             guard let self else { return }
-            self.groupDisposable = (self.context.engine.peers.toggleChannelJoinRequest(peerId: peer.id, enabled: true, applyToInvites: true)
-                |> deliverOnMainQueue).start(error: { [weak self] _ in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupInviteFailed")
-                self.updateAccountTools()
-            }, completed: { [weak self] in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupJoinRequestOn")
-                self.updateAccountTools()
-            })
+            guard case .channel = peer, self.groupCanInvite(peer) else {
+                self.setGroupStatus(self.text("GroupAdminRequired")); return
+            }
+            self.confirmGroupAction(title: self.text("GroupJoinRequest"), detail: peer.debugDisplayTitle) { [weak self] in
+                guard let self, let (request, disposable) = self.beginGroupRequest() else { return }
+                disposable.set((self.context.engine.peers.toggleChannelJoinRequest(peerId: peer.id, enabled: true, applyToInvites: true)
+                    |> deliverOnMainQueue).start(error: { [weak self] _ in
+                    guard let self, self.finishGroupRequest(request) else { return }
+                    self.setGroupStatus(self.text("GroupInviteFailed"))
+                }, completed: { [weak self] in
+                    guard let self, self.finishGroupRequest(request) else { return }
+                    self.setGroupStatus(self.text("GroupJoinRequestOn"))
+                }))
+            }
         }
     }
 
     @objc private func checkGroupLink() {
-        guard self.moduleEnabled(.group) else { return }
+        guard self.moduleEnabled(.group), self.groupRequestID == nil else { return }
         switch GroupLink.parse(self.groupSearch.text ?? "") {
-        case .username(let name):
-            self.groupStatus.text = self.text("GroupChecking")
-            self.updateAccountTools()
-            self.groupDisposable?.dispose()
-            self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-                |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, self.moduleEnabled(.group) else { return }
-                switch result {
-                case .progress:
-                    break
-                case .result(let peer):
-                    if let peer {
-                        self.groupStatus.text = peer.debugDisplayTitle + " · @" + name
-                    } else {
-                        self.groupStatus.text = self.text("GroupNotFound")
-                    }
-                    self.updateAccountTools()
-                }
-            })
-        case .inviteHash:
-            self.groupStatus.text = self.text("GroupInviteLink")
-            self.updateAccountTools()
-        case .invalid:
-            self.groupStatus.text = self.text("GroupInvalidLink")
-            self.updateAccountTools()
+        case .username:
+            self.withSearchedPeer { [weak self] peer in
+                guard let self else { return }
+                self.setGroupStatus(peer.debugDisplayTitle)
+            }
+        case .inviteHash: self.setGroupStatus(self.text("GroupInviteLink"))
+        case .invalid: self.setGroupStatus(self.text("GroupInvalidLink"))
         }
     }
     @objc private func loadManagedChannels() {
-        guard self.moduleEnabled(.group) else { return }
-        self.groupStatus.text = self.text("GroupChecking")
-        self.updateAccountTools()
-        self.groupDisposable?.dispose()
-        self.groupDisposable = (self.context.engine.peers.channelsForStories()
+        guard let (request, disposable) = self.beginGroupRequest() else { return }
+        disposable.set((self.context.engine.peers.channelsForStories()
+            |> take(1)
             |> deliverOnMainQueue).start(next: { [weak self] peers in
-            guard let self, self.moduleEnabled(.group) else { return }
+            guard let self, self.finishGroupRequest(request) else { return }
             if peers.isEmpty {
-                self.groupStatus.text = self.text("GroupNoStoryChannels")
+                self.setGroupStatus(self.text("GroupNoStoryChannels"))
             } else {
                 let names = peers.prefix(20).map { $0.debugDisplayTitle }
-                self.groupStatus.text = self.text("GroupStoryChannels") + ": " + String(peers.count) + "\n" + names.joined(separator: "\n")
+                self.setGroupStatus(self.text("GroupStoryChannels") + ": " + String(peers.count) + "\n" + names.joined(separator: "\n"))
             }
-            self.updateAccountTools()
-        })
+        }))
     }
 
     private func metaStore() throws -> ToolsAccountMetaStore {
