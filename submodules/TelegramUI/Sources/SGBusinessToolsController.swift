@@ -126,6 +126,13 @@ final class SGBusinessToolsController: ViewController {
     private var purgeArmed = false
     private let inboxHeading = UILabel()
     private let inboxSync = UIButton(type: .system)
+    private let inboxOverview = UIButton(type: .system)
+    private let inboxOverviewClose = UIButton(type: .system)
+    private let inboxOverviewStatus = UILabel()
+    private let inboxOverviewRows = UIStackView()
+    private var inboxOverviewRequest: UUID?
+    private var inboxOverviewAccountIDs: Set<Int64> = []
+    private var inboxOverviewVisible = false
     private let inboxFilterButton = UIButton(type: .system)
     private let inboxPrevious = UIButton(type: .system)
     private let inboxNext = UIButton(type: .system)
@@ -653,6 +660,16 @@ final class SGBusinessToolsController: ViewController {
         self.inboxSync.titleLabel?.adjustsFontForContentSizeCategory = true
         self.inboxSync.titleLabel?.numberOfLines = 0
         self.inboxSync.addTarget(self, action: #selector(syncInbox), for: .touchUpInside)
+        self.inboxOverview.addTarget(self, action: #selector(loadInboxOverview), for: .touchUpInside)
+        self.inboxOverviewClose.addTarget(self, action: #selector(closeInboxOverview), for: .touchUpInside)
+        self.inboxOverviewRows.axis = .vertical
+        self.inboxOverviewRows.spacing = 8
+        self.inboxOverviewRows.isHidden = true
+        self.inboxOverviewStatus.numberOfLines = 0
+        self.inboxOverviewStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.inboxOverviewStatus.adjustsFontForContentSizeCategory = true
+        self.inboxOverviewStatus.isHidden = true
+        self.inboxOverviewClose.isHidden = true
         self.contentHeading.font = .preferredFont(forTextStyle: .headline)
         self.contentHeading.accessibilityTraits.insert(.header)
         self.contentTitle.borderStyle = .roundedRect
@@ -925,6 +942,9 @@ final class SGBusinessToolsController: ViewController {
             guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
             self.primaryID = value.primary?.int64
             self.accounts = value.accounts
+            if self.inboxOverviewVisible && Set(value.accounts.map { $0.account.id.int64 }) != self.inboxOverviewAccountIDs {
+                self.clearInboxOverview()
+            }
             if self.isNodeLoaded && self.hasOpenedWorkspace {
                 self.updateAccountTools()
                 self.openCRMIfVisible()
@@ -946,6 +966,7 @@ final class SGBusinessToolsController: ViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         self.closeCRM()
+        self.clearInboxOverview()
         self.clearPublishLookup()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
@@ -2501,6 +2522,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func clearInboxView() {
+        self.clearInboxOverview()
         self.inboxRequestID = nil
         self.inboxEntries.removeAll()
         self.inboxNames.removeAll()
@@ -2519,6 +2541,117 @@ final class SGBusinessToolsController: ViewController {
             self.inboxStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+    }
+
+    private struct InboxOverviewItem {
+        let id: Int64
+        let name: String
+        let counts: (total: Int, unanswered: Int, inProgress: Int, done: Int)?
+    }
+
+    private func clearInboxOverview() {
+        self.inboxOverviewRequest = nil
+        self.inboxOverviewAccountIDs.removeAll()
+        self.inboxOverviewVisible = false
+        self.inboxOverviewStatus.text = nil
+        self.inboxOverviewStatus.isHidden = true
+        self.inboxOverviewClose.isHidden = true
+        self.inboxOverviewRows.isHidden = true
+        for view in self.inboxOverviewRows.arrangedSubviews {
+            self.inboxOverviewRows.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+    }
+
+    @objc private func closeInboxOverview() {
+        self.clearInboxOverview()
+        self.updateInboxControls()
+    }
+
+    @objc private func loadInboxOverview() {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewRequest == nil,
+              self.inboxRequestID == nil, let flags = try? self.flagsStore(),
+              let selected = self.selectedModule, self.screens[selected].module == .inbox else { return }
+        let ordered = ToolsAccountRoster.orderedIDs(self.accounts.map { $0.account.id.int64 }, current: self.primaryID)
+        let accounts = ordered.prefix(20).compactMap { id -> (Int64, String)? in
+            guard let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return nil }
+            return (id, info.peer.debugDisplayTitle)
+        }
+        self.clearInboxOverview()
+        let request = UUID(), gate = self.accountGate, accountID = self.accountID
+        self.inboxOverviewRequest = request
+        self.inboxOverviewAccountIDs = Set(ordered)
+        self.inboxOverviewVisible = true
+        self.inboxOverviewStatus.text = self.text("Loading")
+        self.updateInboxControls()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var items: [InboxOverviewItem] = []
+            if let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+                let directory = base.appendingPathComponent("SGToolsInbox-v1", isDirectory: true)
+                for (id, name) in accounts {
+                    guard gate.allows(accountID: accountID), flags.isEnabled(.inbox) else { break }
+                    let counts = try? gate.withLocalAccess(accountID: accountID) {
+                        guard flags.isEnabled(.inbox) else { throw CRMError.invalid }
+                        return try InboxStore(directory: directory, accountID: id).workflowCounts()
+                    }
+                    items.append(InboxOverviewItem(id: id, name: name, counts: counts))
+                }
+            }
+            let result = items
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.inboxOverviewRequest == request else { return }
+                self.inboxOverviewRequest = nil
+                guard self.moduleEnabled(.inbox),
+                      let selected = self.selectedModule, self.screens[selected].module == .inbox,
+                      self.inboxOverviewAccountIDs == Set(self.accounts.map { $0.account.id.int64 }) else {
+                    self.clearInboxOverview(); self.updateInboxControls(); return
+                }
+                self.renderInboxOverview(result, limited: ordered.count > accounts.count, complete: result.count == accounts.count)
+            }
+        }
+    }
+
+    private func renderInboxOverview(_ items: [InboxOverviewItem], limited: Bool, complete: Bool) {
+        for view in self.inboxOverviewRows.arrangedSubviews {
+            self.inboxOverviewRows.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+        var scope = self.text("InboxOverviewScope")
+        if limited { scope += "\n" + self.text("InboxOverviewLimit") }
+        if !complete { scope += "\n" + self.text("InboxOverviewUnavailable") }
+        self.inboxOverviewStatus.text = scope
+        let theme = self.presentationData.theme
+        for item in items {
+            let button = UIButton(type: .system)
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = theme.list.itemAccentColor
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            var title = item.name + (item.id == self.accountID ? " · " + self.text("CurrentAccount") : "")
+            if let counts = item.counts {
+                title += "\n" + self.text("InboxCount") + ": " + String(counts.total)
+                    + " · " + self.text("InboxUnanswered") + ": " + String(counts.unanswered)
+                    + " · " + self.text("InboxInProgress") + ": " + String(counts.inProgress)
+                    + " · " + self.text("InboxDone") + ": " + String(counts.done)
+            } else { title += "\n" + self.text("InboxOverviewUnavailable") }
+            button.setTitle(title, for: .normal)
+            button.isEnabled = item.id != self.accountID
+            button.addAction(UIAction { [weak self] _ in self?.confirmInboxAccountSwitch(item.id, name: item.name) }, for: .touchUpInside)
+            self.inboxOverviewRows.addArrangedSubview(button)
+        }
+        self.updateInboxControls()
+    }
+
+    private func confirmInboxAccountSwitch(_ id: Int64, name: String) {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible,
+              self.inboxOverviewAccountIDs.contains(id), id != self.accountID else { return }
+        let alert = UIAlertController(title: self.text("InboxOverviewSwitch"),
+            message: name + "\n" + self.text("InboxOverviewSwitchNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("InboxOverviewSwitchAction"), style: .default) { [weak self] _ in
+            guard let self, self.inboxOverviewVisible, self.inboxOverviewAccountIDs.contains(id) else { return }
+            self.switchAccount(id, source: .inbox)
+        })
+        self.present(alert, animated: true)
     }
 
     /// Only local storage work here. Account invalidation and persistent flags
@@ -2661,6 +2794,16 @@ final class SGBusinessToolsController: ViewController {
               self.screens[selected].module == .inbox else { return }
         let enabled = self.moduleEnabled(.inbox) && self.inboxRequestID == nil
         let theme = self.presentationData.theme
+        self.inboxOverview.setTitle(self.text("InboxAccountOverview"), for: .normal)
+        self.inboxOverview.tintColor = theme.list.itemAccentColor
+        self.inboxOverview.isEnabled = enabled && self.inboxOverviewRequest == nil && !self.accounts.isEmpty
+        self.inboxOverviewClose.setTitle(self.text("InboxOverviewClose"), for: .normal)
+        self.inboxOverviewClose.tintColor = theme.list.itemAccentColor
+        self.inboxOverviewClose.isHidden = !self.inboxOverviewVisible
+        self.inboxOverviewStatus.textColor = theme.list.itemSecondaryTextColor
+        self.inboxOverviewStatus.isHidden = !self.inboxOverviewVisible
+        self.inboxOverviewRows.isHidden = !self.inboxOverviewVisible
+        self.inboxOverviewRows.isUserInteractionEnabled = enabled && self.inboxOverviewRequest == nil
         self.inboxScope.text = self.text("InboxLocalScope")
         self.inboxScope.textColor = theme.list.itemSecondaryTextColor
         for (button, title) in [(self.inboxFilterButton, self.inboxDueOnly ? self.text("InboxDueOnly") : (self.inboxFilter.map { self.inboxStatusTitle($0) } ?? self.text("InboxFilterAll"))),
@@ -3198,7 +3341,7 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
-        if !self.moduleEnabled(.inbox), self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
+        if !self.moduleEnabled(.inbox), self.inboxOverviewVisible || self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
@@ -4169,7 +4312,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
-            [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
+            [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
@@ -4205,6 +4348,7 @@ final class SGBusinessToolsController: ViewController {
         self.visibleScroll.endEditing(true)
         if self.selectedModule != selected {
             self.closeCRM()
+            self.clearInboxOverview()
             self.clearPublishLookup()
         }
         self.selectedModule = selected
@@ -4432,8 +4576,8 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
-    private func switchAccount(_ id: Int64) {
-        guard self.moduleEnabled(.account), ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
+    private func switchAccount(_ id: Int64, source: ToolsModule = .account) {
+        guard self.moduleEnabled(source), ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: self.accounts.map({ $0.account.id.int64 }), enabled: true), let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
         self.closeCRM()
         self.pendingProxies = []
         self.pendingProxySummary = nil
