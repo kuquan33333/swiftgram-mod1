@@ -852,3 +852,13 @@
 "BusinessCRM.ReviewedLinkUnavailable" = "Could not open the reviewed customer link. It may have changed; return to Inbox and sync CRM again.";
 
 "BusinessCRM.LinkBeforeChat" = "Review and link the username to this profile before opening the chat.";
+
+"BusinessTools.RuleSelect" = "Select saved rule";
+"BusinessTools.RuleDisable" = "Disable selected rule";
+"BusinessTools.RuleDeleteSelected" = "Delete selected rule";
+"BusinessTools.RuleDisabled" = "Rule disabled.";
+"BusinessTools.RuleDeleted" = "Rule deleted.";
+"BusinessTools.RuleStopReview" = "Changes apply only to the selected rule. Previously sent messages are not recalled.";
+"BusinessTools.RuleChanged" = "Rule changed or could not be loaded. Refresh the list.";
+"BusinessTools.RuleEnabledState" = "Enabled";
+"BusinessTools.RuleDisabledState" = "Disabled";
