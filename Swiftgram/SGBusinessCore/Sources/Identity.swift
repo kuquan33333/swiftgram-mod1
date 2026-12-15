@@ -1,0 +1,181 @@
+import Foundation
+
+/// Nền tảng nhắn tin được Business Suite hỗ trợ.
+/// Facebook cá nhân tách riêng khỏi Fanpage vì rủi ro và giao thức khác hẳn.
+public enum SGPlatform: String, Codable, CaseIterable, Sendable {
+    case telegram
+    case zalo
+    case facebookPage
+    case facebookPersonal
+}
+
+/// Khoá tài khoản gửi. Mọi hội thoại, tác vụ và dữ liệu CRM đều phải gắn khoá này
+/// để không bao giờ trả lời nhầm nick.
+public struct SGAccountKey: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let platform: SGPlatform
+    public let localAccountID: String
+
+    public init(platform: SGPlatform, localAccountID: String) {
+        self.platform = platform
+        self.localAccountID = localAccountID
+    }
+
+    public var description: String { "\(platform.rawValue):\(localAccountID)" }
+}
+
+public struct SGConversationKey: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let account: SGAccountKey
+    public let remoteConversationID: String
+
+    public init(account: SGAccountKey, remoteConversationID: String) {
+        self.account = account
+        self.remoteConversationID = remoteConversationID
+    }
+
+    public var description: String { "\(account)/\(remoteConversationID)" }
+}
+
+public struct SGMessageKey: Hashable, Codable, Sendable {
+    public let conversation: SGConversationKey
+    public let remoteMessageID: String
+
+    public init(conversation: SGConversationKey, remoteMessageID: String) {
+        self.conversation = conversation
+        self.remoteMessageID = remoteMessageID
+    }
+}
+
+public enum SGAccountState: String, Codable, Sendable {
+    case active
+    case paused
+    case needsLogin
+    case proxyFailed
+    case restricted
+    case loggedOut
+}
+
+public struct SGBusinessAccount: Codable, Sendable, Equatable {
+    public let key: SGAccountKey
+    public var displayName: String
+    public var state: SGAccountState
+    public var proxyID: String?
+    public var dailySendLimit: Int
+
+    public init(key: SGAccountKey, displayName: String, state: SGAccountState = .active, proxyID: String? = nil, dailySendLimit: Int = 100) {
+        self.key = key
+        self.displayName = displayName
+        self.state = state
+        self.proxyID = proxyID
+        self.dailySendLimit = max(0, dailySendLimit)
+    }
+
+    /// Proxy lỗi hoặc bị hạn chế thì không được gửi, không fallback IP thật.
+    public var canSend: Bool { state == .active }
+}
+
+public enum SGConversationKind: String, Codable, Sendable {
+    case direct
+    case group
+    case channel
+    case pageInbox
+}
+
+/// Tóm tắt hội thoại cho hộp thư chung. Không sao chép toàn bộ lịch sử chat.
+public struct SGConversationSummary: Codable, Sendable, Equatable {
+    public let key: SGConversationKey
+    public var kind: SGConversationKind
+    public var title: String
+    public var avatarCacheKey: String?
+    public var lastMessagePreview: String
+    public var lastMessageAt: Date
+    public var unreadCount: Int
+    public var isPinned: Bool
+    public var isMuted: Bool
+    public var customerID: UUID?
+    public var tags: [String]
+    public var needsReply: Bool
+
+    public init(
+        key: SGConversationKey,
+        kind: SGConversationKind = .direct,
+        title: String,
+        avatarCacheKey: String? = nil,
+        lastMessagePreview: String = "",
+        lastMessageAt: Date,
+        unreadCount: Int = 0,
+        isPinned: Bool = false,
+        isMuted: Bool = false,
+        customerID: UUID? = nil,
+        tags: [String] = [],
+        needsReply: Bool = false
+    ) {
+        self.key = key
+        self.kind = kind
+        self.title = title
+        self.avatarCacheKey = avatarCacheKey
+        self.lastMessagePreview = lastMessagePreview
+        self.lastMessageAt = lastMessageAt
+        self.unreadCount = max(0, unreadCount)
+        self.isPinned = isPinned
+        self.isMuted = isMuted
+        self.customerID = customerID
+        self.tags = tags
+        self.needsReply = needsReply
+    }
+}
+
+public enum SGCrmStage: String, Codable, CaseIterable, Sendable {
+    case new
+    case potential
+    case consulting
+    case closing
+    case purchased
+    case vip
+    case dormant
+}
+
+public struct SGCustomerIdentity: Hashable, Codable, Sendable {
+    public let platform: SGPlatform
+    public let remoteUserID: String
+    public let account: SGAccountKey
+
+    public init(platform: SGPlatform, remoteUserID: String, account: SGAccountKey) {
+        self.platform = platform
+        self.remoteUserID = remoteUserID
+        self.account = account
+    }
+}
+
+public struct SGCustomer: Codable, Sendable, Equatable {
+    public let id: UUID
+    public var displayName: String
+    public var phone: String?
+    public var stage: SGCrmStage
+    public var score: Int
+    public var tags: [String]
+    public var identities: [SGCustomerIdentity]
+    public var optedOut: Bool
+    public var nextFollowUpAt: Date?
+
+    public init(
+        id: UUID = UUID(),
+        displayName: String,
+        phone: String? = nil,
+        stage: SGCrmStage = .new,
+        score: Int = 0,
+        tags: [String] = [],
+        identities: [SGCustomerIdentity] = [],
+        optedOut: Bool = false,
+        nextFollowUpAt: Date? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.phone = phone
+        self.stage = stage
+        self.score = min(100, max(0, score))
+        self.tags = tags
+        self.identities = identities
+        self.optedOut = optedOut
+        self.nextFollowUpAt = nextFollowUpAt
+    }
+}

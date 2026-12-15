@@ -1,0 +1,175 @@
+import XCTest
+@testable import SGBusinessCore
+
+final class BusinessCoreTests: XCTestCase {
+    private let zaloAccount = SGAccountKey(platform: .zalo, localAccountID: "shop-01")
+    private let telegramAccount = SGAccountKey(platform: .telegram, localAccountID: "main")
+
+    func testAccountKeyDescription() {
+        XCTAssertEqual(zaloAccount.description, "zalo:shop-01")
+    }
+
+    func testProxyFailedAccountCannotSend() {
+        let account = SGBusinessAccount(key: zaloAccount, displayName: "Shop", state: .proxyFailed)
+        XCTAssertFalse(account.canSend)
+    }
+
+    func testKillSwitchDisablesPlatforms() {
+        var flags = SGFeatureFlags(zalo: true, facebookPage: true)
+        XCTAssertTrue(flags.platformEnabled(.zalo))
+        flags.killSwitch = true
+        XCTAssertFalse(flags.platformEnabled(.zalo))
+        XCTAssertFalse(flags.platformEnabled(.telegram))
+    }
+
+    func testConsentCampaignRequiresGrant() {
+        let customer = SGCustomer(displayName: "Lan")
+        let policy = SGConsentPolicy()
+        XCTAssertTrue(policy.canContact(customer: customer, purpose: .reply, records: []))
+        XCTAssertFalse(policy.canContact(customer: customer, purpose: .campaign, records: []))
+        let grant = SGConsentRecord(customerID: customer.id, purpose: .campaign, granted: true, updatedAt: Date())
+        XCTAssertTrue(policy.canContact(customer: customer, purpose: .campaign, records: [grant]))
+        var optedOut = customer
+        optedOut.optedOut = true
+        XCTAssertFalse(policy.canContact(customer: optedOut, purpose: .reply, records: [grant]))
+    }
+
+    func testTakeoverCooldown() {
+        let policy = SGTakeoverPolicy(cooldown: 1800)
+        let now = Date(timeIntervalSince1970: 100_000)
+        XCTAssertTrue(policy.isTakenOver(lastManualReplyAt: now.addingTimeInterval(-600), now: now))
+        XCTAssertFalse(policy.isTakenOver(lastManualReplyAt: now.addingTimeInterval(-3600), now: now))
+        XCTAssertFalse(policy.isTakenOver(lastManualReplyAt: nil, now: now))
+    }
+
+    func testRateLimiterMinuteAndDay() {
+        var limiter = SGRateLimiter(perMinute: 2, perDay: 3)
+        let now = Date(timeIntervalSince1970: 100_000)
+        XCTAssertTrue(limiter.canSend(account: zaloAccount, now: now))
+        limiter.record(account: zaloAccount, now: now)
+        limiter.record(account: zaloAccount, now: now)
+        XCTAssertFalse(limiter.canSend(account: zaloAccount, now: now))
+        XCTAssertTrue(limiter.canSend(account: telegramAccount, now: now))
+        XCTAssertTrue(limiter.canSend(account: zaloAccount, now: now.addingTimeInterval(61)))
+    }
+
+    func testWorkingHoursOvernight() {
+        let hours = SGWorkingHours(startMinute: 22 * 60, endMinute: 6 * 60)
+        XCTAssertTrue(hours.contains(minuteOfDay: 23 * 60))
+        XCTAssertTrue(hours.contains(minuteOfDay: 5 * 60))
+        XCTAssertFalse(hours.contains(minuteOfDay: 12 * 60))
+    }
+
+    func testJobStateMachineUnknownDoesNotRetry() {
+        var job = SGJob(idempotencyKey: "k1", account: zaloAccount, createdAt: Date())
+        XCTAssertTrue(job.transition(to: .validated))
+        XCTAssertTrue(job.transition(to: .queued))
+        XCTAssertTrue(job.transition(to: .running))
+        XCTAssertTrue(job.transition(to: .unknown))
+        XCTAssertFalse(job.transition(to: .queued))
+        XCTAssertTrue(job.transition(to: .succeeded))
+    }
+
+    func testDedupeRegistryCapacity() {
+        var registry = SGDedupeRegistry(capacity: 2)
+        XCTAssertTrue(registry.register("a"))
+        XCTAssertFalse(registry.register("a"))
+        XCTAssertTrue(registry.register("b"))
+        XCTAssertTrue(registry.register("c"))
+        XCTAssertFalse(registry.contains("a"))
+        XCTAssertTrue(registry.contains("c"))
+    }
+
+    func testJobQueuePriorityAndAccountIsolation() {
+        var queue = SGJobQueue()
+        let now = Date(timeIntervalSince1970: 100_000)
+        var campaign = SGJob(idempotencyKey: "c", account: zaloAccount, priority: .campaign, createdAt: now)
+        campaign.state = .queued
+        var waiting = SGJob(idempotencyKey: "w", account: zaloAccount, priority: .customerWaiting, createdAt: now.addingTimeInterval(10))
+        waiting.state = .queued
+        var other = SGJob(idempotencyKey: "o", account: telegramAccount, priority: .customerWaiting, createdAt: now)
+        other.state = .queued
+        XCTAssertTrue(queue.enqueue(campaign))
+        XCTAssertTrue(queue.enqueue(waiting))
+        XCTAssertTrue(queue.enqueue(other))
+        XCTAssertFalse(queue.enqueue(waiting))
+        XCTAssertEqual(queue.nextReady(account: zaloAccount, now: now.addingTimeInterval(20))?.idempotencyKey, "w")
+        XCTAssertEqual(queue.activeCount(account: telegramAccount), 1)
+    }
+
+    func testAutomationDecisionOrder() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        let account = SGBusinessAccount(key: zaloAccount, displayName: "Shop")
+        let conversation = SGConversationKey(account: zaloAccount, remoteConversationID: "u1")
+        let event = SGInboundEvent(
+            message: SGMessageKey(conversation: conversation, remoteMessageID: "m1"),
+            senderID: "u1",
+            text: "Shop ơi giá bao nhiêu?",
+            receivedAt: now
+        )
+        let engine = SGAutomationEngine(rules: [
+            SGKeywordRule(id: "price", keywords: ["giá"], replyTemplate: "Dạ giá là {price}")
+        ])
+        var flags = SGFeatureFlags(automation: true, zalo: true)
+        var context = SGAutomationContext(flags: flags, account: account, now: now)
+        XCTAssertEqual(engine.decide(event: event, context: context), .fixedRule(ruleID: "price"))
+
+        context.lastManualReplyAt = now.addingTimeInterval(-60)
+        XCTAssertEqual(engine.decide(event: event, context: context), .ignore(reason: "manual-takeover"))
+
+        flags.killSwitch = true
+        context.flags = flags
+        context.lastManualReplyAt = nil
+        XCTAssertEqual(engine.decide(event: event, context: context), .ignore(reason: "kill-switch"))
+    }
+
+    func testAutomationStaleAndSelfIgnored() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        let account = SGBusinessAccount(key: zaloAccount, displayName: "Shop")
+        let conversation = SGConversationKey(account: zaloAccount, remoteConversationID: "u1")
+        let stale = SGInboundEvent(
+            message: SGMessageKey(conversation: conversation, remoteMessageID: "m2"),
+            senderID: "u1",
+            text: "hi",
+            receivedAt: now.addingTimeInterval(-3600)
+        )
+        let engine = SGAutomationEngine()
+        let context = SGAutomationContext(
+            flags: SGFeatureFlags(automation: true, aiAutoReply: true, zalo: true),
+            account: account,
+            now: now
+        )
+        XCTAssertEqual(engine.decide(event: stale, context: context), .ignore(reason: "stale-event"))
+    }
+
+    func testInMemoryStoreInboxOrderAndUnread() {
+        let store = SGInMemoryBusinessStore()
+        let now = Date(timeIntervalSince1970: 100_000)
+        store.upsertConversation(SGConversationSummary(
+            key: SGConversationKey(account: zaloAccount, remoteConversationID: "a"),
+            title: "A", lastMessageAt: now, unreadCount: 2
+        ))
+        store.upsertConversation(SGConversationSummary(
+            key: SGConversationKey(account: telegramAccount, remoteConversationID: "b"),
+            title: "B", lastMessageAt: now.addingTimeInterval(-100), unreadCount: 5, isPinned: true
+        ))
+        store.upsertConversation(SGConversationSummary(
+            key: SGConversationKey(account: zaloAccount, remoteConversationID: "c"),
+            title: "C", lastMessageAt: now.addingTimeInterval(100), unreadCount: 9, isMuted: true
+        ))
+        XCTAssertEqual(store.conversations(platform: nil).first?.title, "B")
+        XCTAssertEqual(store.conversations(platform: .zalo).count, 2)
+        XCTAssertEqual(store.totalUnread, 7)
+    }
+
+    func testSchemaMigrations() {
+        XCTAssertEqual(SGBusinessSchema.currentVersion, 1)
+        XCTAssertFalse(SGBusinessSchema.statements(fromVersion: 0).isEmpty)
+        XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 1).isEmpty)
+    }
+
+    func testCustomerScoreClamped() {
+        XCTAssertEqual(SGCustomer(displayName: "X", score: 150).score, 100)
+        XCTAssertEqual(SGCustomer(displayName: "X", score: -5).score, 0)
+    }
+}
