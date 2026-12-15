@@ -850,3 +850,5 @@
 "BusinessTools.InboxCRMOff" = "Enable CRM to open the customer profile.";
 
 "BusinessCRM.ReviewedLinkUnavailable" = "Could not open the reviewed customer link. It may have changed; return to Inbox and sync CRM again.";
+
+"BusinessCRM.LinkBeforeChat" = "Review and link the username to this profile before opening the chat.";
