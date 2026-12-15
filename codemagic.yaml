@@ -13,6 +13,10 @@ workflows:
     scripts:
       - name: Validate environment and prepare sources
         script: bash ci/codemagic-business-suite.sh prepare
+      - name: Verify and install Metal Toolchain if missing
+        script: |
+          set -o pipefail
+          bash ci/ensure-metal-toolchain.sh 2>&1 | tee ci-logs/metal.log
       - name: Run full core preflight
         script: bash ci/codemagic-business-suite.sh core
       - name: Run native iOS XCTest
