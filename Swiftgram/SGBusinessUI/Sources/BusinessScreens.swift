@@ -1,4 +1,6 @@
 import SwiftUI
+import Display
+import SGSwiftUI
 import SGBusinessCore
 import SGAIEngine
 
@@ -13,6 +15,15 @@ public struct SGProxySummary: Identifiable, Equatable, Sendable {
     public var latencyMs: Int?
     public var exitIP: String?
     public var accountNames: [String]
+    public var host: String
+    public var port: Int
+    public var username: String?
+    public var hasPassword: Bool
+    public var countryCode: String?
+    /// IP thoát đã ghim; khác IP này khi kiểm tra thì nick dừng (fail-closed).
+    public var pinnedExitIP: String?
+    /// Nick đang gắn proxy này, để gán/gỡ và cảnh báo dùng chung.
+    public var assignedAccounts: [SGAccountKey]
 
     public init(
         id: String,
@@ -21,7 +32,14 @@ public struct SGProxySummary: Identifiable, Equatable, Sendable {
         isHealthy: Bool,
         latencyMs: Int? = nil,
         exitIP: String? = nil,
-        accountNames: [String] = []
+        accountNames: [String] = [],
+        host: String = "",
+        port: Int = 0,
+        username: String? = nil,
+        hasPassword: Bool = false,
+        countryCode: String? = nil,
+        pinnedExitIP: String? = nil,
+        assignedAccounts: [SGAccountKey] = []
     ) {
         self.id = id
         self.name = name
@@ -30,6 +48,41 @@ public struct SGProxySummary: Identifiable, Equatable, Sendable {
         self.latencyMs = latencyMs
         self.exitIP = exitIP
         self.accountNames = accountNames
+        self.host = host
+        self.port = port
+        self.username = username
+        self.hasPassword = hasPassword
+        self.countryCode = countryCode
+        self.pinnedExitIP = pinnedExitIP
+        self.assignedAccounts = assignedAccounts
+    }
+
+    /// Nhiều nick dùng chung một proxy: rủi ro liên kết nick, phải cảnh báo.
+    public var isShared: Bool { assignedAccounts.count > 1 }
+}
+
+/// Dữ liệu form thêm/sửa proxy. Mật khẩu chỉ đi qua callback để tầng app
+/// cất Keychain; để trống khi sửa nghĩa là giữ mật khẩu cũ.
+public struct SGProxyFormData: Sendable, Equatable {
+    public var id: String?
+    public var name: String
+    public var kind: String
+    public var host: String
+    public var port: Int
+    public var username: String
+    public var password: String
+    public var countryCode: String
+
+    public init(id: String? = nil, name: String, kind: String, host: String, port: Int,
+                username: String = "", password: String = "", countryCode: String = "") {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.countryCode = countryCode
     }
 }
 
@@ -108,6 +161,7 @@ public struct SGBusinessHomeData: Sendable {
     public var revenueTodayVND: Int
     public var fanpageConnection: SGFanpageConnectionSummary
     public var jobIssues: [SGJob]
+    public var consentRecords: [SGConsentRecord]
 
     public init(
         flags: SGFeatureFlags = SGFeatureFlags(),
@@ -121,7 +175,8 @@ public struct SGBusinessHomeData: Sendable {
         sentTodayByAccount: [String: Int] = [:],
         revenueTodayVND: Int = 0,
         fanpageConnection: SGFanpageConnectionSummary = SGFanpageConnectionSummary(),
-        jobIssues: [SGJob] = []
+        jobIssues: [SGJob] = [],
+        consentRecords: [SGConsentRecord] = []
     ) {
         self.flags = flags
         self.accounts = accounts
@@ -135,6 +190,7 @@ public struct SGBusinessHomeData: Sendable {
         self.revenueTodayVND = revenueTodayVND
         self.fanpageConnection = fanpageConnection
         self.jobIssues = jobIssues
+        self.consentRecords = consentRecords
     }
 
     public var followUpCount: Int {
@@ -160,6 +216,12 @@ public struct SGBusinessUIActions {
     public var onUpsertCustomer: ((SGCustomer) -> Void)?
     public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
     public var onCheckProxy: ((String) async -> SGProxySummary?)?
+    public var onSaveProxy: ((SGProxyFormData) -> (SGProxySummary?, String?))?
+    public var onDeleteProxy: ((String) -> String?)?
+    /// Gán proxy cho nick; profileID nil là gỡ gán. Trả danh sách proxy mới.
+    public var onAssignProxy: ((String?, SGAccountKey) -> ([SGProxySummary]?, String?))?
+    public var onResetProxyPin: ((String) -> (SGProxySummary?, String?))?
+    public var onConsentChanged: ((SGConsentRecord) -> String?)?
     public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
     public var onCampaignRunningChanged: ((String, Bool) -> Void)?
     public var onExportEncryptedBackup: ((String) async -> (Data?, String?))?
@@ -178,6 +240,11 @@ public struct SGBusinessUIActions {
         onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
         onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil,
         onCheckProxy: ((String) async -> SGProxySummary?)? = nil,
+        onSaveProxy: ((SGProxyFormData) -> (SGProxySummary?, String?))? = nil,
+        onDeleteProxy: ((String) -> String?)? = nil,
+        onAssignProxy: ((String?, SGAccountKey) -> ([SGProxySummary]?, String?))? = nil,
+        onResetProxyPin: ((String) -> (SGProxySummary?, String?))? = nil,
+        onConsentChanged: ((SGConsentRecord) -> String?)? = nil,
         onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
         onCampaignRunningChanged: ((String, Bool) -> Void)? = nil,
         onExportEncryptedBackup: ((String) async -> (Data?, String?))? = nil,
@@ -195,6 +262,11 @@ public struct SGBusinessUIActions {
         self.onUpsertCustomer = onUpsertCustomer
         self.onAccountEnabledChanged = onAccountEnabledChanged
         self.onCheckProxy = onCheckProxy
+        self.onSaveProxy = onSaveProxy
+        self.onDeleteProxy = onDeleteProxy
+        self.onAssignProxy = onAssignProxy
+        self.onResetProxyPin = onResetProxyPin
+        self.onConsentChanged = onConsentChanged
         self.onCreateCampaign = onCreateCampaign
         self.onCampaignRunningChanged = onCampaignRunningChanged
         self.onExportEncryptedBackup = onExportEncryptedBackup
@@ -219,14 +291,18 @@ struct SGEmptyState: View {
             Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 16)
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct SGErrorBanner: View {
     let message: String
     var body: some View {
-        Label(message, systemImage: "exclamationmark.triangle.fill")
-            .font(.subheadline).foregroundColor(.orange)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange).accessibilityHidden(true)
+            Text(message).font(.subheadline).foregroundColor(.primary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -235,17 +311,19 @@ struct SGErrorBanner: View {
 public struct SGBusinessSuiteHomeView: View {
     public let data: SGBusinessHomeData
     public let actions: SGBusinessUIActions
+    public weak var wrapperController: LegacyController?
 
-    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions()) {
+    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
         self.data = data
         self.actions = actions
+        self.wrapperController = wrapperController
     }
 
     public var body: some View {
         List {
             Section("Business Suite") {
                 NavigationLink {
-                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, onUpsertCustomer: actions.onUpsertCustomer)
+                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.2.fill",
@@ -275,7 +353,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGProxyView(proxies: data.proxies, onCheckProxy: actions.onCheckProxy)
+                    SGProxyView(proxies: data.proxies, accounts: data.accounts, onCheckProxy: actions.onCheckProxy, onSaveProxy: actions.onSaveProxy, onDeleteProxy: actions.onDeleteProxy, onAssignProxy: actions.onAssignProxy, onResetProxyPin: actions.onResetProxyPin)
                 } label: {
                     SGMenuRow(
                         systemImage: "network",
@@ -323,6 +401,8 @@ public struct SGBusinessSuiteHomeView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Business Suite")
+        .navigationBarTitleDisplayMode(.inline)
+        .tgNavigationBackButton(wrapperController: wrapperController)
     }
 }
 
@@ -330,15 +410,17 @@ public struct SGBusinessSuiteHomeView: View {
 public struct SGBusinessSuiteRootView: View {
     public let data: SGBusinessHomeData
     public let actions: SGBusinessUIActions
+    public weak var wrapperController: LegacyController?
 
-    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions()) {
+    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
         self.data = data
         self.actions = actions
+        self.wrapperController = wrapperController
     }
 
     public var body: some View {
         NavigationView {
-            SGBusinessSuiteHomeView(data: data, actions: actions)
+            SGBusinessSuiteHomeView(data: data, actions: actions, wrapperController: wrapperController)
         }
         .navigationViewStyle(.stack)
     }
@@ -349,16 +431,27 @@ public struct SGBusinessSuiteRootView: View {
 public struct SGCRMView: View {
     @State private var customers: [SGCustomer]
     public let revenueTodayVND: Int
+    public let accounts: [SGBusinessAccount]
+    @State private var consentRecords: [SGConsentRecord]
     public var onUpsertCustomer: ((SGCustomer) -> Void)?
+    public var onConsentChanged: ((SGConsentRecord) -> String?)?
     @State private var searchText = ""
     @State private var editingCustomer: SGCustomerEditItem?
     @State private var showingAdd = false
     @State private var errorMessage: String?
 
-    public init(customers: [SGCustomer], revenueTodayVND: Int = 0, onUpsertCustomer: ((SGCustomer) -> Void)? = nil) {
+    public init(
+        customers: [SGCustomer], revenueTodayVND: Int = 0,
+        accounts: [SGBusinessAccount] = [], consentRecords: [SGConsentRecord] = [],
+        onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
+        onConsentChanged: ((SGConsentRecord) -> String?)? = nil
+    ) {
         _customers = State(initialValue: customers)
         self.revenueTodayVND = revenueTodayVND
+        self.accounts = accounts
+        _consentRecords = State(initialValue: consentRecords)
         self.onUpsertCustomer = onUpsertCustomer
+        self.onConsentChanged = onConsentChanged
     }
 
     private var filtered: [SGCustomer] {
@@ -407,6 +500,7 @@ public struct SGCRMView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("CRM khách hàng")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Tìm tên, số điện thoại, nhãn")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -415,16 +509,24 @@ public struct SGCRMView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            SGCustomerFormView(customer: nil) { save($0) }
+            SGCustomerFormView(customer: nil, accounts: accounts, consentRecords: consentRecords) { customer, consents in
+                save(customer, consents: consents)
+            }
         }
         .sheet(item: $editingCustomer) { item in
-            SGCustomerFormView(customer: item.customer) { save($0) }
+            SGCustomerFormView(customer: item.customer, accounts: accounts, consentRecords: consentRecords) { customer, consents in
+                save(customer, consents: consents)
+            }
         }
     }
 
-    private func save(_ customer: SGCustomer) {
+    private func save(_ customer: SGCustomer, consents: [SGConsentRecord]) {
         guard let onUpsertCustomer else {
             errorMessage = "Chưa nối lưu trữ CRM nên chưa lưu được khách."
+            return
+        }
+        if !consents.isEmpty, onConsentChanged == nil {
+            errorMessage = "Chưa nối lưu đồng ý nhận tin nên chưa lưu được thay đổi đồng ý."
             return
         }
         errorMessage = nil
@@ -434,6 +536,17 @@ public struct SGCRMView: View {
             customers.append(customer)
         }
         onUpsertCustomer(customer)
+        for record in consents {
+            if let problem = onConsentChanged?(record) {
+                errorMessage = problem
+            } else {
+                consentRecords.removeAll {
+                    $0.customerID == record.customerID && $0.purpose == record.purpose
+                        && $0.account == record.account && $0.platform == record.platform
+                }
+                consentRecords.append(record)
+            }
+        }
     }
 
     private func count(_ stage: SGCrmStage) -> Int {
@@ -448,23 +561,43 @@ struct SGCustomerEditItem: Identifiable {
 
 struct SGCustomerFormView: View {
     let customer: SGCustomer?
-    let onSave: (SGCustomer) -> Void
+    let accounts: [SGBusinessAccount]
+    let onSave: (SGCustomer, [SGConsentRecord]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var phone: String
     @State private var tags: String
     @State private var stage: SGCrmStage
     @State private var optedOut: Bool
+    /// Đồng ý campaign theo nick gửi, khoá là mô tả khoá tài khoản.
+    @State private var campaignConsent: [String: Bool]
+    private let initialConsent: [String: Bool]
     @State private var errorMessage: String?
 
-    init(customer: SGCustomer?, onSave: @escaping (SGCustomer) -> Void) {
+    init(
+        customer: SGCustomer?, accounts: [SGBusinessAccount] = [],
+        consentRecords: [SGConsentRecord] = [],
+        onSave: @escaping (SGCustomer, [SGConsentRecord]) -> Void
+    ) {
         self.customer = customer
+        self.accounts = accounts
         self.onSave = onSave
         _name = State(initialValue: customer?.displayName ?? "")
         _phone = State(initialValue: customer?.phone ?? "")
         _tags = State(initialValue: customer?.tags.joined(separator: ", ") ?? "")
         _stage = State(initialValue: customer?.stage ?? .new)
         _optedOut = State(initialValue: customer?.optedOut ?? false)
+        let policy = SGConsentPolicy()
+        var initial: [String: Bool] = [:]
+        if let customer {
+            for account in accounts {
+                initial[account.key.description] = policy.effectiveRecord(
+                    customerID: customer.id, purpose: .campaign,
+                    records: consentRecords, account: account.key)?.granted ?? false
+            }
+        }
+        initialConsent = initial
+        _campaignConsent = State(initialValue: initial)
     }
 
     var body: some View {
@@ -489,8 +622,35 @@ struct SGCustomerFormView: View {
                     }
                     Toggle("Đã từ chối nhận tin", isOn: $optedOut)
                 }
+                Section("Đồng ý nhận tin chiến dịch") {
+                    if accounts.isEmpty {
+                        Text("Chưa có nick gửi. Kết nối tài khoản Zalo/Facebook trước khi ghi đồng ý.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    } else {
+                        ForEach(accounts.indices, id: \.self) { index in
+                            let account = accounts[index]
+                            Toggle(isOn: consentBinding(account.key)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(account.displayName) · \(platformTitle(account.key.platform))")
+                                    if !hasIdentity(account.key) {
+                                        Text("Khách chưa có danh tính trên nick này, chiến dịch vẫn chưa gửi được.")
+                                            .font(.caption).foregroundColor(.orange)
+                                    }
+                                }
+                            }
+                            .disabled(optedOut)
+                        }
+                        Text("Chỉ bật khi khách đã đồng ý rõ ràng. Đồng ý theo từng nick; tắt là thu hồi ngay cho nick đó.")
+                            .font(.caption).foregroundColor(.secondary)
+                        if optedOut {
+                            Text("Khách đã từ chối nhận tin nên mọi đồng ý chiến dịch đều bị chặn.")
+                                .font(.caption).foregroundColor(.orange)
+                        }
+                    }
+                }
             }
             .navigationTitle(customer == nil ? "Thêm khách" : "Sửa khách")
+        .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Huỷ") { dismiss() }
@@ -501,6 +661,26 @@ struct SGCustomerFormView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func platformTitle(_ platform: SGPlatform) -> String {
+        switch platform {
+        case .telegram: return "Telegram"
+        case .zalo: return "Zalo"
+        case .facebookPage: return "Fanpage"
+        case .facebookPersonal: return "Facebook cá nhân"
+        }
+    }
+
+    private func hasIdentity(_ account: SGAccountKey) -> Bool {
+        customer?.identities.contains { $0.account == account } ?? false
+    }
+
+    private func consentBinding(_ account: SGAccountKey) -> Binding<Bool> {
+        Binding(
+            get: { campaignConsent[account.description] ?? false },
+            set: { campaignConsent[account.description] = $0 }
+        )
     }
 
     private func save() {
@@ -516,7 +696,19 @@ struct SGCustomerFormView: View {
         value.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         value.stage = stage
         value.optedOut = optedOut
-        onSave(value)
+        // Chỉ ghi bản ghi cho nick có thay đổi; khách mới ghi mọi nick đã bật.
+        let now = Date()
+        var consents: [SGConsentRecord] = []
+        for account in accounts {
+            let granted = !optedOut && (campaignConsent[account.key.description] ?? false)
+            let before = initialConsent[account.key.description] ?? false
+            if customer == nil ? granted : granted != before {
+                consents.append(SGConsentRecord(
+                    customerID: value.id, purpose: .campaign, granted: granted,
+                    updatedAt: now, account: account.key, source: "crm-ui"))
+            }
+        }
+        onSave(value, consents)
         dismiss()
     }
 }
@@ -662,6 +854,7 @@ public struct SGAutomationView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Tự động hoá & AI")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingAddRule) {
             SGKeywordRuleFormView { rule in
                 guard let onRulesChanged else {
@@ -786,6 +979,7 @@ struct SGKeywordRuleFormView: View {
                 }
             }
             .navigationTitle("Thêm luật")
+        .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -854,6 +1048,7 @@ public struct SGAccountsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Tài khoản")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func accountBinding(_ index: Int) -> Binding<Bool> {
@@ -878,13 +1073,34 @@ public struct SGAccountsView: View {
 
 public struct SGProxyView: View {
     @State private var proxies: [SGProxySummary]
+    public let accounts: [SGBusinessAccount]
     public var onCheckProxy: ((String) async -> SGProxySummary?)?
+    public var onSaveProxy: ((SGProxyFormData) -> (SGProxySummary?, String?))?
+    public var onDeleteProxy: ((String) -> String?)?
+    public var onAssignProxy: ((String?, SGAccountKey) -> ([SGProxySummary]?, String?))?
+    public var onResetProxyPin: ((String) -> (SGProxySummary?, String?))?
     @State private var checkingIDs: Set<String> = []
     @State private var errorMessage: String?
+    @State private var showingAdd = false
+    @State private var editingProxy: SGProxySummary?
+    @State private var deletingProxy: SGProxySummary?
+    @State private var resettingPinProxy: SGProxySummary?
 
-    public init(proxies: [SGProxySummary], onCheckProxy: ((String) async -> SGProxySummary?)? = nil) {
+    public init(
+        proxies: [SGProxySummary], accounts: [SGBusinessAccount] = [],
+        onCheckProxy: ((String) async -> SGProxySummary?)? = nil,
+        onSaveProxy: ((SGProxyFormData) -> (SGProxySummary?, String?))? = nil,
+        onDeleteProxy: ((String) -> String?)? = nil,
+        onAssignProxy: ((String?, SGAccountKey) -> ([SGProxySummary]?, String?))? = nil,
+        onResetProxyPin: ((String) -> (SGProxySummary?, String?))? = nil
+    ) {
         _proxies = State(initialValue: proxies)
+        self.accounts = accounts
         self.onCheckProxy = onCheckProxy
+        self.onSaveProxy = onSaveProxy
+        self.onDeleteProxy = onDeleteProxy
+        self.onAssignProxy = onAssignProxy
+        self.onResetProxyPin = onResetProxyPin
     }
 
     public var body: some View {
@@ -899,42 +1115,190 @@ public struct SGProxyView: View {
             }
             Section("Proxy") {
                 if proxies.isEmpty {
-                    SGEmptyState(systemImage: "network", title: "Chưa có proxy", message: "Thêm proxy và gắn cho từng nick trước khi chạy automation.")
+                    SGEmptyState(systemImage: "network", title: "Chưa có proxy", message: "Bấm dấu + để thêm proxy, rồi gắn cho từng nick trước khi chạy automation.")
                 } else {
                     ForEach(proxies.indices, id: \.self) { index in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(proxies[index].name).font(.headline)
-                                Spacer()
-                                Text(proxies[index].isHealthy ? "Ổn định" : "Lỗi")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(proxies[index].isHealthy ? .green : .orange)
-                            }
-                            Text(detail(proxies[index]))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            if !proxies[index].accountNames.isEmpty {
-                                Text("Đang dùng: \(proxies[index].accountNames.joined(separator: ", "))")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Button {
-                                check(index)
-                            } label: {
-                                HStack {
-                                    if checkingIDs.contains(proxies[index].id) { ProgressView() }
-                                    Text(checkingIDs.contains(proxies[index].id) ? "Đang kiểm tra…" : "Kiểm tra proxy")
-                                }
-                            }
-                            .disabled(checkingIDs.contains(proxies[index].id))
-                        }
-                        .padding(.vertical, 2)
+                        proxyRow(index)
                     }
+                }
+                Button {
+                    showingAdd = true
+                } label: {
+                    Label("Thêm proxy", systemImage: "plus.circle.fill")
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Proxy")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showingAdd = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Thêm proxy")
+            }
+        }
+        .sheet(isPresented: $showingAdd) {
+            SGProxyFormView(proxy: nil) { save($0) }
+        }
+        .sheet(item: $editingProxy) { proxy in
+            SGProxyFormView(proxy: proxy) { save($0) }
+        }
+        .confirmationDialog(
+            "Xoá proxy này?",
+            isPresented: Binding(get: { deletingProxy != nil }, set: { if !$0 { deletingProxy = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Xoá proxy", role: .destructive) {
+                if let proxy = deletingProxy { delete(proxy) }
+                deletingProxy = nil
+            }
+            Button("Huỷ", role: .cancel) { deletingProxy = nil }
+        } message: {
+            Text("Proxy đang gắn cho nick sẽ bị chặn xoá để nick không chạy bằng IP thật.")
+        }
+        .confirmationDialog(
+            "Xoá ghim IP thoát?",
+            isPresented: Binding(get: { resettingPinProxy != nil }, set: { if !$0 { resettingPinProxy = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Xoá ghim và kiểm tra lại", role: .destructive) {
+                if let proxy = resettingPinProxy { resetPin(proxy) }
+                resettingPinProxy = nil
+            }
+            Button("Huỷ", role: .cancel) { resettingPinProxy = nil }
+        } message: {
+            Text("Chỉ làm khi nhà cung cấp đã đổi IP hợp lệ. Nick tạm dừng tới khi kiểm tra proxy thành công và ghim IP mới.")
+        }
+    }
+
+    @ViewBuilder
+    private func proxyRow(_ index: Int) -> some View {
+        let proxy = proxies[index]
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(proxy.name).font(.headline)
+                Spacer()
+                Text(proxy.isHealthy ? "Ổn định" : "Lỗi / chưa kiểm tra")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(proxy.isHealthy ? .green : .orange)
+            }
+            Text(detail(proxy))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            if let pinned = proxy.pinnedExitIP {
+                Text("IP thoát đã ghim: \(pinned)")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            if proxy.isShared {
+                Label(
+                    "Đang dùng chung cho \(proxy.assignedAccounts.count) nick: \(proxy.accountNames.joined(separator: ", ")). Dùng chung dễ liên kết các nick, nên tách mỗi nick một proxy.",
+                    systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundColor(.orange)
+            } else if !proxy.accountNames.isEmpty {
+                Text("Đang dùng: \(proxy.accountNames.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            HStack(spacing: 16) {
+                Button {
+                    check(index)
+                } label: {
+                    HStack(spacing: 4) {
+                        if checkingIDs.contains(proxy.id) { ProgressView() }
+                        Text(checkingIDs.contains(proxy.id) ? "Đang kiểm tra…" : "Kiểm tra")
+                    }
+                }
+                .disabled(checkingIDs.contains(proxy.id))
+                Button("Sửa") { editingProxy = proxy }
+                if proxy.pinnedExitIP != nil {
+                    Button("Xoá ghim IP") { resettingPinProxy = proxy }
+                }
+                Button("Xoá", role: .destructive) { deletingProxy = proxy }
+            }
+            .font(.subheadline)
+            if !accounts.isEmpty {
+                Menu {
+                    ForEach(accounts.indices, id: \.self) { accountIndex in
+                        let account = accounts[accountIndex]
+                        let assigned = proxy.assignedAccounts.contains(account.key)
+                        Button {
+                            assign(profileID: assigned ? nil : proxy.id, account: account.key)
+                        } label: {
+                            Label(
+                                assigned ? "Gỡ khỏi \(account.displayName)" : "Gắn cho \(account.displayName)",
+                                systemImage: assigned ? "link.badge.minus" : "link")
+                        }
+                    }
+                } label: {
+                    Label("Gán cho nick", systemImage: "person.crop.circle.badge.checkmark")
+                        .font(.subheadline)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func save(_ form: SGProxyFormData) {
+        guard let onSaveProxy else {
+            errorMessage = "Chưa nối lưu proxy nên chưa lưu được."
+            return
+        }
+        let (saved, problem) = onSaveProxy(form)
+        if let problem {
+            errorMessage = problem
+            return
+        }
+        errorMessage = nil
+        if let saved {
+            if let index = proxies.firstIndex(where: { $0.id == saved.id }) {
+                proxies[index] = saved
+            } else {
+                proxies.append(saved)
+            }
+        }
+    }
+
+    private func delete(_ proxy: SGProxySummary) {
+        guard let onDeleteProxy else {
+            errorMessage = "Chưa nối xoá proxy nên chưa xoá được."
+            return
+        }
+        if let problem = onDeleteProxy(proxy.id) {
+            errorMessage = problem
+            return
+        }
+        errorMessage = nil
+        proxies.removeAll { $0.id == proxy.id }
+    }
+
+    private func assign(profileID: String?, account: SGAccountKey) {
+        guard let onAssignProxy else {
+            errorMessage = "Chưa nối gán proxy nên chưa gán được."
+            return
+        }
+        let (updated, problem) = onAssignProxy(profileID, account)
+        if let problem {
+            errorMessage = problem
+            return
+        }
+        errorMessage = nil
+        if let updated { proxies = updated }
+    }
+
+    private func resetPin(_ proxy: SGProxySummary) {
+        guard let onResetProxyPin else {
+            errorMessage = "Chưa nối xoá ghim IP nên chưa thực hiện được."
+            return
+        }
+        let (updated, problem) = onResetProxyPin(proxy.id)
+        if let problem {
+            errorMessage = problem
+            return
+        }
+        errorMessage = nil
+        if let updated, let index = proxies.firstIndex(where: { $0.id == updated.id }) {
+            proxies[index] = updated
+        }
     }
 
     private func check(_ index: Int) {
@@ -964,9 +1328,106 @@ public struct SGProxyView: View {
 
     private func detail(_ proxy: SGProxySummary) -> String {
         var parts = [proxy.kind]
+        if !proxy.host.isEmpty { parts.append("\(proxy.host):\(proxy.port)") }
+        if let country = proxy.countryCode, !country.isEmpty { parts.append(country) }
         if let latencyMs = proxy.latencyMs { parts.append("\(latencyMs) ms") }
         if let exitIP = proxy.exitIP { parts.append("IP \(exitIP)") }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct SGProxyFormView: View {
+    let proxy: SGProxySummary?
+    let onSave: (SGProxyFormData) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var kind: String
+    @State private var host: String
+    @State private var port: String
+    @State private var username: String
+    @State private var password = ""
+    @State private var countryCode: String
+    @State private var errorMessage: String?
+
+    init(proxy: SGProxySummary?, onSave: @escaping (SGProxyFormData) -> Void) {
+        self.proxy = proxy
+        self.onSave = onSave
+        _name = State(initialValue: proxy?.name ?? "")
+        _kind = State(initialValue: proxy?.kind ?? "SOCKS5")
+        _host = State(initialValue: proxy?.host ?? "")
+        _port = State(initialValue: proxy.map { String($0.port) } ?? "")
+        _username = State(initialValue: proxy?.username ?? "")
+        _countryCode = State(initialValue: proxy?.countryCode ?? "")
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                if let errorMessage { SGErrorBanner(message: errorMessage) }
+                Section("Proxy") {
+                    TextField("Tên gợi nhớ, ví dụ: Proxy nick shop", text: $name)
+                    Picker("Loại", selection: $kind) {
+                        Text("SOCKS5").tag("SOCKS5")
+                        Text("HTTP").tag("HTTP")
+                        Text("MTProto (chỉ Telegram)").tag("MTPROTO")
+                    }
+                    TextField("Máy chủ, ví dụ: 1.2.3.4", text: $host)
+                        .keyboardType(.URL)
+                        .autocapitalization(.none)
+                    TextField("Cổng, ví dụ: 1080", text: $port)
+                        .keyboardType(.numberPad)
+                    TextField("Quốc gia, ví dụ: VN", text: $countryCode)
+                        .autocapitalization(.allCharacters)
+                }
+                Section("Đăng nhập proxy") {
+                    TextField("Tên đăng nhập (nếu có)", text: $username)
+                        .autocapitalization(.none)
+                    SecureField(
+                        proxy?.hasPassword == true ? "Mật khẩu mới, để trống để giữ cũ" : "Mật khẩu (nếu có)",
+                        text: $password)
+                        .autocapitalization(.none)
+                    Text("Mật khẩu chỉ cất trong Keychain của máy, không lưu cùng hồ sơ proxy.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                if proxy != nil {
+                    Section {
+                        Text("Đổi máy chủ/cổng/tài khoản là đổi đường mạng: nick tạm dừng tới khi kiểm tra proxy thành công.")
+                            .font(.caption).foregroundColor(.orange)
+                    }
+                }
+            }
+            .navigationTitle(proxy == nil ? "Thêm proxy" : "Sửa proxy")
+        .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Lưu") { save() } }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func save() {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            errorMessage = "Nhập tên gợi nhớ cho proxy."
+            return
+        }
+        guard !cleanHost.isEmpty, !cleanHost.contains("://"), !cleanHost.contains(" "),
+              !cleanHost.contains("/"), !cleanHost.contains("@") else {
+            errorMessage = "Máy chủ chỉ nhập địa chỉ hoặc tên miền, không kèm http:// hay mật khẩu."
+            return
+        }
+        guard let portValue = Int(port.trimmingCharacters(in: .whitespaces)), (1...65535).contains(portValue) else {
+            errorMessage = "Cổng phải là số từ 1 đến 65535."
+            return
+        }
+        onSave(SGProxyFormData(
+            id: proxy?.id, name: cleanName, kind: kind, host: cleanHost, port: portValue,
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password,
+            countryCode: countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        dismiss()
     }
 }
 
@@ -1044,6 +1505,7 @@ public struct SGCampaignsView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Chiến dịch & Báo cáo")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingCreate) {
             SGCampaignFormView(accountNames: accountNames) { name, account, template in
                 create(name: name, account: account, template: template)
@@ -1115,6 +1577,7 @@ struct SGCampaignFormView: View {
                 }
             }
             .navigationTitle("Tạo chiến dịch")
+        .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1154,10 +1617,14 @@ struct SGMenuRow: View {
                 .cornerRadius(8)
                 .accessibilityHidden(true)
             Text(title)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
             if let value {
                 Text(value)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .layoutPriority(-1)
             }
         }
         .frame(minHeight: 44)
@@ -1229,7 +1696,16 @@ struct SGCustomerRow: View {
     }
 
     private var subtitle: String {
-        var parts = [stageTitle]
+        var parts: [String] = []
+        if let platform = customer.identities.first?.platform {
+            switch platform {
+            case .telegram: parts.append("Telegram")
+            case .zalo: parts.append("Zalo")
+            case .facebookPage: parts.append("Fanpage")
+            case .facebookPersonal: parts.append("Facebook")
+            }
+        }
+        parts.append(stageTitle)
         if let phone = customer.phone { parts.append(phone) }
         if customer.optedOut { parts.append("Đã từ chối nhận tin") }
         return parts.joined(separator: " · ")

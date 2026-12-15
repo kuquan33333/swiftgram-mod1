@@ -25,12 +25,15 @@ public func sgBusinessSuiteController(
     )
     legacyController.statusBar.statusBarStyle = theme.rootController.statusBarStyle.style
     legacyController.title = "Business Suite"
+    // NavigationView SwiftUI bên trong tự vẽ thanh điều hướng + nút quay lại kiểu Telegram;
+    // hiện thêm thanh của LegacyController sẽ thành hai thanh chồng nhau (mẫu SGProUI).
+    legacyController.displayNavigationBar = false
 
     let swiftUIView = SGSwiftUIView<SGBusinessSuiteRootView>(
         legacyController: legacyController,
         manageSafeArea: true,
         content: {
-            SGBusinessSuiteRootView(data: data, actions: actions)
+            SGBusinessSuiteRootView(data: data, actions: actions, wrapperController: legacyController)
         }
     )
     let controller = UIHostingController(rootView: swiftUIView, ignoreSafeArea: true)

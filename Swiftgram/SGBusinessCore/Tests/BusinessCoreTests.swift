@@ -34,6 +34,35 @@ final class BusinessCoreTests: XCTestCase {
         XCTAssertFalse(policy.canContact(customer: optedOut, purpose: .reply, records: [grant]))
     }
 
+    func testConsentScopedByAccountAndPlatform() {
+        let customer = SGCustomer(displayName: "Lan")
+        let policy = SGConsentPolicy()
+        let now = Date(timeIntervalSince1970: 100_000)
+        let otherZalo = SGAccountKey(platform: .zalo, localAccountID: "shop-02")
+        // Đồng ý chỉ cho một nick Zalo: nick khác và nền tảng khác không được gửi campaign.
+        let grant = SGConsentRecord(
+            customerID: customer.id, purpose: .campaign, granted: true,
+            updatedAt: now, account: zaloAccount, source: "crm-ui")
+        XCTAssertTrue(policy.canContact(customer: customer, purpose: .campaign, records: [grant], account: zaloAccount))
+        XCTAssertFalse(policy.canContact(customer: customer, purpose: .campaign, records: [grant], account: otherZalo))
+        XCTAssertFalse(policy.canContact(customer: customer, purpose: .campaign, records: [grant], account: telegramAccount))
+        // Thu hồi theo nick thắng đồng ý chung cũ hơn.
+        let generic = SGConsentRecord(customerID: customer.id, purpose: .campaign, granted: true, updatedAt: now)
+        let revoke = SGConsentRecord(
+            customerID: customer.id, purpose: .campaign, granted: false,
+            updatedAt: now.addingTimeInterval(-3600), account: zaloAccount)
+        XCTAssertFalse(policy.canContact(
+            customer: customer, purpose: .campaign, records: [generic, revoke], account: zaloAccount))
+        XCTAssertTrue(policy.canContact(
+            customer: customer, purpose: .campaign, records: [generic, revoke], account: otherZalo))
+        // Đồng ý theo nền tảng áp cho mọi nick của nền tảng đó, không lan nền tảng khác.
+        let platformGrant = SGConsentRecord(
+            customerID: customer.id, purpose: .campaign, granted: true,
+            updatedAt: now, platform: .zalo)
+        XCTAssertTrue(policy.canContact(customer: customer, purpose: .campaign, records: [platformGrant], account: otherZalo))
+        XCTAssertFalse(policy.canContact(customer: customer, purpose: .campaign, records: [platformGrant], account: telegramAccount))
+    }
+
     func testTakeoverCooldown() {
         let policy = SGTakeoverPolicy(cooldown: 1800)
         let now = Date(timeIntervalSince1970: 100_000)

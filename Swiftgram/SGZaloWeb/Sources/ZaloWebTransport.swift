@@ -1,12 +1,10 @@
 import Foundation
 import SGBusinessCore
 
-/// Skeleton transport Zalo Web thật, thiết kế theo bằng chứng zca-js 2.4.0
-/// (xem docs/swiftgram-muse/12-zalo-web-transport.md).
-///
-/// CHƯA NỐI MẠNG THẬT: builder URL/form/khung WS và crypto AES/MD5/GCM/
-/// inflate đã implement + test vector; phần gọi mạng ném `notConnected`
-/// rõ ràng thay vì giả vờ chạy. Không bịa endpoint.
+/// Transport Zalo Web thật theo bằng chứng zca-js 2.4.0
+/// (xem docs/swiftgram-muse/12-zalo-web-transport.md). Builder/khung WS
+/// ở file này; mạng thật ở ZaloNetworkTransport.swift, listener ở
+/// ZaloListener.swift. Chưa kiểm chứng request thật trên iPhone.
 
 /// Endpoint Zalo Web đã kiểm chứng từ zca-js (loginQR.js, login.js).
 public enum SGZaloWebEndpoint {
@@ -195,58 +193,4 @@ public protocol SGZaloCrypto: Sendable {
     func encryptParams(_ json: Data, secretKeyBase64: String) throws -> String
     func decryptResponse(_ base64: String, secretKeyBase64: String) throws -> Data
     func decryptEvent(data: String, encryptType: Int, cipherKeyBase64: String?) throws -> Data
-}
-
-/// Transport thật (skeleton): cổng proxy fail-closed bắt buộc trước mọi
-/// thao tác; phần mạng chưa nối nên ném notConnected rõ ràng.
-/// Tầng app cấp `proxyGate` nối SGProxyManager.assertCanRun và
-/// `sessionProvider` cấp URLSession đã gắn proxy của nick — module này
-/// không có đường URLSession.shared.
-public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
-    public let session: SGZaloWebSession
-    private let proxyGate: @Sendable () throws -> Void
-    private let crypto: (any SGZaloCrypto)?
-
-    public init(
-        session: SGZaloWebSession,
-        proxyGate: @escaping @Sendable () throws -> Void,
-        crypto: (any SGZaloCrypto)? = SGZaloWebCrypto()
-    ) {
-        self.session = session
-        self.proxyGate = proxyGate
-        self.crypto = crypto
-    }
-
-    private func assertProxyGate() throws {
-        do {
-            try proxyGate()
-        } catch {
-            // Proxy lỗi/chưa kiểm tra: dừng nick, không fallback IP thật.
-            throw SGZaloTransportError.notConnected
-        }
-    }
-
-    public func requestQR() async throws -> (payload: String, expiresAt: Date) {
-        try assertProxyGate()
-        // TODO nối thật: loadLoginPage -> logininfo -> verify-client ->
-        // qr/generate (docs 12, bước 1). Chưa kiểm chứng trên iPhone.
-        throw SGZaloTransportError.notConnected
-    }
-
-    public func pollQR() async throws -> SGZaloQREvent {
-        try assertProxyGate()
-        // TODO nối thật: waiting-scan -> waiting-confirm -> checksession
-        // -> userinfo -> getLoginInfo/getServerInfo (docs 12, bước 1–2).
-        throw SGZaloTransportError.notConnected
-    }
-
-    public func sendText(conversationID: String, text: String) async throws -> String {
-        try assertProxyGate()
-        guard crypto != nil, session.secretKeyRef != nil else {
-            throw SGZaloTransportError.notConnected
-        }
-        // TODO nối thật: POST serviceMap chat/group, params AES-CBC
-        // secretKey, response error_code (docs 12, bước 4).
-        throw SGZaloTransportError.notConnected
-    }
 }

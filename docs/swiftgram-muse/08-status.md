@@ -28,8 +28,11 @@ chủ dự án nghiệm thu trên iPhone thật.
   xoá profile đang gắn; generation chống probe cũ ghi đè; IP thoát đổi thì
   dừng nick; factory Zalo ở tầng app bắt buộc proxyGate HTTP/SOCKS5 healthy.
 - Zalo Web: máy trạng thái QR, chuẩn hoá tin, hàng đợi gửi, giới hạn, unknown
-  không tự retry, **circuit breaker + giãn cách gửi** (957cde2).
-  Transport giao thức thật là điểm nối riêng, chưa có.
+  không tự retry, circuit breaker + giãn cách gửi. **Transport mạng thật đã
+  code**: QR HTTP, cookie jar từng nick lưu Keychain, getLoginInfo/
+  getServerInfo, khôi phục phiên, WS listener/ping/reconnect, sendText
+  1-1/nhóm, mọi request qua URLSession gắn proxy fail-closed; mock test
+  xanh, chưa gọi mạng thật/chưa test iPhone.
 - Facebook Fanpage: cửa sổ 24 giờ (postback gia hạn), chuẩn hoá webhook,
   **private reply đúng một lần, token hết hạn thì dừng Page** (957cde2), Graph
   transport đã code. Relay Worker + đăng nhập Facebook trong app đã code ở
@@ -61,16 +64,27 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
 - **Tab Chat trong TelegramUI**: logic hộp thư chung đã có, nhưng chưa bọc bộ
   lọc Tất cả/Telegram/Zalo/Facebook vào chat list gốc, chưa mở đúng nền
   tảng/nick từ tab Chat. Điểm nối này cần build iOS để kiểm chứng an toàn.
-- **Zalo transport thật**: chưa có giao thức Zalo Web thật (QR/cookie phiên,
-  WebSocket listener, heartbeat/reconnect, khôi phục phiên). Hiện là máy trạng
-  thái + hàng đợi + circuit breaker quanh một transport chưa nối.
+- **Zalo transport thật**: đã code theo docs 12 nhưng chưa kiểm chứng mạng
+  thật trên iPhone (server có thể đã đổi giao thức sau zca-js 2.4.0; WS qua
+  proxy SOCKS5/HTTP, cookie sống qua restart, hiệu năng crypto thuần cần đo
+  thiết bị). Media/danh bạ/nhóm/lời mời chưa nối.
 - **Facebook relay/OAuth/APNs**: relay Worker và luồng OAuth/chọn Page/Keychain/
   subscribe trong app đã code ở staging nhưng **chưa deploy relay, chưa khai
-  Meta App/Redirect URI, chưa App Review, chưa test iPhone**; APNs còn chờ
-  entitlement/key sau ký thật.
-- **UI thao tác thật**: màn hình Business Suite chủ yếu hiển thị; chưa đủ
-  thêm/sửa/xoá khách, thêm nick/quét QR, nhập key AI/chọn model, kiểm tra
-  proxy, tạo/dừng campaign ngay trong app.
+  Meta App/Redirect URI, chưa App Review, chưa test iPhone**. APNs tầng app
+  đã code: xin quyền, registerForRemoteNotifications, lưu device token,
+  đăng ký relay theo Page, nhận push mở đúng hội thoại qua pending route,
+  local notification chống trùng khi app còn sống; không chiếm delegate
+  thông báo của Swiftgram gốc nên app delegate gốc phải chuyển tiếp
+  token/response. Push thật còn chờ entitlement `aps-environment`,
+  provisioning/chứng chỉ ký thật và APNs key trên relay; ESign ký lại khác
+  team có thể cắt entitlement hoặc lệch môi trường sandbox/production.
+- **UI thao tác thật**: đã có thêm/sửa khách, nhập key AI/kiểm tra kết nối,
+  tạo/dừng campaign, xuất/nhập backup mã hoá, kết nối Fanpage, xử lý job
+  lỗi, và vòng này bổ sung UI proxy đầy đủ (thêm/sửa/xoá/gán-gỡ nick/reset
+  ghim IP/cảnh báo dùng chung, mật khẩu Keychain) cùng ghi đồng ý campaign
+  theo khách + nick/nền tảng trong form CRM (persist SQLite, thu hồi theo
+  nick thắng đồng ý chung, xoá nick/khách dọn consent). Chưa có thêm
+  nick/quét QR Zalo trong app; chưa typecheck iOS/Codemagic/iPhone.
 - **Hàng đợi gửi bền vững**: job có payload nội dung/người nhận/kênh,
   claim nguyên tử có lease trong SQLite, recovery job running quá lease
   sang `unknown` (không tự gửi lại), retry backoff lỗi tạm, dead-letter
@@ -91,6 +105,6 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
    `swiftgram-muse`, sửa lỗi typecheck/link theo log build thật, đo dung lượng IPA.
 3. Cài iPhone thật, kiểm tra Cài đặt → Business Suite và không phá tab cũ.
 4. Bọc tab Chat bằng bộ lọc nền tảng sau khi build xanh.
-5. Nối Zalo Web transport thật một nick + proxy, test với nick của chủ dự án.
+5. Test Zalo Web transport thật một nick + proxy với nick của chủ dự án trên iPhone.
 6. Nối Facebook Fanpage relay/OAuth/APNs, AI API thật trên thiết bị, chiến dịch nhóm nhỏ.
 7. Backup mã hoá, tối ưu dung lượng/hiệu năng, nghiệm thu hằng ngày.

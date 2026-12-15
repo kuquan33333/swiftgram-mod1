@@ -258,6 +258,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 // Snapshot coordinator cũng chứa mục theo nick: lọc bỏ để
                 // restart không khôi phục rate-limit/dedupe/takeover đã xoá.
                 try scrubCoordinatorSnapshotsLocked(account: key)
+                try scrubConsentRecordsLocked { $0.filter { $0.account != key } }
                 for prefix in Self.safetyPrefixes(for: key) {
                     try runLocked(
                         "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
@@ -270,6 +271,25 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+
+    /// Lọc bản ghi consent trong safety_state khi xoá nick/khách để đồng ý
+    /// của đối tượng đã xoá không sống lại sau restart.
+    private func scrubConsentRecordsLocked(
+        remove: ([SGConsentRecord]) -> [SGConsentRecord]
+    ) throws {
+        guard let raw = try payloadsLocked(
+            "SELECT value FROM safety_state WHERE key=?", [.text("consent.records.v1")]),
+              let encoded = raw.first.flatMap({ $0 }),
+              let data = Data(base64Encoded: encoded),
+              let records = try? JSONDecoder().decode([SGConsentRecord].self, from: data)
+        else { return }
+        let kept = remove(records)
+        guard kept.count != records.count else { return }
+        let encodedKept = try JSONEncoder().encode(kept)
+        try runLocked(
+            "UPDATE safety_state SET value=? WHERE key=?",
+            [.text(encodedKept.base64EncodedString()), .text("consent.records.v1")])
+    }
 
     private func scrubCoordinatorSnapshotsLocked(account key: SGAccountKey) throws {
         func load<T: Decodable>(_ type: T.Type, _ safetyKey: String) -> T? {
@@ -467,6 +487,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                               "appointments", "orders", "consent"] {
                     try runLocked("DELETE FROM \(table) WHERE customer_id=?", [.text(customerID)])
                 }
+                try scrubConsentRecordsLocked { $0.filter { $0.customerID != id } }
                 try runLocked("DELETE FROM customers WHERE id=?", [.text(customerID)])
             }
         }

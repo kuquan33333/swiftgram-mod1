@@ -21,6 +21,9 @@ public final class SGBusinessApp {
     /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
     /// restart không mất gắn proxy của nick (mất gắn = nguy cơ chạy IP thật).
     public let proxyManager: SGProxyManager
+    /// APNs/local notification tầng app. Không chiếm delegate của
+    /// Swiftgram gốc; app delegate chuyển tiếp token/response vào đây.
+    public let pushNotifications: SGPushNotificationManager
     private let defaults: UserDefaults
     /// Page chờ chọn sau đăng nhập Facebook. Chứa token Page nên CHỈ ở bộ nhớ,
     /// hết hạn nhanh, không bao giờ ghi UserDefaults/SQLite/log.
@@ -41,6 +44,7 @@ public final class SGBusinessApp {
         try? sqliteStore.openAndMigrate()
         sqliteStore.pruneExpiredSafetyData(now: Date())
         self.proxyManager = SGProxyManager(store: sqliteStore)
+        self.pushNotifications = SGPushNotificationManager(defaults: defaults)
         // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
         // factory dưới đây cũng vậy, không còn trạng thái an toàn chỉ ở RAM.
         self.coordinator = SGBusinessCoordinator(flags: flags, store: sqliteStore)
@@ -59,10 +63,50 @@ public final class SGBusinessApp {
     /// còn hạn mới qua cổng; chưa gắn/proxy lỗi/hết hạn/gắn MTProto/session
     /// khác nick đều bị chặn trước mọi thao tác mạng, không fallback IP thật.
     /// Cổng kiểm tra lại ở mỗi lần gọi transport, không chỉ lúc tạo.
+    /// Phiên Web mặc định cho một nick: imei gắn userAgent, cookie/secret
+    /// chỉ giữ tham chiếu Keychain. userAgent cố định theo nick sau lần đầu.
+    public func makeZaloSession(
+        accountKey: SGAccountKey,
+        userAgent: String = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+    ) -> SGZaloWebSession {
+        SGZaloWebSession(
+            account: accountKey,
+            imei: SGZaloSignKey.imei(userAgent: userAgent),
+            userAgent: userAgent,
+            cookieRef: "zalo.\(accountKey.localAccountID).cookies.v1",
+            secretKeyRef: "zalo.\(accountKey.localAccountID).secret-key.v1")
+    }
+
     public func makeZaloTransport(accountKey: SGAccountKey, session: SGZaloWebSession) -> SGZaloWebTransport {
         let proxyManager = self.proxyManager
         let store = self.coordinator.store
-        return SGZaloWebTransport(session: session, proxyGate: {
+        // Mọi HTTP/WS đi qua URLSession gắn proxy của nick; cấu hình dựng
+        // lại mỗi request để đổi proxy/mật khẩu có hiệu lực ngay và
+        // không có đường nào chạy bằng IP thật.
+        let urlSessionClient = SGZaloURLSessionClient(configurationProvider: {
+            guard let profile = proxyManager.profile(for: accountKey),
+                  profile.kind == .http || profile.kind == .socks5 else {
+                throw SGProxyError.proxyRequired(account: accountKey)
+            }
+            try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
+            let password = profile.secretRef.flatMap { ref in
+                (try? SGBusinessKeychain().get(account: ref))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary =
+                try SGProxyProbeBuilder.proxyDictionary(profile: profile, password: password)
+            configuration.timeoutIntervalForRequest = 65
+            configuration.timeoutIntervalForResource = 120
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            return configuration
+        })
+        return SGZaloWebTransport(
+            session: session,
+            httpClient: urlSessionClient,
+            webSocketClient: urlSessionClient,
+            secretStore: SGZaloKeychainSecretStore(),
+            proxyGate: {
             guard accountKey.platform == .zalo, session.account == accountKey else {
                 throw SGProxyError.proxyRequired(account: accountKey)
             }
@@ -77,7 +121,7 @@ public final class SGBusinessApp {
                 throw SGProxyError.proxyRequired(account: accountKey)
             }
             try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
-        })
+            })
     }
 
     public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {
@@ -98,20 +142,7 @@ public final class SGBusinessApp {
             flags: coordinator.flags,
             accounts: coordinator.store.allAccounts(),
             customers: coordinator.store.allCustomers(),
-            proxies: proxyManager.profiles.map { profile in
-                let health = proxyManager.health(id: profile.id)
-                return SGProxySummary(
-                    id: profile.id,
-                    name: profile.name,
-                    kind: profile.kind.rawValue.uppercased(),
-                    isHealthy: health.status == .healthy,
-                    latencyMs: health.latencyMs,
-                    exitIP: health.exitIP,
-                    accountNames: proxyManager.accounts(using: profile.id).map {
-                        coordinator.store.account(for: $0)?.displayName ?? $0.localAccountID
-                    }
-                )
-            },
+            proxies: proxyManager.profiles.map { proxySummary($0) },
             campaigns: loadCampaignSummaries(),
             rules: loadRules(),
             ai: SGAiSummary(
@@ -121,7 +152,8 @@ public final class SGBusinessApp {
             ),
             aiConfig: aiConfig,
             fanpageConnection: fanpageConnectionSummary(),
-            jobIssues: sqliteStore.jobs(account: nil, state: .unknown) + sqliteStore.jobs(account: nil, state: .deadLetter)
+            jobIssues: sqliteStore.jobs(account: nil, state: .unknown) + sqliteStore.jobs(account: nil, state: .deadLetter),
+            consentRecords: loadConsentRecords()
         )
     }
 
@@ -189,11 +221,152 @@ public final class SGBusinessApp {
         }
     }
 
+    private func proxySummary(_ profile: SGProxyProfile) -> SGProxySummary {
+        let health = proxyManager.health(id: profile.id)
+        let assigned = proxyManager.accounts(using: profile.id)
+        return SGProxySummary(
+            id: profile.id,
+            name: profile.name,
+            kind: profile.kind.rawValue.uppercased(),
+            isHealthy: health.status == .healthy,
+            latencyMs: health.latencyMs,
+            exitIP: health.exitIP,
+            accountNames: assigned.map {
+                coordinator.store.account(for: $0)?.displayName ?? $0.localAccountID
+            },
+            host: profile.host,
+            port: profile.port,
+            username: profile.username,
+            hasPassword: profile.secretRef != nil,
+            countryCode: profile.countryCode,
+            pinnedExitIP: profile.pinnedExitIP,
+            assignedAccounts: assigned
+        )
+    }
+
+    private func allProxySummaries() -> [SGProxySummary] {
+        proxyManager.profiles.map { proxySummary($0) }
+    }
+
+    /// Thêm/sửa proxy: mật khẩu cất Keychain theo secretRef, hồ sơ chỉ giữ
+    /// tham chiếu. Đổi đường mạng thì manager tự reset health/pin.
+    public func saveProxy(_ form: SGProxyFormData) -> (SGProxySummary?, String?) {
+        let kind: SGProxyKind
+        switch form.kind.uppercased() {
+        case "HTTP": kind = .http
+        case "SOCKS5": kind = .socks5
+        case "MTPROTO": kind = .mtproto
+        default: return (nil, "Loại proxy không hỗ trợ.")
+        }
+        let id = form.id ?? UUID().uuidString
+        let existing = proxyManager.profile(id: id)
+        var secretRef = existing?.secretRef
+        if !form.password.isEmpty {
+            secretRef = "proxy.\(id).password"
+            do {
+                try SGBusinessKeychain().set(Data(form.password.utf8), account: secretRef!)
+            } catch {
+                return (nil, "Không cất được mật khẩu proxy vào Keychain.")
+            }
+        }
+        let profile = SGProxyProfile(
+            id: id, name: form.name, kind: kind, host: form.host, port: form.port,
+            username: form.username.isEmpty ? nil : form.username,
+            secretRef: secretRef,
+            countryCode: form.countryCode.isEmpty ? nil : form.countryCode,
+            pinnedExitIP: existing?.pinnedExitIP)
+        do {
+            try proxyManager.upsert(profile)
+        } catch {
+            return (nil, "Hồ sơ proxy không hợp lệ. Kiểm tra máy chủ và cổng.")
+        }
+        guard let saved = proxyManager.profile(id: id) else {
+            return (nil, "Không lưu được proxy.")
+        }
+        return (proxySummary(saved), nil)
+    }
+
+    public func deleteProxy(id: String) -> String? {
+        let secretRef = proxyManager.profile(id: id)?.secretRef
+        do {
+            try proxyManager.removeProfile(id: id)
+        } catch SGProxyError.profileInUse {
+            return "Proxy đang gắn cho nick nên chưa xoá được. Gỡ gán khỏi nick trước để nick không chạy bằng IP thật."
+        } catch {
+            return "Không xoá được proxy."
+        }
+        if let secretRef { SGBusinessKeychain().delete(account: secretRef) }
+        return nil
+    }
+
+    /// Gán/gỡ proxy cho nick, đồng bộ hồ sơ nick (proxyID) với manager để
+    /// cổng gửi fail-closed không lệch trạng thái. Trả danh sách mới.
+    public func assignProxy(profileID: String?, account: SGAccountKey) -> ([SGProxySummary]?, String?) {
+        guard var record = coordinator.store.account(for: account) else {
+            return (nil, "Không tìm thấy nick để gán proxy.")
+        }
+        if let profileID {
+            guard let profile = proxyManager.profile(id: profileID) else {
+                return (nil, "Không tìm thấy proxy.")
+            }
+            if account.platform == .zalo, profile.kind == .mtproto {
+                return (nil, "MTProto chỉ dùng cho Telegram. Nick Zalo cần proxy HTTP hoặc SOCKS5.")
+            }
+            do { try proxyManager.assign(profileID: profileID, to: account) }
+            catch { return (nil, "Không gán được proxy cho nick.") }
+            record.proxyID = profileID
+        } else {
+            proxyManager.unassign(account: account)
+            record.proxyID = nil
+        }
+        coordinator.store.upsertAccount(record)
+        return (allProxySummaries(), nil)
+    }
+
+    public func resetProxyPin(id: String) -> (SGProxySummary?, String?) {
+        do { try proxyManager.resetPinnedExitIP(profileID: id) }
+        catch { return (nil, "Không xoá được ghim IP thoát.") }
+        guard let profile = proxyManager.profile(id: id) else { return (nil, "Không tìm thấy proxy.") }
+        return (proxySummary(profile), nil)
+    }
+
+    private static let consentRecordsKey = "consent.records.v1"
+
+    /// Consent persist trong SQLite (safety_state), không còn UserDefaults:
+    /// xoá nick/khách dọn được theo transaction và không lộ ngoài DB.
+    /// Dữ liệu cũ ở UserDefaults được chuyển một lần rồi xoá.
     private func loadConsentRecords() -> [SGConsentRecord] {
+        if let records = sqliteStore.safetyValue([SGConsentRecord].self, forKey: Self.consentRecordsKey) {
+            return records
+        }
         guard let data = defaults.data(forKey: "sg.business.consent-records.v1") else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([SGConsentRecord].self, from: data)) ?? []
+        let legacy = (try? decoder.decode([SGConsentRecord].self, from: data)) ?? []
+        if !legacy.isEmpty {
+            sqliteStore.setSafetyValue(legacy, forKey: Self.consentRecordsKey)
+        }
+        defaults.removeObject(forKey: "sg.business.consent-records.v1")
+        return legacy
+    }
+
+    /// Ghi đồng ý/thu hồi theo khách + mục đích + nick. Khách đã opt-out
+    /// thì không ghi đồng ý campaign (opt-out thắng mọi đồng ý).
+    public func saveConsentRecord(_ record: SGConsentRecord) -> String? {
+        guard let customer = coordinator.store.allCustomers().first(where: { $0.id == record.customerID }) else {
+            return "Không tìm thấy khách hàng để ghi đồng ý."
+        }
+        if record.granted, customer.optedOut {
+            return "Khách đã từ chối nhận tin nên không ghi đồng ý chiến dịch được."
+        }
+        var records = loadConsentRecords()
+        records.removeAll {
+            $0.customerID == record.customerID && $0.purpose == record.purpose
+                && $0.account == record.account && $0.platform == record.platform
+        }
+        records.append(record)
+        sqliteStore.setSafetyValue(records, forKey: Self.consentRecordsKey)
+        return nil
     }
 
     /// Cổng proxy fail-closed cho campaign: nick có gắn proxy (trong hồ sơ
@@ -352,8 +525,29 @@ public final class SGBusinessApp {
                     guard let ref, let data = try? SGBusinessKeychain().get(account: ref) else { return nil }
                     return String(data: data, encoding: .utf8)
                 }))
+                _ = health
                 guard let profile = self.proxyManager.profile(id: profileID) else { return nil }
-                return SGProxySummary(id: profile.id, name: profile.name, kind: profile.kind.rawValue.uppercased(), isHealthy: health.status == .healthy, latencyMs: health.latencyMs, exitIP: health.exitIP, accountNames: [])
+                return self.proxySummary(profile)
+            },
+            onSaveProxy: { [weak self] form in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return self.saveProxy(form)
+            },
+            onDeleteProxy: { [weak self] id in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                return self.deleteProxy(id: id)
+            },
+            onAssignProxy: { [weak self] profileID, account in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return self.assignProxy(profileID: profileID, account: account)
+            },
+            onResetProxyPin: { [weak self] id in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return self.resetProxyPin(id: id)
+            },
+            onConsentChanged: { [weak self] record in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                return self.saveConsentRecord(record)
             },
             onCreateCampaign: { [weak self] name, accountName, template in
                 guard let self else { return nil }
@@ -598,6 +792,7 @@ public final class SGBusinessApp {
                 key: page.accountKey, displayName: option.name, state: .active))
             makeFacebookPageClient(page: page).markReconnected()
             persist()
+            Task { [weak self] in _ = await self?.syncPushRegistration() }
             return (fanpageConnectionSummary(), nil)
         } catch {
             setFanpageState(.failed, detail: nil)
@@ -639,6 +834,17 @@ public final class SGBusinessApp {
                         event: normalized.event, summary: normalized.summary,
                         customer: nil, now: Date())
                     processed += 1
+                    if !item.event.isFromPage {
+                        _ = await pushNotifications.scheduleLocalNotification(
+                            pageID: pageID,
+                            pageName: summary.pageName ?? pageID,
+                            senderPSID: item.event.senderPSID,
+                            senderName: item.event.senderName,
+                            messageID: item.event.messageID,
+                            preview: item.event.text,
+                            kind: item.event.kind,
+                            isFromPage: item.event.isFromPage)
+                    }
                 }
             }
             if !queued.isEmpty {
@@ -676,6 +882,8 @@ public final class SGBusinessApp {
         defaults.removeObject(forKey: "sg.business.fanpage.page-name")
         setFanpageState(.readyToConnect, detail: nil)
         persist()
+        // Đăng ký lại với page_ids rỗng để relay ngừng push Page đã ngắt.
+        Task { [weak self] in _ = await self?.syncPushRegistration() }
         return (fanpageConnectionSummary(), nil)
     }
 
@@ -699,6 +907,65 @@ public final class SGBusinessApp {
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
+    // MARK: - APNs / thông báo
+
+    private func pushRelayConfig() -> SGPushRelayConfig? {
+        let summary = fanpageConnectionSummary()
+        guard let relay = SGFanpageRelayConfig.normalizedRelayURL(summary.relayURL),
+              let relayAPIKey = try? SGKeychainSecretStore().secret(ref: Self.relayAPIKeyRef),
+              relayAPIKey.count >= 32 else {
+            return nil
+        }
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return SGPushRelayConfig(
+            relayBaseURL: relay,
+            relayAPIKey: relayAPIKey,
+            pageIDs: summary.pageID.map { [$0] } ?? [],
+            bundleID: bundleID,
+            appVersion: version,
+            environment: SGPushNotificationManager.currentEnvironment)
+    }
+
+    /// Xin quyền thông báo rồi đăng ký APNs. Gọi từ UI khi người dùng bật
+    /// thông báo Fanpage hoặc sau khi kết nối Page thành công.
+    @discardableResult
+    public func requestNotificationPermissionAndRegister() async -> SGNotificationPermissionState {
+        let state = await pushNotifications.requestAuthorizationAndRegister()
+        if state == .authorized || state == .provisional || state == .ephemeral {
+            _ = await syncPushRegistration()
+        }
+        return state
+    }
+
+    /// App delegate gốc chuyển tiếp device token vào đây.
+    @discardableResult
+    public func handleAPNSDeviceToken(_ deviceToken: Data) async -> String? {
+        await pushNotifications.handleDeviceToken(deviceToken, config: pushRelayConfig())
+    }
+
+    public func handleAPNSRegistrationFailure(_ error: Error) {
+        pushNotifications.handleRegistrationFailure(error)
+    }
+
+    @discardableResult
+    public func syncPushRegistration() async -> String? {
+        await pushNotifications.syncRegistration(config: pushRelayConfig())
+    }
+
+    /// Delegate thông báo gốc chuyển tiếp response khi người dùng bấm push.
+    /// Trả route để UI mở đúng hội thoại; đồng thời kéo sự kiện relay về CRM.
+    @discardableResult
+    public func handleNotificationResponse(userInfo: [AnyHashable: Any]) -> SGNotificationRoute? {
+        let route = pushNotifications.handleNotificationResponse(
+            userInfo: userInfo,
+            connectedPageID: fanpageConnectionSummary().pageID)
+        if route != nil {
+            Task { [weak self] in _ = await self?.pollFanpageEvents() }
+        }
+        return route
+    }
+
     public func persist() {
         // Chỉ lưu cờ tính năng. Dữ liệu khách/tài khoản nằm trong SQLite;
         // không chụp snapshot plaintext vào UserDefaults nữa.
@@ -720,4 +987,20 @@ public final class SGBusinessApp {
         return flags
     }
 
+}
+
+
+/// Adapter Keychain cho cookie/secretKey/session metadata của nick Zalo.
+public struct SGZaloKeychainSecretStore: SGZaloSecretStore {
+    private let keychain = SGBusinessKeychain()
+    public init() {}
+    public func zaloSecret(forRef ref: String) throws -> Data? {
+        try keychain.get(account: ref)
+    }
+    public func setZaloSecret(_ data: Data, forRef ref: String) throws {
+        try keychain.set(data, account: ref)
+    }
+    public func deleteZaloSecret(forRef ref: String) {
+        keychain.delete(account: ref)
+    }
 }

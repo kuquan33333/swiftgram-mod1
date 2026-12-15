@@ -144,7 +144,7 @@ public enum SGCampaignPlanner {
         var seenRecipients = Set<String>()
         for customer in customers {
             if customer.optedOut { result.skippedOptedOut += 1; continue }
-            if !policy.canContact(customer: customer, purpose: .campaign, records: consentRecords) {
+            if !policy.canContact(customer: customer, purpose: .campaign, records: consentRecords, account: campaign.account) {
                 result.skippedNoConsent += 1
                 continue
             }
@@ -431,7 +431,7 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
                   let customerID = UUID(uuidString: customerIDText),
                   let customer = store.allCustomers().first(where: { $0.id == customerID }),
                   !customer.optedOut,
-                  policy.canContact(customer: customer, purpose: .campaign, records: consentRecords),
+                  policy.canContact(customer: customer, purpose: .campaign, records: consentRecords, account: job.account),
                   customer.identities.contains(where: {
                       $0.platform == job.account.platform
                           && $0.account == job.account

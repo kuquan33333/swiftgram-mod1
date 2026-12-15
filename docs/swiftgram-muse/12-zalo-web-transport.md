@@ -1,6 +1,6 @@
 # 12 — Zalo Web transport thật: thiết kế từng bước theo bằng chứng
 
-Ngày: 15/12/2026. Trạng thái: **thiết kế + skeleton + crypto thật đã test vector, chưa nối mạng thật, chưa kiểm chứng trên thiết bị**.
+Ngày: 15/12/2026. Trạng thái: **transport mạng thật đã implement (QR HTTP, cookie jar từng nick lưu Keychain, getLoginInfo/getServerInfo, WS listener/ping/reconnect, sendText) + crypto test vector + mock test; chưa gọi mạng thật, chưa kiểm chứng trên iPhone**.
 
 ## Nguồn bằng chứng
 
@@ -96,7 +96,7 @@ Theo `sendMessage.js handleMessage`:
 - Đổi proxy = phiên Web phải đăng nhập lại từ bước 2 (cookie giữ nguyên nhưng IP thoát đổi đột ngột là tín hiệu rủi ro; ghi cảnh báo UI). Không xoay proxy tự động.
 - Skeleton hiện tại nhận `proxyGate: () throws -> Void` và `sessionProvider` do tầng app cấp, để module SGZaloWeb không phụ thuộc vòng SGProxyManager; tầng app nối gate thật.
 
-## Skeleton đã viết kèm tài liệu này
+## Code đã viết kèm tài liệu này
 
 `Swiftgram/SGZaloWeb/Sources/ZaloWebTransport.swift`:
 
@@ -104,7 +104,9 @@ Theo `sendMessage.js handleMessage`:
 - `SGZaloWebSession` (cookie header, imei, userAgent, apiType/apiVersion, secretKey ref) — chỉ giữ tham chiếu, bí mật thật ở Keychain tầng app.
 - Khung WS: encode/decode header 4 byte, bảng cmd → loại sự kiện.
 - `SGZaloCrypto` protocol + bản thật `SGZaloWebCrypto` trong `ZaloCrypto.swift`: AES-CBC params/response, AES-GCM+inflate sự kiện encrypt 0–3, ParamsEncryptor (zcid/encryptKey), signkey MD5, imei MD5(userAgent). Thuần Swift, không dep CryptoKit/CommonCrypto/zlib; vector độc lập (RFC 1321, FIPS-197, openssl AES-256-CBC, node:crypto AES-256-GCM+zlib) pass trên Linux, module Zalo 30/30 test warnings-as-errors.
-- `SGZaloWebTransport: SGZaloTransport` với proxy gate bắt buộc trước requestQR/pollQR/sendText; phần mạng thật ném `notConnected("transport-chua-noi")` thay vì giả vờ chạy.
+- `ZaloNetworkTransport.swift`: QR flow HTTP đầy đủ, cookie jar riêng từng nick serialize vào Keychain, dò apiType/apiVersion, getLoginInfo/getServerInfo, khôi phục phiên, sendText 1-1/nhóm; mọi request qua proxyGate + URLSession gắn proxy của nick, không client/gate thì fail-closed.
+- `ZaloListener.swift`: WS listener cipherKey/ping/reconnect theo settings/xoay endpoint, registry một nick một listener, chuẩn hoá tin 1-1/nhóm/undo/typing/reaction/control/delivered-seen.
+- Mock test `ZaloNetworkTransportTests`: full QR→login→send→persist→restore, waiting/declined, proxy gate chặn trước mạng, cookie domain/path/expiry, listener cipher/ping/message/reconnect/rotate/duplicate.
 
 ## Chưa kiểm chứng / rủi ro còn lại
 

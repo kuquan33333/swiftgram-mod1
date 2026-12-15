@@ -52,33 +52,86 @@ public enum SGConsentPurpose: String, Codable, Sendable {
     case groupInvite
 }
 
+/// Đồng ý theo khách + mục đích, có thể thu hẹp theo nền tảng và nick gửi.
+/// Bản ghi cũ không có platform/account là đồng ý chung (tương thích dữ liệu
+/// đã lưu); bản ghi theo nick cụ thể thắng bản ghi theo nền tảng, thắng bản
+/// ghi chung — thu hồi ở một nick không bị đồng ý chung cũ ghi đè.
 public struct SGConsentRecord: Codable, Sendable, Equatable {
     public var customerID: UUID
     public var purpose: SGConsentPurpose
     public var granted: Bool
     public var updatedAt: Date
+    public var platform: SGPlatform?
+    public var account: SGAccountKey?
+    /// Nguồn ghi nhận đồng ý (vd "crm-ui", "khách nhắn ĐĂNG KÝ") để audit.
+    public var source: String?
 
-    public init(customerID: UUID, purpose: SGConsentPurpose, granted: Bool, updatedAt: Date) {
+    public init(
+        customerID: UUID, purpose: SGConsentPurpose, granted: Bool, updatedAt: Date,
+        platform: SGPlatform? = nil, account: SGAccountKey? = nil, source: String? = nil
+    ) {
         self.customerID = customerID
         self.purpose = purpose
         self.granted = granted
         self.updatedAt = updatedAt
+        self.platform = platform ?? account?.platform
+        self.account = account
+        self.source = source
+    }
+
+    /// Độ cụ thể: theo nick > theo nền tảng > chung.
+    var specificity: Int { account != nil ? 2 : (platform != nil ? 1 : 0) }
+
+    func matches(platform queryPlatform: SGPlatform?, account queryAccount: SGAccountKey?) -> Bool {
+        if let account {
+            return queryAccount == account
+        }
+        if let platform {
+            return queryPlatform == platform || queryAccount?.platform == platform
+        }
+        return true
     }
 }
 
 public struct SGConsentPolicy: Sendable {
     public init() {}
 
-    public func canContact(customer: SGCustomer, purpose: SGConsentPurpose, records: [SGConsentRecord]) -> Bool {
+    public func canContact(
+        customer: SGCustomer, purpose: SGConsentPurpose, records: [SGConsentRecord],
+        platform: SGPlatform? = nil, account: SGAccountKey? = nil
+    ) -> Bool {
         if customer.optedOut { return false }
         let relevant = records
-            .filter { $0.customerID == customer.id && $0.purpose == purpose }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .filter {
+                $0.customerID == customer.id && $0.purpose == purpose
+                    && $0.matches(platform: platform, account: account)
+            }
+            .sorted {
+                if $0.specificity != $1.specificity { return $0.specificity > $1.specificity }
+                return $0.updatedAt > $1.updatedAt
+            }
         if let latest = relevant.first {
             return latest.granted
         }
         // Trả lời khách đang nhắn là mặc định được phép; chiến dịch/mời nhóm phải có đồng ý rõ.
         return purpose == .reply
+    }
+
+    /// Bản ghi đang có hiệu lực cho một phạm vi (hiển thị UI/audit).
+    public func effectiveRecord(
+        customerID: UUID, purpose: SGConsentPurpose, records: [SGConsentRecord],
+        platform: SGPlatform? = nil, account: SGAccountKey? = nil
+    ) -> SGConsentRecord? {
+        records
+            .filter {
+                $0.customerID == customerID && $0.purpose == purpose
+                    && $0.matches(platform: platform, account: account)
+            }
+            .sorted {
+                if $0.specificity != $1.specificity { return $0.specificity > $1.specificity }
+                return $0.updatedAt > $1.updatedAt
+            }
+            .first
     }
 }
 

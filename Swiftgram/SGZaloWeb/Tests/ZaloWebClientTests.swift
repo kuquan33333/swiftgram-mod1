@@ -8,7 +8,7 @@ private struct StubTransport: SGZaloTransport {
         ("qr-payload", Date().addingTimeInterval(120))
     }
     func pollQR() async throws -> SGZaloQREvent { .scanned }
-    func sendText(conversationID: String, text: String) async throws -> String {
+    func sendText(conversationID: String, isGroup: Bool, text: String) async throws -> String {
         try sendResult.get()
     }
 }
@@ -337,7 +337,7 @@ final class ZaloAuditFixTests: XCTestCase {
                 return ("qr-\(requests)", Date().addingTimeInterval(120))
             }
             func pollQR() async throws -> SGZaloQREvent { .scanned }
-            func sendText(conversationID: String, text: String) async throws -> String { "m" }
+            func sendText(conversationID: String, isGroup: Bool, text: String) async throws -> String { "m" }
         }
         let client = SGZaloWebClient(
             accountKey: SGAccountKey(platform: .zalo, localAccountID: "shop1"))

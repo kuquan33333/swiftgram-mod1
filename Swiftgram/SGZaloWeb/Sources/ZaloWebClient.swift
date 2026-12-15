@@ -27,6 +27,8 @@ public enum SGZaloQRState: Equatable, Sendable {
 public enum SGZaloQREvent: Equatable, Sendable {
     case qrIssued(payload: String, expiresAt: Date)
     case scanned
+    /// Long-poll chưa có kết quả (error_code 8): giữ nguyên trạng thái.
+    case waiting
     case authorized(remoteAccountID: String)
     case expired
     /// Lỗi tạm thời (mạng/poll): KHÔNG giết phiên đã authorized.
@@ -92,7 +94,13 @@ public protocol SGZaloTransport: Sendable {
     func requestQR() async throws -> (payload: String, expiresAt: Date)
     func pollQR() async throws -> SGZaloQREvent
     /// Trả về mã tin phía Zalo nếu gửi thành công.
-    func sendText(conversationID: String, text: String) async throws -> String
+    func sendText(conversationID: String, isGroup: Bool, text: String) async throws -> String
+}
+
+public extension SGZaloTransport {
+    func sendText(conversationID: String, text: String) async throws -> String {
+        try await sendText(conversationID: conversationID, isGroup: false, text: text)
+    }
 }
 
 /// Client logic cho một nick Zalo: trạng thái QR, chuẩn hoá tin đến,
@@ -320,6 +328,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
     @discardableResult
     public func enqueueSend(
         conversationID: String,
+        isGroup: Bool = false,
         text: String,
         priority: SGJobPriority = .automation,
         idempotencyKey: String,
@@ -334,7 +343,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
             priority: priority,
             state: .draft,
             createdAt: now,
-            payload: SGJobPayload(channel: .zaloText, recipientID: conversationID, text: text)
+            payload: SGJobPayload(channel: .zaloText, recipientID: conversationID, text: text, metadata: ["isGroup": isGroup ? "1" : "0"])
         )
         guard job.transition(to: .validated), job.transition(to: .queued) else { return nil }
         guard jobStore.enqueueJob(job) else { return nil }
@@ -431,7 +440,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         persistSafetyState(now: now)
 
         do {
-            _ = try await transport.sendText(conversationID: claimed.conversationID, text: claimed.text)
+            _ = try await transport.sendText(conversationID: claimed.conversationID, isGroup: payload.metadata["isGroup"] == "1", text: claimed.text)
             withLock {
                 _ = job.transition(to: .succeeded)
                 consecutiveSendFailures = 0

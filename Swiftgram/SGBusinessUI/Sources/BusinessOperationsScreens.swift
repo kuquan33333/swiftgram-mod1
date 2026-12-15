@@ -212,6 +212,7 @@ public struct SGEncryptedBackupView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Sao lưu mã hoá")
+        .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: [.data, .json],
@@ -500,6 +501,7 @@ public struct SGFanpageConnectionView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Kết nối Fanpage")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             "Ngắt kết nối Fanpage?",
             isPresented: $confirmingDisconnect,
@@ -740,6 +742,7 @@ public struct SGJobIssuesView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Tác vụ cần xử lý")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             pending?.resolution.title ?? "Xử lý tác vụ",
             isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),

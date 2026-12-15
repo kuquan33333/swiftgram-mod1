@@ -116,7 +116,7 @@ public struct SGAutomationEngine: Sendable {
             return .humanHandoff(reason: "outside-working-hours")
         }
         if let customer = context.customer,
-           !consent.canContact(customer: customer, purpose: .reply, records: context.consentRecords) {
+           !consent.canContact(customer: customer, purpose: .reply, records: context.consentRecords, account: context.account.key) {
             return .ignore(reason: "no-consent")
         }
         if let rule = rules.first(where: { $0.matches(event.text) }) {
