@@ -210,6 +210,24 @@ public final class AutomationStore {
             return true
         }
     }
+    /// Disable or remove only the exact version reviewed by the operator.
+    /// Never enable a rule or expand its scope through this management API.
+    public func stopReviewedRule(_ reviewed: AutomationRule, delete: Bool) throws {
+        guard reviewed.accountID == accountID else { throw CRMError.wrongAccount }
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.rules.firstIndex(where: { $0.id == reviewed.id }) else { throw CRMError.missing }
+            guard snapshot.rules[index] == reviewed else { throw CRMError.stale }
+            if delete {
+                snapshot.rules.remove(at: index)
+            } else {
+                guard snapshot.rules[index].enabled else { return }
+                snapshot.rules[index].enabled = false
+            }
+            try save(snapshot)
+        }
+    }
+
     public func deleteRule(id: UUID) throws {
         try locked {
             var snapshot = try load()
