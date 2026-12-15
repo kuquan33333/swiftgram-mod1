@@ -50,7 +50,7 @@ public enum SGAIHTTPRequestBuilder {
         } else if !value.hasSuffix("/chat/completions") {
             value += "/chat/completions"
         }
-        guard let url = URL(string: value), url.scheme == "https" || url.scheme == "http" else {
+        guard let url = URL(string: value), url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
             throw SGAIHTTPError.invalidEndpoint(endpoint)
         }
         return url

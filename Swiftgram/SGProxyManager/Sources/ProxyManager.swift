@@ -124,8 +124,10 @@ public final class SGProxyManager: @unchecked Sendable {
     public func upsert(_ profile: SGProxyProfile) throws {
         guard profile.isValid else { throw SGProxyError.invalidProfile }
         lock.lock(); defer { lock.unlock() }
+        let previous = profilesByID[profile.id]
         profilesByID[profile.id] = profile
-        if healthByID[profile.id] == nil {
+        if previous == nil || previous != profile {
+            // Đổi host/port/username/secret là proxy khác: phải kiểm tra lại.
             healthByID[profile.id] = SGProxyHealth()
         }
     }
@@ -161,7 +163,10 @@ public final class SGProxyManager: @unchecked Sendable {
         guard profilesByID[profileID] != nil else {
             throw SGProxyError.profileNotFound(profileID)
         }
-        assignment[account] = profileID
+        if assignment[account] != profileID {
+            assignment[account] = profileID
+            healthByID[profileID] = SGProxyHealth()
+        }
     }
 
     public func unassign(account: SGAccountKey) {
@@ -178,25 +183,31 @@ public final class SGProxyManager: @unchecked Sendable {
     /// Nick có được phép chạy/gửi không.
     /// - Có gắn proxy: chỉ chạy khi proxy `healthy`.
     /// - Không gắn proxy: chỉ chạy khi nick không bắt buộc proxy.
-    public func canRun(account: SGAccountKey, requiresProxy: Bool) -> Bool {
+    public var healthTTL: TimeInterval = 15 * 60
+
+    public func canRun(account: SGAccountKey, requiresProxy: Bool, now: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let id = assignment[account] else {
             return !requiresProxy
         }
-        return healthByID[id]?.status == .healthy
+        guard let health = healthByID[id], health.status == .healthy,
+              let checkedAt = health.checkedAt else { return false }
+        return now.timeIntervalSince(checkedAt) < healthTTL
     }
 
     /// Ném lỗi rõ ràng thay vì âm thầm chạy tiếp (fail-closed).
     public func assertCanRun(account: SGAccountKey, requiresProxy: Bool) throws {
         lock.lock()
         let assignedID = assignment[account]
-        let status = assignedID.flatMap { healthByID[$0]?.status }
+        let health = assignedID.flatMap { healthByID[$0] }
+        let status = health?.status
+        let fresh = health?.checkedAt.map { Date().timeIntervalSince($0) < healthTTL } ?? false
         lock.unlock()
         guard let _ = assignedID else {
             if requiresProxy { throw SGProxyError.proxyRequired(account: account) }
             return
         }
-        if status != .healthy {
+        if status != .healthy || !fresh {
             throw SGProxyError.proxyNotHealthy(account: account)
         }
     }

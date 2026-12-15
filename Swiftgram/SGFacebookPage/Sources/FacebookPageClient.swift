@@ -135,7 +135,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         guard raw.pageID == page.id else { return nil }
         lock.lock()
         let isNew = dedupe.register("\(raw.pageID)/\(raw.messageID)")
-        if isNew && !raw.isFromPage && raw.kind == .message {
+        if isNew && !raw.isFromPage && (raw.kind == .message || raw.kind == .postback) {
             var window = windows[raw.senderPSID] ?? SGFBMessageWindow()
             window.recordUserMessage(at: raw.timestamp)
             windows[raw.senderPSID] = window

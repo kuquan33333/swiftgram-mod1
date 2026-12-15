@@ -146,6 +146,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
     }
 
     public func beginQRLogin(transport: SGZaloTransport) async throws {
+        if case .authorized = qrState { return }
         let issued = try await transport.requestQR()
         apply(.qrIssued(payload: issued.payload, expiresAt: issued.expiresAt))
     }

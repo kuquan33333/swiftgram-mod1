@@ -134,6 +134,9 @@ public enum SGCampaignPlanner {
         alreadySentToday: Int,
         now: Date
     ) -> SGCampaignPlan {
+        if campaign.paused {
+            return SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: customers.count)
+        }
         let policy = SGConsentPolicy()
         var result = SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: 0)
         var seen = Set<UUID>()
@@ -208,6 +211,7 @@ public final class SGBusinessCoordinator {
         )
         let decision = automation.decide(event: event, context: context)
         auditTrail.append("\(dedupeKey) -> \(decision)")
+        if auditTrail.count > 500 { auditTrail.removeFirst(auditTrail.count - 500) }
         return decision
     }
 
@@ -217,6 +221,8 @@ public final class SGBusinessCoordinator {
         if !rateLimiter.canSend(account: account, now: now) { return false }
         var job = SGJob(idempotencyKey: idempotencyKey, account: account, conversation: conversation, priority: priority, createdAt: now)
         job.state = .queued
-        return queue.enqueue(job)
+        guard queue.enqueue(job) else { return false }
+        rateLimiter.record(account: account, now: now)
+        return true
     }
 }

@@ -16,6 +16,10 @@ workflows:
     triggering:
       events:
         - workflow_dispatch
+    cache:
+      cache_paths:
+        - $HOME/.cache/bazel
+        - /private/var/tmp/_bazel_containerhost
     scripts:
       - name: Kiểm tra secrets
         script: |
@@ -28,9 +32,12 @@ workflows:
           XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           echo "Xcode yêu cầu: $XCODE_VERSION"
           ls /Applications | grep -i xcode || true
-          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
-            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          if [ ! -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            echo "LỖI: máy build không có Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay để không tốn 1-2 giờ build sai toolchain."
+            echo "Cách xử lý: dùng máy Mac tự host có Xcode này, hoặc hạ pin Xcode/Bazel trong versions.json sau khi test lại."
+            exit 1
           fi
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           xcodebuild -version
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |

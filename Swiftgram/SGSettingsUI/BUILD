@@ -18,6 +18,7 @@ swift_library(
     deps = [
         "//Swiftgram/SGItemListUI:SGItemListUI",
         "//Swiftgram/SGBusinessUI:SGBusinessUI", // MARK: Swiftgram Muse
+        "//Swiftgram/SGBusinessApp:SGBusinessApp",
         "//Swiftgram/SGLogging:SGLogging",
         "//Swiftgram/SGSimpleSettings:SGSimpleSettings",
         "//Swiftgram/SGStrings:SGStrings",
