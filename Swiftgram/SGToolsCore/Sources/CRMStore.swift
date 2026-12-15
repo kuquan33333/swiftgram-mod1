@@ -140,6 +140,11 @@ public final class CRMStore {
             (stage == nil || c.stage == stage) && (label.map { c.labels.contains($0) } ?? true) && (query.isEmpty || ([c.name, c.username, c.phone, c.notes] + c.labels).contains { $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil })
         }.sorted { $0.updatedAt == $1.updatedAt ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt } }
     }
+    public func customerForPeer(_ peerID: Int64) throws -> CRMCustomer? {
+        guard peerID != 0 else { throw CRMError.invalid }
+        return try locked { try load().customers.first { $0.peerID == peerID } }
+    }
+
     /// Resolve an existing reviewed binding, never by a mutable username or display name.
     /// A stale Inbox link must not open another customer's record.
     public func customerForReviewedLink(id: UUID, peerID: Int64) throws -> CRMCustomer {
