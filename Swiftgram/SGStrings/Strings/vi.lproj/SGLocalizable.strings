@@ -156,7 +156,7 @@
 /* Business Suite Phase 1 */
 "BusinessTools.Title" = "Công cụ";
 "BusinessTools.Enable" = "Công cụ kinh doanh (cần khởi động lại)";
-"BusinessTools.Description" = "Tổng hợp tác vụ cục bộ của tài khoản hiện tại. Chưa hỗ trợ gửi tin và tự động hóa trong giai đoạn này.";
+"BusinessTools.Description" = "Quản lý khách hàng, nội dung và công cụ kinh doanh của tài khoản hiện tại. Một số chức năng vẫn đang được phát triển.";
 "BusinessTools.Refresh" = "Làm mới";
 "BusinessTools.Loading" = "Đang tải tác vụ…";
 "BusinessTools.Unavailable" = "Không đọc được dữ liệu tác vụ. Hãy thử làm mới; dữ liệu hiện có được giữ nguyên.";
@@ -684,3 +684,30 @@
 "Settings.Pro.Reset" = "Đặt lại Pro";
 "Settings.Pro.ResetDone" = "Đã đặt lại trạng thái. Bạn có thể khôi phục giao dịch mua.";
 "Settings.AppIcon.ChangeFailed" = "Không thể thay đổi biểu tượng ứng dụng. Hãy thử lại. Nếu vẫn lỗi, hãy kiểm tra bản ứng dụng đã cài có hỗ trợ biểu tượng thay thế hay không.";
+
+/* Business Suite workspace navigation */
+"BusinessTools.ScreenAccounts" = "Tài khoản";
+"BusinessTools.ScreenProxy" = "Proxy";
+"BusinessTools.ScreenCRM" = "Khách hàng CRM";
+"BusinessTools.ScreenInbox" = "Hộp thư kinh doanh";
+"BusinessTools.ScreenGroups" = "Nhóm và kênh";
+"BusinessTools.ScreenContent" = "Soạn nội dung & đăng bài";
+"BusinessTools.ScreenStory" = "Story";
+"BusinessTools.ScreenCampaign" = "Chiến dịch";
+"BusinessTools.ScreenTasks" = "Trung tâm tác vụ";
+"BusinessTools.ScreenAI" = "Trợ lý AI";
+"BusinessTools.ScreenBot" = "Quản lý Bot";
+"BusinessTools.ScreenAutomation" = "Tự động hóa";
+"BusinessTools.ScreenAnalytics" = "Phân tích";
+"BusinessTools.ScreenSecurity" = "Cài đặt & bảo mật";
+"BusinessTools.WorkspaceAccount" = "Tài khoản đang dùng";
+"BusinessTools.WorkspaceLocal" = "Không gian làm việc cục bộ · Cloud tùy chọn";
+"BusinessTools.WorkspaceMasterOn" = "Công tắc tổng: Bật";
+"BusinessTools.WorkspaceMasterOff" = "Công tắc tổng: Tắt";
+"BusinessTools.WorkspaceEnableModule" = "Module chưa bật · Mở cài đặt";
+"BusinessTools.WorkspaceModuleOn" = "Module đã bật";
+"BusinessTools.WorkspaceAccountPending" = "Tài khoản chưa sẵn sàng";
+"BusinessTools.WorkspaceTools" = "Quản lý công cụ";
+"BusinessTools.WorkspaceTasks" = "Tổng quan tác vụ";
+"BusinessTools.WorkspaceStopShort" = "Dừng";
+"BusinessTools.WorkspaceBack" = "Công cụ";
