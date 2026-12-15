@@ -731,3 +731,9 @@
 "BusinessTools.WorkspaceGroupOperations" = "Nội dung & vận hành";
 "BusinessTools.WorkspaceGroupAutomation" = "AI & tự động hóa";
 "BusinessTools.WorkspaceGroupSystem" = "Hệ thống";
+
+"BusinessCRM.Source" = "Nguồn khách hàng (ví dụ: giới thiệu)";
+"BusinessCRM.FollowUpDate" = "Ngày giờ chăm sóc lại";
+"BusinessCRM.FollowUpSaveDate" = "Lưu lịch chăm sóc đã chọn";
+"BusinessCRM.FollowUpSaved" = "Đã lưu lịch chăm sóc cục bộ.";
+"BusinessCRM.FollowUpFuture" = "Chọn thời gian trong tương lai.";
