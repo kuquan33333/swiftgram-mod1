@@ -947,3 +947,6 @@
 "BusinessTools.RuleEditDone" = "Rule changes saved.";
 "BusinessTools.BackupNativeUnavailable" = "Native backup manager is unavailable at the current access level. No restore was attempted.";
 "BusinessTools.ContentMediaCaptionTooLong" = "The draft is too long for the file handoff. Shorten it before continuing.";
+"BusinessTools.AutomationNativeBusiness" = "Telegram Business settings";
+"BusinessTools.AutomationNativeBusinessNote" = "Open Telegram's own Business settings for supported features such as greeting and away messages. Availability depends on the signed-in account. These server-side settings are separate: the Business Suite master stop does not disable them. Review and turn them off in Telegram itself.";
+"BusinessTools.AutomationNativeOpen" = "Open official settings";
