@@ -6,8 +6,8 @@ export BAZEL_USER_ROOT="$HOME/.sg-business-bazel"
 mkdir -p ci-logs
 
 # Only the device build uses this cache; simulator actions stay in the ephemeral root.
-export BAZEL_DISK_CACHE="$HOME/.sg-business-disk-cache-v2"
-export BAZEL_CACHE_ARCHIVE="$HOME/.sg-business-cache-archive-v2"
+export BAZEL_DISK_CACHE="$HOME/.sg-business-release-disk-cache-v3"
+export BAZEL_CACHE_ARCHIVE="$HOME/.sg-business-release-cache-archive-v3"
 
 if [[ "${CM_BRANCH:-}" != upgrade/business-suite ]]; then
   echo 'Select the upgrade/business-suite branch.' >&2
@@ -39,7 +39,7 @@ PY
 }
 
 device_build() {
-  case "${BUILD_CONFIG:-debug_arm64}" in debug_arm64|release_arm64) ;; *) echo 'Unsupported build configuration.' >&2; return 1;; esac
+  case "${BUILD_CONFIG:-release_arm64}" in debug_arm64|release_arm64) ;; *) echo 'Unsupported build configuration.' >&2; return 1;; esac
   export APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
   export BUILD_NUMBER="$(( $(git rev-list --count HEAD) + $(cat build_number_offset) ))"
   mkdir -p "$BAZEL_DISK_CACHE"
@@ -50,7 +50,7 @@ device_build() {
     --bazelUserRoot="$BAZEL_USER_ROOT" --cacheDir="$BAZEL_DISK_CACHE" build \
     --configurationPath=build-system/ci-configuration.json \
     --codesigningInformationPath=build-system/fake-codesigning \
-    --configuration="${BUILD_CONFIG:-debug_arm64}" \
+    --configuration="${BUILD_CONFIG:-release_arm64}" \
     --buildNumber="$BUILD_NUMBER" --bazelProfile=ci-logs/device-profile.json.gz "$@"
 }
 
@@ -80,7 +80,7 @@ device_prepare() {
   device_rc_backup="$(mktemp)"
   cp .bazelrc "$device_rc_backup"
   trap device_cleanup EXIT
-  cache_fingerprint="$( { cat versions.json; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; sw_vers -buildVersion; uname -m; printf '%s\n' "${BUILD_CONFIG:-debug_arm64}"; } | shasum -a 256 | cut -d ' ' -f 1)"
+  cache_fingerprint="$( { cat versions.json; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; sw_vers -buildVersion; uname -m; printf '%s\n' "${BUILD_CONFIG:-release_arm64}"; } | shasum -a 256 | cut -d ' ' -f 1)"
   if ! python3 ci/bazel-cache-archive.py restore "$BAZEL_DISK_CACHE" "$BAZEL_CACHE_ARCHIVE" "$cache_fingerprint" 2>&1 | tee ci-logs/cache.log; then
     echo 'WARNING: cache not restored; proceed with a cold build.'
   fi
@@ -151,6 +151,7 @@ case "${1:-}" in
     device_build --target=//Telegram:TelegramUIFramework 2>&1 | tee ci-logs/compile.log
     ;;
   ipa)
+    [[ "${BUILD_CONFIG:-release_arm64}" == release_arm64 ]] || { echo 'QA IPA requires optimized release_arm64.' >&2; exit 1; }
     device_prepare
     # An early QA IPA does not require an additional simulator build. Full QA
     # can opt in to native XCTest; its failures remain fatal in the workflow.
@@ -158,6 +159,7 @@ case "${1:-}" in
     device_build --outputBuildArtifactsPath=build/artifacts 2>&1 | tee ci-logs/build.log
     test -s build/artifacts/Swiftgram.ipa
     python3 ci/verify-ipa-icons.py build/artifacts/Swiftgram.ipa 2>&1 | tee ci-logs/icons.log
+    python3 ci/report-ipa-size.py build/artifacts/Swiftgram.ipa 2>&1 | tee ci-logs/ipa-size.log
     if [[ -d build/artifacts/DSYMs && -n "$(ls -A build/artifacts/DSYMs)" ]]; then
       (cd build/artifacts && zip -qr Swiftgram.DSYMs.zip DSYMs)
     fi
