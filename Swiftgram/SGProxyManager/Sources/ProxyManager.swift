@@ -346,7 +346,7 @@ public final class SGProxyManager: @unchecked Sendable {
     // MARK: - Kiểm tra sức khoẻ
 
     @discardableResult
-    public func checkHealth(profileID: String, transport: SGProxyTransport, now: Date = Date()) async -> SGProxyHealth {
+    public func checkHealth(profileID: String, transport: any SGProxyTransport, now: Date = Date()) async -> SGProxyHealth {
         // Chiếm thế hệ mới ngay khi bắt đầu: probe cũ hơn hoàn thành sau
         // không ghi đè được kết quả của probe này hay thay đổi xen giữa.
         let started: (profile: SGProxyProfile, generation: UInt64)? = withLock {

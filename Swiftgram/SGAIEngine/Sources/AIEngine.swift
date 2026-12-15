@@ -573,7 +573,7 @@ public struct SGAIEngine: Sendable {
     public func suggestReply(
         customerMessage: String,
         recentContext: [String] = [],
-        transport: SGAIChatTransport
+        transport: any SGAIChatTransport
     ) async -> SGAIReplyOutcome {
         let classification = SGAIIntentClassifier.classify(message: customerMessage, catalog: catalog)
         if classification.shouldHandoff {

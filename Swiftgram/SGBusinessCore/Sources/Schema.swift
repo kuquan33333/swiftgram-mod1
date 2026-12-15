@@ -182,7 +182,7 @@ public enum SGBusinessSchema {
 
 /// Giao diện lưu trữ tối thiểu. Bản SQLite nằm ở SGBusinessStorage,
 /// bản bộ nhớ dùng cho test và xem trước giao diện.
-public protocol SGBusinessStore: AnyObject {
+public protocol SGBusinessStore: AnyObject, Sendable {
     func upsertAccount(_ account: SGBusinessAccount)
     func account(for key: SGAccountKey) -> SGBusinessAccount?
     func allAccounts() -> [SGBusinessAccount]
@@ -199,7 +199,7 @@ public protocol SGBusinessStore: AnyObject {
     func deleteCustomer(id: UUID)
 }
 
-public final class SGInMemoryBusinessStore: SGBusinessStore {
+public final class SGInMemoryBusinessStore: SGBusinessStore, @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var accounts: [SGAccountKey: SGBusinessAccount] = [:]
     private var conversationMap: [SGConversationKey: SGConversationSummary] = [:]

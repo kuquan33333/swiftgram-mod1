@@ -2,9 +2,6 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-#if canImport(CFNetwork)
-import CFNetwork
-#endif
 
 public enum SGProxyProbeError: Error, Equatable, Sendable {
     case invalidProfile

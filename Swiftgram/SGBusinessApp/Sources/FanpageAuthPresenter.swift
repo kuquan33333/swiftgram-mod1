@@ -90,17 +90,22 @@ final class SGFanpageAuthPresenter: NSObject {
 
 #if canImport(AuthenticationServices) && canImport(UIKit)
 extension SGFanpageAuthPresenter: ASWebAuthenticationPresentationContextProviding {
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        for scene in scenes {
-            if let window = scene.windows.first(where: \.isKeyWindow) {
+    // nonisolated để conformance không cắt qua MainActor isolation của
+    // class (warning thành lỗi với -warnings-as-errors); hệ thống gọi
+    // presentationAnchor trên main thread khi trình bày phiên đăng nhập.
+    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        MainActor.assumeIsolated {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            for scene in scenes {
+                if let window = scene.windows.first(where: \.isKeyWindow) {
+                    return window
+                }
+            }
+            if let window = scenes.first?.windows.first {
                 return window
             }
+            return ASPresentationAnchor()
         }
-        if let window = scenes.first?.windows.first {
-            return window
-        }
-        return ASPresentationAnchor()
     }
 }
 #endif

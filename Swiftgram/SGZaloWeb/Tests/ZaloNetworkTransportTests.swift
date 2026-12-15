@@ -13,8 +13,11 @@ final class ZaloNetworkTransportTests: XCTestCase {
         init(handler: @escaping @Sendable (URLRequest) throws -> SGZaloHTTPResponse) {
             self.handler = handler
         }
+        private func record(_ request: URLRequest) {
+            lock.lock(); requests.append(request); lock.unlock()
+        }
         func perform(_ request: URLRequest, followRedirects: Bool) async throws -> SGZaloHTTPResponse {
-            lock.withLock { requests.append(request) }
+            record(request)
             return try handler(request)
         }
         var urls: [String] { requests.compactMap { $0.url?.absoluteString } }
@@ -29,15 +32,16 @@ final class ZaloNetworkTransportTests: XCTestCase {
         init(frames: [Data], closeCode: Int = 1006) {
             self.frames = frames; self.closeCode = closeCode
         }
-        func send(_ data: Data) async throws {
-            lock.withLock { sent.append(data) }
+        private func recordSent(_ data: Data) {
+            lock.lock(); sent.append(data); lock.unlock()
         }
-        func receive() async throws -> Data {
-            try lock.withLock {
-                if frames.isEmpty { throw SGZaloWSClose(code: closeCode) }
-                return frames.removeFirst()
-            }
+        func send(_ data: Data) async throws { recordSent(data) }
+        private func nextFrame() throws -> Data {
+            lock.lock(); defer { lock.unlock() }
+            if frames.isEmpty { throw SGZaloWSClose(code: closeCode) }
+            return frames.removeFirst()
         }
+        func receive() async throws -> Data { try nextFrame() }
         func close(code: Int) { lock.lock(); closedWith = code; lock.unlock() }
     }
 
@@ -60,7 +64,7 @@ final class ZaloNetworkTransportTests: XCTestCase {
             cookieRef: "cookies", secretKeyRef: "secret")
     }
 
-    private func json(_ object: [String: Any], status: Int = 200,
+    private static func json(_ object: [String: Any], status: Int = 200,
                       cookies: [String] = []) -> SGZaloHTTPResponse {
         SGZaloHTTPResponse(
             data: try! JSONSerialization.data(withJSONObject: object),
@@ -72,7 +76,7 @@ final class ZaloNetworkTransportTests: XCTestCase {
     /// query zcid/zcid_ext như server thật.
     private func makeFullMock(secretKey: String) -> MockHTTP {
         let crypto = SGZaloWebCrypto()
-        return MockHTTP { [self] request in
+        return MockHTTP { request in
             let url = request.url?.absoluteString ?? ""
             if url.contains("id.zalo.me/account?continue") {
                 return SGZaloHTTPResponse(
@@ -81,19 +85,19 @@ final class ZaloNetworkTransportTests: XCTestCase {
                     capturedSetCookies: ["zpsid=abc; Domain=.zalo.me; Path=/; Secure; HttpOnly"])
             }
             if url.contains("/account/logininfo") || url.contains("/account/verify-client") {
-                return json(["error_code": 0])
+                return Self.json(["error_code": 0])
             }
             if url.contains("/qr/generate") {
-                return json(["error_code": 0, "data": [
+                return Self.json(["error_code": 0, "data": [
                     "code": "qr-code-1", "image": "data:image/png;base64,iVBORw0KGgo="]])
             }
             if url.contains("/qr/waiting-scan") {
                 // Kiểm tra cookie jar gửi kèm request sau.
                 XCTAssertTrue((request.value(forHTTPHeaderField: "Cookie") ?? "").contains("zpsid=abc"))
-                return json(["error_code": 0, "data": ["display_name": "Shop Một"]])
+                return Self.json(["error_code": 0, "data": ["display_name": "Shop Một"]])
             }
             if url.contains("/qr/waiting-confirm") {
-                return json(["error_code": 0])
+                return Self.json(["error_code": 0])
             }
             if url.contains("/account/checksession") {
                 return SGZaloHTTPResponse(
@@ -101,7 +105,7 @@ final class ZaloNetworkTransportTests: XCTestCase {
                     capturedSetCookies: ["zpw_sek=sek1; Domain=.chat.zalo.me; Path=/; Secure"])
             }
             if url.contains("jr.chat.zalo.me/jr/userinfo") {
-                return json(["data": ["logged": true, "info": ["displayName": "Shop Một"]]])
+                return Self.json(["data": ["logged": true, "info": ["displayName": "Shop Một"]]])
             }
             if url.contains("chat.zalo.me/") && !url.contains("wpa.") {
                 return SGZaloHTTPResponse(data: Data("<html></html>".utf8), statusCode: 200)
@@ -123,10 +127,10 @@ final class ZaloNetworkTransportTests: XCTestCase {
                 let encrypted = try SGZaloAES.cbcEncrypt(
                     JSONSerialization.data(withJSONObject: inner),
                     key: Data(encryptKey.utf8)).base64EncodedString()
-                return json(["error_code": 0, "data": encrypted])
+                return Self.json(["error_code": 0, "data": encrypted])
             }
             if url.contains("/api/login/getServerInfo") {
-                return json(["error_code": 0, "data": [
+                return Self.json(["error_code": 0, "data": [
                     "setttings": ["features": ["socket": [
                         "ping_interval": 5000,
                         "close_and_retry_codes": [1006],
@@ -154,7 +158,7 @@ final class ZaloNetworkTransportTests: XCTestCase {
                 let inner: [String: Any] = ["error_code": 0, "data": ["msgId": "m-99"]]
                 let encryptedInner = try crypto.encryptParams(
                     JSONSerialization.data(withJSONObject: inner), secretKeyBase64: secretKey)
-                return json(["error_code": 0, "data": encryptedInner])
+                return Self.json(["error_code": 0, "data": encryptedInner])
             }
             XCTFail("URL không mong đợi: \(url)")
             return SGZaloHTTPResponse(data: Data(), statusCode: 404)
@@ -206,24 +210,24 @@ final class ZaloNetworkTransportTests: XCTestCase {
 
     func testQRWaitingAndDeclined() async throws {
         let scanCounter = EventBox.Counter()
-        let mock = MockHTTP { [self] request in
+        let mock = MockHTTP { request in
             let url = request.url?.absoluteString ?? ""
             if url.contains("id.zalo.me/account?continue") {
                 return SGZaloHTTPResponse(
                     data: Data("https://stc-zlogin.zdn.vn/main-2.0.js".utf8), statusCode: 200)
             }
             if url.contains("/qr/generate") {
-                return json(["data": ["code": "c", "image": "abc"]])
+                return Self.json(["data": ["code": "c", "image": "abc"]])
             }
             if url.contains("/qr/waiting-scan") {
                 return scanCounter.next() == 1
-                    ? json(["error_code": 8])
-                    : json(["error_code": 0, "data": ["display_name": "A"]])
+                    ? Self.json(["error_code": 8])
+                    : Self.json(["error_code": 0, "data": ["display_name": "A"]])
             }
             if url.contains("/qr/waiting-confirm") {
-                return json(["error_code": -13])
+                return Self.json(["error_code": -13])
             }
-            return json(["error_code": 0])
+            return Self.json(["error_code": 0])
         }
         let transport = SGZaloWebTransport(
             session: makeSession(), proxyGate: {}, httpClient: mock)
@@ -321,7 +325,7 @@ final class ZaloNetworkTransportTests: XCTestCase {
         final class Counter: @unchecked Sendable {
             private var value = 0
             private let lock = NSLock()
-            func next() -> Int { lock.withLock { value += 1; return value } }
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
         }
         private var events: [SGZaloListenerEvent] = []
         private let lock = NSLock()

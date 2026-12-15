@@ -247,7 +247,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         }
     }
 
-    public func beginQRLogin(transport: SGZaloTransport) async throws {
+    public func beginQRLogin(transport: any SGZaloTransport) async throws {
         // Chỉ xin QR mới khi chưa có phiên/mã đang chờ: xin lại lúc
         // waitingScan/scanned/authorized có thể làm mất hiệu lực mã/phiên.
         let canBegin: Bool = withLock {
@@ -261,7 +261,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         apply(.qrIssued(payload: issued.payload, expiresAt: issued.expiresAt))
     }
 
-    public func pollQRLogin(transport: SGZaloTransport) async throws {
+    public func pollQRLogin(transport: any SGZaloTransport) async throws {
         do {
             let event = try await transport.pollQR()
             apply(event)
@@ -370,7 +370,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
 
     @discardableResult
     public func processNext(
-        transport: SGZaloTransport,
+        transport: any SGZaloTransport,
         now: Date = Date(),
         jitterUnit: Double = Double.random(in: 0...1)
     ) async -> SGJob? {

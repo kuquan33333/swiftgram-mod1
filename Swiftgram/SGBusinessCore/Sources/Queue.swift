@@ -314,7 +314,7 @@ public struct SGJobQueue: Sendable {
 /// Nơi lưu job bền vững. Bản SQLite ở SGBusinessStorage; bản bộ nhớ cho
 /// test/xem trước. Mọi thao tác claim phải nguyên tử để hai worker
 /// không cùng gửi một job.
-public protocol SGJobStore: AnyObject {
+public protocol SGJobStore: AnyObject, Sendable {
     /// Xếp job mới. Trả false nếu idempotencyKey đã từng tồn tại
     /// (vĩnh viễn, kể cả job đã terminal).
     @discardableResult func enqueueJob(_ job: SGJob) -> Bool

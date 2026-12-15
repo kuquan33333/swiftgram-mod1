@@ -30,6 +30,7 @@ private enum SGControllerSection: Int32, SGItemListSection {
     case search
     case trending
     case content
+    case business // MARK: Swiftgram Muse — rawValue quyết định thứ tự section
     case tabs
     case folders
     case chatList
@@ -45,7 +46,6 @@ private enum SGControllerSection: Int32, SGItemListSection {
     case accountColors
     case other
     case mod
-    case business // MARK: Swiftgram Muse
 }
 
 private enum SGBoolSetting: String {

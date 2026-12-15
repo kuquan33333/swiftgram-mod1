@@ -140,9 +140,7 @@ extension SGBusinessApp {
         var summary = normalized.summary
         let customer = upsertZaloCustomer(key: key, raw: raw)
         summary.customerID = customer?.id
-        inboxLock.lock()
-        inboxStore.apply([.upsert(summary)])
-        inboxLock.unlock()
+        applyInboxUpsert(summary)
         let event = normalized.event
         let consent = loadConsentRecords()
         Task { [weak self] in
@@ -182,9 +180,7 @@ extension SGBusinessApp {
         zaloRuntime.lock.unlock()
         Task { [weak self] in
             defer {
-                self?.zaloRuntime.lock.lock()
-                self?.zaloRuntime.draining.remove(key)
-                self?.zaloRuntime.lock.unlock()
+                self?.zaloRuntime.finishDraining(key)
             }
             while let self,
                   let client = self.zaloClients[key],

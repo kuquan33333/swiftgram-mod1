@@ -15,6 +15,7 @@ import SettingsUI
 // Optional
 import SGSimpleSettings
 import SGLogging
+import SGStrings
 
 
 private enum SGProControllerSection: Int32, SGItemListSection {
@@ -145,6 +146,7 @@ public func sgProController(context: AccountContext) -> ViewController {
         }
     }, action: { action in
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+        let lang = presentationData.strings.baseLanguageCode
         switch action {
             case .resetIAP:
                 let updateSettingsSignal = updateSGStatusInteractively(accountManager: context.sharedContext.accountManager, { status in

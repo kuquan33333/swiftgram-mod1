@@ -56,7 +56,7 @@ public struct SGUnifiedInboxView: View {
             Divider()
             content
         }
-        .searchable(text: $container.searchText, prompt: "Tìm hội thoại")
+        .searchable(text: Binding(get: { container.searchText }, set: { container.searchText = $0 }), prompt: "Tìm hội thoại")
         .onChange(of: container.searchText) { _ in visibleLimit = pageSize }
     }
 

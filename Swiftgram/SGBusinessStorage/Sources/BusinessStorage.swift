@@ -34,7 +34,7 @@ public enum SGBusinessStorageError: Error, Equatable {
 /// - Sau `close()` tường minh, thao tác tiếp theo sẽ ghi `lastError = .closed`
 ///   và không tự mở lại; gọi `openAndMigrate()` để mở lại. Nếu chưa từng mở,
 ///   thao tác đầu tiên tự mở + migration.
-public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, SGJobStore {
+public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, SGJobStore, @unchecked Sendable {
     public let path: String
 
     private let queue = DispatchQueue(label: "sg.business.sqlite")
@@ -1163,6 +1163,9 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         throw SGBusinessStorageError.sqliteUnavailable
     }
     private func payloadsLocked(_ sql: String, _ binds: [Bind]) throws -> [String?] {
+        throw SGBusinessStorageError.sqliteUnavailable
+    }
+    private func rowsLocked(_ sql: String, _ binds: [Bind]) throws -> [[String?]] {
         throw SGBusinessStorageError.sqliteUnavailable
     }
     private func transactionLocked(_ body: () throws -> Void) throws {

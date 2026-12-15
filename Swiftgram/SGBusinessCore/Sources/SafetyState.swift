@@ -19,7 +19,7 @@ import Foundation
 ///   dịch, trần phút/ngày không bị vượt khi nhiều instance cùng gửi.
 /// Bản mặc định trong extension chỉ đúng trong một tiến trình; bản SQLite
 /// ghi đè bằng lệnh/giao dịch nguyên tử.
-public protocol SGSafetyStateStore: AnyObject {
+public protocol SGSafetyStateStore: AnyObject, Sendable {
     func safetyData(forKey key: String) -> Data?
     /// Truyền `nil` để xoá khoá. Ghi thường xoá luôn hạn hết hạn cũ.
     func setSafetyData(_ data: Data?, forKey key: String)

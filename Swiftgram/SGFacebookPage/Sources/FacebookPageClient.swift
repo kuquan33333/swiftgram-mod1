@@ -428,7 +428,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// unknown không tự gửi lại.
     @discardableResult
     public func processNext(
-        transport: SGFacebookPageTransport,
+        transport: any SGFacebookPageTransport,
         now: Date = Date()
     ) async -> SGJob? {
         if isNeedsLogin { return nil }
@@ -542,7 +542,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// Chạy hàng đợi tới khi job của mình có kết quả hoặc phải chờ
     /// backoff; job cũ xếp trước được gửi trước đúng thứ tự hàng đợi.
     private func drainUntilSettled(
-        jobID: UUID, transport: SGFacebookPageTransport, now: Date
+        jobID: UUID, transport: any SGFacebookPageTransport, now: Date
     ) async -> SGJob? {
         for _ in 0..<100 {
             guard let current = jobStore.job(id: jobID) else { return nil }
@@ -583,7 +583,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     public func sendMessage(
         toPSID psid: String,
         text: String,
-        transport: SGFacebookPageTransport,
+        transport: any SGFacebookPageTransport,
         now: Date = Date()
     ) async -> SGFBSendOutcome {
         if isNeedsLogin { return .needsLogin }
@@ -602,7 +602,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     public func sendPrivateReply(
         commentID: String,
         text: String,
-        transport: SGFacebookPageTransport,
+        transport: any SGFacebookPageTransport,
         now: Date = Date()
     ) async -> SGFBSendOutcome {
         if isNeedsLogin { return .needsLogin }

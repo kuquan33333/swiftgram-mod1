@@ -438,7 +438,7 @@ public enum SGFBOAuth {
 
     /// Cất Page token vào kho bí mật, trả model Page chỉ chứa tokenRef.
     public static func connect(
-        option: SGFBPageOption, secretStore: SGFBSecretStore
+        option: SGFBPageOption, secretStore: any SGFBSecretStore
     ) throws -> SGFacebookPage {
         let ref = tokenRef(pageID: option.id)
         try secretStore.setSecret(option.accessToken, ref: ref)
@@ -450,7 +450,7 @@ public enum SGFBOAuth {
         )
     }
 
-    public static func disconnect(page: SGFacebookPage, secretStore: SGFBSecretStore) {
+    public static func disconnect(page: SGFacebookPage, secretStore: any SGFBSecretStore) {
         secretStore.deleteSecret(ref: page.tokenRef ?? tokenRef(pageID: page.id))
     }
 }

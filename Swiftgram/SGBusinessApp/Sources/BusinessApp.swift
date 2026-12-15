@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import SGBusinessCore
 import SGBusinessStorage
 import SGBusinessUI
@@ -24,6 +27,14 @@ public final class SGBusinessApp: @unchecked Sendable {
         var transports: [SGAccountKey: SGZaloWebTransport] = [:]
         var draining: Set<SGAccountKey> = []
         let lock = NSLock()
+
+        /// Gỡ nick khỏi tập đang drain dưới lock, ngữ cảnh đồng bộ
+        /// (gọi từ defer trong Task async không chạm NSLock trực tiếp).
+        func finishDraining(_ key: SGAccountKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            draining.remove(key)
+        }
     }
     let zaloRuntime = SGZaloRuntime()
     /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
@@ -42,6 +53,15 @@ public final class SGBusinessApp: @unchecked Sendable {
     private var pendingPageOptionsExpiresAt: Date?
     private var isConnectingFanpage = false
     private let flagsKey = "sg.business.flags.v1"
+
+    /// Cập nhật inbox dưới lock trong ngữ cảnh đồng bộ: NSLock.lock()
+    /// trực tiếp trong async context là warning (thành lỗi với
+    /// -warnings-as-errors), nên mọi đường async đi qua helper này.
+    func applyInboxUpsert(_ summary: SGConversationSummary) {
+        inboxLock.lock()
+        defer { inboxLock.unlock() }
+        inboxStore.apply([.upsert(summary)])
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -899,9 +919,7 @@ public final class SGBusinessApp: @unchecked Sendable {
                         page: page, psid: item.event.senderPSID,
                         name: item.event.senderName)
                     summary.customerID = customer?.id
-                    inboxLock.lock()
-                    inboxStore.apply([.upsert(summary)])
-                    inboxLock.unlock()
+                    applyInboxUpsert(summary)
                     let route: SGAutomationRoute
                     if item.event.kind == .comment, let commentID = item.event.commentID,
                        !commentID.isEmpty {
