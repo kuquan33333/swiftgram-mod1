@@ -9,6 +9,9 @@ workflows:
     max_build_duration: 120
     instance_type: mac_mini_m2  # máy mạnh hơn (m4/xlarge) nếu tài khoản có sẽ build nhanh hơn
     environment:
+      # Ghim đúng ảnh máy Xcode 27.1 theo versions.json. Không ghim, Codemagic
+      # cấp ảnh mặc định mới hơn và máy có thể không có Xcode 27.1.
+      xcode: 27.1
       groups:
         - telegram
       vars:
@@ -54,12 +57,22 @@ workflows:
           XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           echo "Xcode yêu cầu: $XCODE_VERSION"
           ls /Applications | grep -i xcode || true
-          if [ ! -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+          # Codemagic đặt tên Xcode-27.1.app (dấu gạch ngang); một số máy dùng
+          # Xcode_27.1.app. Nhận cả hai, vẫn verify đúng phiên bản ở dưới.
+          XCODE_APP=""
+          for candidate in "/Applications/Xcode-${XCODE_VERSION}.app" "/Applications/Xcode_${XCODE_VERSION}.app"; do
+            if [ -d "$candidate" ]; then
+              XCODE_APP="$candidate"
+              break
+            fi
+          done
+          if [ -z "$XCODE_APP" ]; then
             echo "LỖI: máy build không có Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay để không tốn 1-2 giờ build sai toolchain."
-            echo "Cách xử lý: dùng máy Mac tự host có Xcode này, hoặc hạ pin Xcode/Bazel trong versions.json sau khi test lại."
+            echo "Cách xử lý: kiểm tra environment.xcode trong codemagic.yaml khớp versions.json, hoặc hạ pin Xcode/Bazel sau khi test lại."
             exit 1
           fi
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          echo "Dùng Xcode tại: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
           # Verify bản ĐÃ CHỌN đúng pin, không lặng lẽ chạy bản khác (bài học fmt/Xcode mới).
           if ! xcodebuild -version | head -1 | grep -q "Xcode ${XCODE_VERSION}"; then

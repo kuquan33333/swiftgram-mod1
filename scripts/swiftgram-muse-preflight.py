@@ -301,6 +301,12 @@ def check_codemagic(yaml_text, warnings):
         else:
             wf = workflows["swiftgram-muse-ipa"] or {}
         env = wf.get("environment") or {}
+        # Không ghim environment.xcode thì Codemagic cấp ảnh mặc định mới hơn,
+        # máy có thể không có đúng Xcode theo versions.json (27.1) và build
+        # chết ngay ở bước chọn Xcode. Ghim phải khớp versions.json.
+        if str(env.get("xcode") or "") != "27.1":
+            errors.append("codemagic.yaml: environment.xcode phải ghim 27.1 khớp versions.json "
+                          "(không ghim sẽ nhận ảnh máy mặc định, có thể thiếu Xcode 27.1)")
         if "telegram" not in (env.get("groups") or []):
             errors.append("codemagic.yaml: environment.groups thiếu nhóm 'telegram' (nơi chứa TELEGRAM_API_ID/HASH)")
         if not (env.get("vars") or {}).get("BUILD_CONFIG"):
@@ -338,7 +344,8 @@ def check_codemagic(yaml_text, warnings):
         ("swiftgram-muse-preflight.py", "chạy preflight này ngay đầu build"),
         ("CM_BRANCH", "kiểm tra không build sai nhánh (CM_BRANCH phải là swiftgram-muse)"),
         ("versions.json", "đọc pin Xcode/app từ versions.json"),
-        ("Xcode_${XCODE_VERSION}.app", "fail-fast nếu máy build không có đúng bản Xcode (không lặng lẽ dùng bản khác)"),
+        ("Xcode-${XCODE_VERSION}.app", "tìm Xcode đúng tên Codemagic đặt (Xcode-27.1.app, dấu gạch ngang)"),
+        ("Xcode_${XCODE_VERSION}.app", "tìm Xcode dạng tên gạch dưới trên máy khác"),
         ("xcode-select", "chọn Xcode đúng bản"),
         ("xcodebuild -version", "in/verify phiên bản Xcode đã chọn"),
         ("git submodule update --init --recursive", "cập nhật submodule đệ quy"),
