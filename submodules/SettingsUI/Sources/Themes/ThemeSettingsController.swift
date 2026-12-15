@@ -623,10 +623,65 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
         }).start()
     }, selectAppIcon: { icon in
         guard !changingAppIcon, !icon.name.isEmpty else { return }
+
+        // Free Swiftgram icons are a local UIKit setting. Do not wait for a
+        // peer lookup before applying them; keep the existing paid gates.
+        let applyIcon = {
+            guard !changingAppIcon else { return }
+            if icon.isSGPro && context.sharedContext.immediateSGStatus.status < 2 {
+                if let payWallController = context.sharedContext.makeSGPayWallController(context: context) {
+                    presentControllerImpl?(payWallController, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
+                } else {
+                    presentControllerImpl?(context.sharedContext.makeSGUpdateIOSController(), nil)
+                }
+                return
+            }
+            let bindings = context.sharedContext.applicationBindings
+            let requestedName = icon.isDefault ? nil : icon.name
+            if bindings.getAlternateIconName() == requestedName { return }
+            changingAppIcon = true
+            bindings.requestSetAlternateIconName(requestedName, { success in
+                DispatchQueue.main.async {
+                    changingAppIcon = false
+                    let actualName = bindings.getAlternateIconName()
+                    currentAppIconName.set(actualName ?? appIcons.first(where: { $0.isDefault })?.name)
+                    if !success || actualName != requestedName {
+                        let data = context.sharedContext.currentPresentationData.with { $0 }
+                        let language = data.strings.baseLanguageCode
+                        let detail: String
+                        switch bindings.getAlternateIconFailure() {
+                        case .unsupported?:
+                            detail = "Settings.AppIcon.Unsupported".i18n(language)
+                        case .inactive?:
+                            detail = "Settings.AppIcon.Inactive".i18n(language)
+                        case .missingDeclaration?:
+                            detail = "Settings.AppIcon.MissingDeclaration".i18n(language)
+                        case let .system(domain, code)?:
+                            detail = "Settings.AppIcon.SystemError".i18n(language) + " (" + domain + ": " + String(code) + ")"
+                        case .readbackMismatch?:
+                            detail = "Settings.AppIcon.ReadbackMismatch".i18n(language)
+                        case nil:
+                            detail = "Settings.AppIcon.ChangeFailed".i18n(language)
+                        }
+                        let alert = textAlertController(context: context, title: nil, text: detail,
+                            actions: [TextAlertAction(type: .defaultAction, title: data.strings.Common_OK, action: {})])
+                        presentControllerImpl?(alert, nil)
+                    }
+                }
+            })
+        }
+        if !icon.isPremium {
+            applyIcon()
+            return
+        }
+        changingAppIcon = true
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+        |> take(1)
         |> deliverOnMainQueue).start(next: { peer in
-            let isPremium = peer?.isPremium ?? false
-            if icon.isPremium && !isPremium {
+            changingAppIcon = false
+            if peer?.isPremium == true {
+                applyIcon()
+            } else {
                 var replaceImpl: ((ViewController) -> Void)?
                 let controller = PremiumDemoScreen(context: context, subject: .appIcons, source: .other, action: {
                     let controller = PremiumIntroScreen(context: context, source: .appIcons)
@@ -636,34 +691,6 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
                     controller?.replace(with: c)
                 }
                 pushControllerImpl?(controller)
-            // MARK: Swiftgram
-            } else if icon.isSGPro && context.sharedContext.immediateSGStatus.status < 2 {
-                if let payWallController = context.sharedContext.makeSGPayWallController(context: context) {
-                    presentControllerImpl?(payWallController, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-                } else {
-                    presentControllerImpl?(context.sharedContext.makeSGUpdateIOSController(), nil)
-                }
-            } else {
-                guard !changingAppIcon else { return }
-                let bindings = context.sharedContext.applicationBindings
-                let requestedName = icon.isDefault ? nil : icon.name
-                if bindings.getAlternateIconName() == requestedName { return }
-                changingAppIcon = true
-                bindings.requestSetAlternateIconName(requestedName, { success in
-                    DispatchQueue.main.async {
-                        changingAppIcon = false
-                        // Read back UIKit's actual value; never show a false selection.
-                        let actualName = bindings.getAlternateIconName()
-                        currentAppIconName.set(actualName ?? appIcons.first(where: { $0.isDefault })?.name)
-                        if !success || actualName != requestedName {
-                            let data = context.sharedContext.currentPresentationData.with { $0 }
-                            let alert = textAlertController(context: context, title: nil,
-                                text: "Settings.AppIcon.ChangeFailed".i18n(data.strings.baseLanguageCode),
-                                actions: [TextAlertAction(type: .defaultAction, title: data.strings.Common_OK, action: {})])
-                            presentControllerImpl?(alert, nil)
-                        }
-                    }
-                })
             }
         })
     }, editTheme: { theme in
