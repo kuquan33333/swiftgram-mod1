@@ -238,6 +238,7 @@ final class SGBusinessToolsController: ViewController {
     private var ruleReviewRequest: UUID?
     private var reviewedRule: AutomationRule?
     private var reviewedRules: [AutomationRule] = []
+    private let ruleActivity = UILabel()
     private let rulePause = UIButton(type: .system)
     private let ruleResume = UIButton(type: .system)
     private let backupPreview = UIButton(type: .system)
@@ -2159,6 +2160,8 @@ final class SGBusinessToolsController: ViewController {
         self.reviewedRule = nil
         self.reviewedRules.removeAll()
         self.ruleSelection.menu = nil
+        self.ruleActivity.text = nil
+        self.ruleActivity.isHidden = true
     }
 
     private func ruleReviewTitle(_ rule: AutomationRule) -> String {
@@ -2177,6 +2180,11 @@ final class SGBusinessToolsController: ViewController {
         self.ruleDisable.isEnabled = enabled && self.reviewedRule?.enabled == true
         self.ruleDelete.setTitle(self.text("RuleDeleteSelected"), for: .normal)
         self.ruleDelete.isEnabled = enabled && self.reviewedRule != nil
+        self.ruleActivity.font = .preferredFont(forTextStyle: .footnote)
+        self.ruleActivity.adjustsFontForContentSizeCategory = true
+        self.ruleActivity.numberOfLines = 0
+        self.ruleActivity.textColor = theme.list.itemSecondaryTextColor
+        self.ruleActivity.isHidden = self.ruleActivity.text == nil
     }
 
     @objc private func listRules() { self.loadRuleReview(notice: nil) }
@@ -2191,16 +2199,19 @@ final class SGBusinessToolsController: ViewController {
         self.reviewedRule = nil
         self.reviewedRules.removeAll()
         self.ruleSelection.menu = nil
+        self.ruleActivity.text = nil
         self.automationStatus.text = self.text("Loading")
         self.updateAccountTools()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result {
                 try gate.withLocalAccess(accountID: accountID) {
                     guard flags.isEnabled(.automation) else { throw CRMError.invalid }
-                    return try store.rules().sorted {
+                    let snapshot = try store.reviewSnapshot()
+                    let rules = snapshot.rules.sorted {
                         let order = $0.name.localizedStandardCompare($1.name)
                         return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
                     }
+                    return (rules, snapshot.recent, snapshot.total)
                 }
             }
             DispatchQueue.main.async { [weak self] in
@@ -2208,8 +2219,9 @@ final class SGBusinessToolsController: ViewController {
                 self.ruleReviewRequest = nil
                 guard self.moduleEnabled(.automation) else { self.clearRuleReview(); self.updateAccountTools(); return }
                 switch result {
-                case let .success(rules):
+                case let .success((rules, recent, total)):
                     self.reviewedRules = rules
+                    self.renderRuleActivity(recent, total: total, rules: rules)
                     self.ruleSelection.menu = UIMenu(children: rules.map { rule in
                         UIAction(title: self.ruleReviewTitle(rule)) { [weak self] _ in
                             guard let self, self.moduleEnabled(.automation), self.ruleReviewRequest == nil else { return }
@@ -2224,6 +2236,20 @@ final class SGBusinessToolsController: ViewController {
                 self.updateAccountTools()
             }
         }
+    }
+
+    private func renderRuleActivity(_ entries: [AutomationLogEntry], total: Int, rules: [AutomationRule]) {
+        let names = rules.reduce(into: [UUID: String]()) { $0[$1.id] = $1.name }
+        var lines = [self.text("RuleActivity") + " (" + String(entries.count) + "/" + String(total) + ")",
+                     self.text("RuleActivityScope")]
+        if entries.isEmpty { lines.append(self.text("RuleActivityNone")) }
+        for entry in entries {
+            let date = DateFormatter.localizedString(from: entry.date, dateStyle: .short, timeStyle: .short)
+            let name = names[entry.ruleID] ?? String(entry.ruleID.uuidString.prefix(8))
+            let outcome = self.text(entry.outcome == "claimed" ? "RuleActivityClaimed" : "RuleActivityOther")
+            lines.append(date + " · " + name + "\n" + outcome)
+        }
+        self.ruleActivity.text = lines.joined(separator: "\n\n")
     }
 
     @objc private func deleteSelectedRule() { self.confirmRuleStop(delete: true) }
@@ -3144,7 +3170,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         self.startAutomationCoordinator()
-        if !self.moduleEnabled(.automation), self.ruleReviewRequest != nil || !self.reviewedRules.isEmpty { self.clearRuleReview() }
+        if !self.moduleEnabled(.automation), self.ruleReviewRequest != nil || !self.reviewedRules.isEmpty || self.ruleActivity.text != nil { self.clearRuleReview() }
         if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) {
@@ -4134,7 +4160,7 @@ final class SGBusinessToolsController: ViewController {
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
-            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume],
+            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
             [self.analyticsSummary, self.analyticsRefresh, self.taskExport, self.analyticsStatus],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
