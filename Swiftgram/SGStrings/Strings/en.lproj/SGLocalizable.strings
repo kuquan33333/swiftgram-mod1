@@ -880,3 +880,9 @@
 "BusinessTools.InboxOverviewSwitchNote" = "After switching, open Tools → Inbox to manage the selected account's conversations.";
 "BusinessTools.InboxOverviewSwitchAction" = "Switch account";
 "BusinessTools.InboxOverviewClose" = "Close overview";
+
+"Settings.AppIcon.Unsupported" = "iOS does not support alternate icons for this installed app. Check the IPA package and signing/installation method.";
+"Settings.AppIcon.Inactive" = "The app is not active. Return to the app and try again.";
+"Settings.AppIcon.MissingDeclaration" = "This icon has no valid declaration in the installed app bundle. Check the IPA.";
+"Settings.AppIcon.SystemError" = "iOS rejected the icon change. Technical error";
+"Settings.AppIcon.ReadbackMismatch" = "iOS did not confirm the new icon. Check the Home Screen before retrying.";
