@@ -901,3 +901,4 @@
 "BusinessTools.StoryChannelNote" = "Up to 20 channels from Telegram's current Story list. The native editor checks final eligibility and permissions. Local media and privacy settings are not transferred automatically.";
 "BusinessTools.PublishChooseChat" = "Choose existing group or channel";
 "BusinessTools.PublishOpenScheduled" = "Open native scheduled messages";
+"BusinessTools.GroupChooseExisting" = "Choose joined group or channel";
