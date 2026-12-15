@@ -45,4 +45,26 @@ final class InboxWorkspaceTests: XCTestCase {
         XCTAssertTrue(try store.followUpDue(before: date).isEmpty)
         XCTAssertTrue(try InboxStore(directory: directory, accountID: 2).workspaceSnapshot().entries.isEmpty)
     }
+
+    func testWorkflowCountsAreLocalAndDoNotChangeEntries() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = InboxStore(directory: directory, accountID: 1)
+        let empty = try store.workflowCounts()
+        XCTAssertEqual(empty.total, 0)
+        _ = try store.recordInbound(peerID: 10, messageID: 1)
+        let working = try XCTUnwrap(store.recordInbound(peerID: 20, messageID: 1))
+        let done = try XCTUnwrap(store.recordInbound(peerID: 30, messageID: 1))
+        _ = try store.update(id: working.id, revision: working.revision, status: .inProgress)
+        _ = try store.update(id: done.id, revision: done.revision, status: .done)
+        let before = try store.workspaceSnapshot()
+        let counts = try store.workflowCounts()
+        XCTAssertEqual(counts.total, 3)
+        XCTAssertEqual(counts.unanswered, 1)
+        XCTAssertEqual(counts.inProgress, 1)
+        XCTAssertEqual(counts.done, 1)
+        XCTAssertEqual(try store.workspaceSnapshot().entries, before.entries)
+        XCTAssertEqual(try InboxStore(directory: directory, accountID: 2).workflowCounts().total, 0)
+    }
+
 }
