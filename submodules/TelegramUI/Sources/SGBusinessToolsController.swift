@@ -17,11 +17,40 @@ import ChatInterfaceState
 import Network
 import Security
 
-/// Never forward an authenticated AI request to a redirected destination.
-private final class SGAIRejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// A dedicated one-task session. Its serial delegate queue owns the buffer.
+private final class SGBoundedAPIResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private var buffer: BoundedResponseBuffer
+    private var completion: ((Data?) -> Void)?
+    init(maximumBytes: Int, completion: @escaping (Data?) -> Void) {
+        self.buffer = BoundedResponseBuffer(maximumBytes: maximumBytes)
+        self.completion = completion
+        super.init()
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        self.buffer.reject()
         completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse,
+              self.buffer.accept(statusCode: http.statusCode, expectedBytes: response.expectedContentLength) else {
+            self.buffer.reject()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if !self.buffer.append(data) { dataTask.cancel() }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let body = error == nil ? self.buffer.completedBody() : nil
+        self.buffer.reject()
+        let callback = self.completion
+        self.completion = nil
+        session.finishTasksAndInvalidate()
+        callback?(body)
     }
 }
 
@@ -92,7 +121,8 @@ final class SGBusinessToolsController: ViewController {
     private let accountGate = AccountGate()
     private let aiHeading = UILabel()
     private let aiProvider = UISegmentedControl(items: ["OpenAI", "Gemini", "Claude", "DeepSeek", "API"])
-    private let aiTaskPicker = UISegmentedControl(items: ["Draft", "Rewrite", "Translate", "Caption", "Tags", "Bio", "Reply", "Label", "Plan", "Report"])
+    private let aiTaskPicker = UIButton(type: .system)
+    private var selectedAITask: AITask = .draft
     private let aiModel = UITextField()
     private let aiBaseURL = UITextField()
     private let aiKey = UITextField()
@@ -313,6 +343,7 @@ final class SGBusinessToolsController: ViewController {
     private var accountMeta: [Int64: ToolsAccountMeta] = [:]
     private let accountRows = UIStackView()
     private let accountSettings = UIButton(type: .system)
+    private let accountAdd = UIButton(type: .system)
     private let accountEditProfile = UIButton(type: .system)
     private let accountMetaStatus = UILabel()
     private var accountMetaRequest: UUID?
@@ -635,7 +666,10 @@ final class SGBusinessToolsController: ViewController {
         self.aiHeading.font = .preferredFont(forTextStyle: .headline)
         self.aiHeading.accessibilityTraits.insert(.header)
         self.aiProvider.selectedSegmentIndex = 0
-        self.aiTaskPicker.selectedSegmentIndex = 0
+        self.aiTaskPicker.showsMenuAsPrimaryAction = true
+        self.aiTaskPicker.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.aiTaskPicker.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.aiTaskPicker.titleLabel?.numberOfLines = 0
         self.aiProvider.addTarget(self, action: #selector(aiProviderChanged), for: .valueChanged)
         for field in [self.aiModel, self.aiBaseURL, self.aiKey] {
             field.borderStyle = .roundedRect
@@ -989,13 +1023,14 @@ final class SGBusinessToolsController: ViewController {
         self.saveAccountMeta.addTarget(self, action: #selector(saveMeta), for: .touchUpInside)
         self.testProxy.addTarget(self, action: #selector(testPendingProxies), for: .touchUpInside)
         self.accountSettings.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
+        self.accountAdd.addTarget(self, action: #selector(addNativeAccount), for: .touchUpInside)
         self.accountEditProfile.addTarget(self, action: #selector(editAccountProfile), for: .touchUpInside)
         self.backup.addTarget(self, action: #selector(openBackup), for: .touchUpInside)
         self.security.addTarget(self, action: #selector(openSecurity), for: .touchUpInside)
         self.proxy.addTarget(self, action: #selector(openProxy), for: .touchUpInside)
         self.importProxy.addTarget(self, action: #selector(pickProxy), for: .touchUpInside)
         self.saveProxy.addTarget(self, action: #selector(confirmProxy), for: .touchUpInside)
-        for button in [self.accountSettings, self.accountEditProfile, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy, self.testProxy, self.saveAccountMeta] {
+        for button in [self.accountSettings, self.accountAdd, self.accountEditProfile, self.backup, self.security, self.proxy, self.importProxy, self.saveProxy, self.testProxy, self.saveAccountMeta] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
@@ -2328,20 +2363,15 @@ final class SGBusinessToolsController: ViewController {
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: SGAIRejectRedirects(), delegateQueue: nil)
-        self.botSession = session
         self.botStatus.text = self.text("Loading")
-        self.botTask = session.dataTask(with: request) { [weak self] data, response, _ in
-            session.finishTasksAndInvalidate()
+        let delegate = SGBoundedAPIResponse(maximumBytes: 1024 * 1024) { [weak self] data in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.botRequestID == requestID else { return }
                 self.botRequestID = nil
                 self.botTask = nil
                 self.botSession = nil
                 guard self.moduleEnabled(.bot) else { return }
-                guard let data, data.count <= 1024 * 1024,
-                      (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
-                      BotAPI.parseOk(data) else {
+                guard let data, BotAPI.parseOk(data) else {
                     // Never display a transport error or URL containing credentials.
                     self.botStatus.text = self.text("BotFailed")
                     self.updateAccountTools()
@@ -2360,6 +2390,9 @@ final class SGBusinessToolsController: ViewController {
                 completion(data)
             }
         }
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.botSession = session
+        self.botTask = session.dataTask(with: request)
         self.updateAccountTools()
         self.botTask?.resume()
     }
@@ -3984,7 +4017,7 @@ final class SGBusinessToolsController: ViewController {
         }
         self.aiSaveDraft.isEnabled = self.aiSaveDraft.isEnabled && !self.aiOutput.isEmpty && self.aiSavedOutput != self.aiOutput
         self.aiProvider.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiDraftSaveRequest == nil
-        self.aiTaskPicker.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
+        self.updateAITaskMenu()
         for field in [self.aiModel, self.aiKey] { field.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy }
         self.aiBaseURL.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiProviderValue == .compatible
         self.aiInput.isEditable = self.moduleEnabled(.ai) && !self.aiBusy
@@ -4192,7 +4225,7 @@ final class SGBusinessToolsController: ViewController {
         if let entries = self.backupPreviewEntries, !entries.isEmpty { backupText += "\n" + entries.joined(separator: "\n") }
         self.backupNote.text = backupText
         self.proxyNote.text = self.text("ProxyNote")
-        for (button, key) in [(self.accountSettings, "AccountSettings"), (self.accountEditProfile, "AccountEditProfile"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
+        for (button, key) in [(self.accountSettings, "AccountSettings"), (self.accountAdd, "AccountAddNative"), (self.accountEditProfile, "AccountEditProfile"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             let isProxy = button === self.proxy || button === self.importProxy || button === self.saveProxy
@@ -4254,6 +4287,19 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func accountSearchChanged() { self.updateAccountRows() }
 
+    private func updateAITaskMenu() {
+        self.aiTaskPicker.setTitle(self.text("AITaskSelect") + ": " + self.text("AITask_" + self.selectedAITask.rawValue), for: .normal)
+        self.aiTaskPicker.tintColor = self.presentationData.theme.list.itemAccentColor
+        self.aiTaskPicker.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiDraftSaveRequest == nil
+        self.aiTaskPicker.menu = UIMenu(children: AITask.allCases.map { task in
+            UIAction(title: self.text("AITask_" + task.rawValue), state: self.selectedAITask == task ? .on : .off) { [weak self] _ in
+                guard let self, self.moduleEnabled(.ai), !self.aiBusy, self.aiDraftSaveRequest == nil else { return }
+                self.selectedAITask = task
+                self.updateAITaskMenu()
+            }
+        })
+    }
+
     private var aiProviderValue: AIProvider {
         [.openAI, .gemini, .claude, .deepSeek, .compatible][max(0, min(4, self.aiProvider.selectedSegmentIndex))]
     }
@@ -4297,7 +4343,7 @@ final class SGBusinessToolsController: ViewController {
         let key = (self.aiKey.text ?? "").trimmingCharacters(in: .whitespaces)
         let input = self.aiInput.text ?? ""
         guard !key.isEmpty, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let spec = try? AIRequestBuilder.build(config: config, task: AITask.allCases[max(0, min(AITask.allCases.count - 1, self.aiTaskPicker.selectedSegmentIndex))], input: input, apiKey: key) else {
+              let spec = try? AIRequestBuilder.build(config: config, task: self.selectedAITask, input: input, apiKey: key) else {
             self.aiStatus.text = self.text("AIInvalid")
             self.updateAccountTools()
             return
@@ -4334,10 +4380,7 @@ final class SGBusinessToolsController: ViewController {
         sessionConfig.httpShouldSetCookies = false
         sessionConfig.urlCredentialStorage = nil
         sessionConfig.urlCache = nil
-        let session = URLSession(configuration: sessionConfig, delegate: SGAIRejectRedirects(), delegateQueue: nil)
-        self.aiSession = session
-        self.aiTask = session.dataTask(with: request) { [weak self] data, response, error in
-            session.finishTasksAndInvalidate()
+        let delegate = SGBoundedAPIResponse(maximumBytes: 2 * 1024 * 1024) { [weak self] data in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.aiRequestID == requestID else { return }
                 self.aiRequestID = nil
@@ -4345,8 +4388,7 @@ final class SGBusinessToolsController: ViewController {
                 self.aiSession = nil
                 self.aiBusy = false
                 guard self.moduleEnabled(.ai) else { self.updateAccountTools(); return }
-                if let data, (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
-                   let output = try? AIRequestBuilder.parseResponse(provider: provider, data: data, maxCharacters: maxCharacters) {
+                if let data, let output = try? AIRequestBuilder.parseResponse(provider: provider, data: data, maxCharacters: maxCharacters) {
                     self.aiOutput = output
                     self.aiStatus.text = output
                 } else {
@@ -4356,6 +4398,9 @@ final class SGBusinessToolsController: ViewController {
                 self.updateAccountTools()
             }
         }
+        let session = URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
+        self.aiSession = session
+        self.aiTask = session.dataTask(with: request)
         self.aiTask?.resume()
     }
     @objc private func saveAIDraft() {
@@ -5045,7 +5090,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func moduleGroups() -> [[UIView]] {
         [
-            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
+            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountAdd, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
@@ -5332,6 +5377,17 @@ final class SGBusinessToolsController: ViewController {
         self.pendingProxies = []
         self.pendingProxySummary = nil
         self.context.sharedContext.switchToAccount(id: info.account.id, fromSettingsController: nil, withChatListController: nil)
+    }
+
+    @objc private func addNativeAccount() {
+        guard self.accountWorkspaceIsActive() else { return }
+        let alert = UIAlertController(title: self.text("AccountAddNative"), message: self.text("AccountAddNativeNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("AccountAddNative"), style: .default) { [weak self] _ in
+            guard let self, self.accountWorkspaceIsActive() else { return }
+            self.context.sharedContext.beginNewAuth(testingEnvironment: self.context.account.testingEnvironment)
+        })
+        self.present(alert, animated: true)
     }
 
     @objc private func openAccountSettings() {
