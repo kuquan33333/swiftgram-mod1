@@ -229,7 +229,7 @@ final class SGBusinessToolsController: ViewController {
     private let moduleBody = UIView()
     private let analyticsSummary = UILabel()
     private let analyticsRefresh = UIButton(type: .system)
-    private var moduleScrolls: [UIScrollView] = []
+    private var moduleScrolls: [Int: UIScrollView] = [:]
     private var navButtons: [UIButton] = []
     private var dashboardGroupLabels: [(key: String, label: UILabel)] = []
     private var selectedModule: Int?
@@ -458,7 +458,6 @@ final class SGBusinessToolsController: ViewController {
         self.killButton.addTarget(self, action: #selector(activateKillSwitch), for: .touchUpInside)
         self.purgeButton.addTarget(self, action: #selector(purgeAccountData), for: .touchUpInside)
         self.loadFlags()
-        self.startAutomationCoordinator()
         self.accountRows.axis = .vertical
         self.accountRows.spacing = 8
         for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
@@ -1833,10 +1832,15 @@ final class SGBusinessToolsController: ViewController {
     /// state manager. Not dependent on the Tools tab being visible after
     /// first load; gated by automation/inbox flags at event time.
     func startAutomationCoordinator() {
-        guard self.accountGate.allows(accountID: self.accountID), self.automationDisposable == nil else { return }
+        guard self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else {
+            self.automationDisposable?.dispose()
+            self.automationDisposable = nil
+            return
+        }
+        guard self.automationDisposable == nil else { return }
         self.automationDisposable = (self.context.account.stateManager.notificationMessages
             |> deliverOnMainQueue).start(next: { [weak self] messageList in
-            guard let self else { return }
+            guard let self, self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else { return }
             for (messages, _, _, _) in messageList {
                 for message in messages {
                     self.handleIncomingMessage(EngineMessage(message))
@@ -2116,6 +2120,8 @@ final class SGBusinessToolsController: ViewController {
         self.mediaSelectionID = nil
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
+        self.automationDisposable?.dispose()
+        self.automationDisposable = nil
         self.stopProviderRequests()
         self.clearPublishLookup()
         self.groupDisposable?.dispose()
@@ -2232,6 +2238,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func updateAccountTools() {
+        self.startAutomationCoordinator()
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) { self.clearPublishLookup(); self.publishStatus.text = nil }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
@@ -2478,6 +2485,14 @@ final class SGBusinessToolsController: ViewController {
             self.proxyStatus.text = self.proxyStatusKey.map { self.text($0) }
         }
         self.proxyStatus.isHidden = self.proxyStatus.text == nil
+        self.updateAccountRows()
+    }
+
+    private func updateAccountRows() {
+        // Account list construction is only needed when its page is visible.
+        guard let selected = self.selectedModule, self.screens.indices.contains(selected),
+              self.screens[selected].module == .account else { return }
+        let theme = self.presentationData.theme
         for view in self.accountRows.arrangedSubviews { self.accountRows.removeArrangedSubview(view); view.removeFromSuperview() }
         guard SGSimpleSettings.shared.businessToolsEnabled else { return }
         let ids = ToolsAccountRoster.orderedIDs(self.accounts.map { $0.account.id.int64 }, current: self.primaryID)
@@ -2505,7 +2520,7 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
-    @objc private func accountSearchChanged() { self.updateAccountTools() }
+    @objc private func accountSearchChanged() { self.updateAccountRows() }
 
     private var aiProviderValue: AIProvider {
         [.openAI, .gemini, .claude, .deepSeek, .compatible][max(0, min(4, self.aiProvider.selectedSegmentIndex))]
@@ -2769,8 +2784,8 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private var visibleScroll: UIScrollView {
-        if let selected = self.selectedModule, self.moduleScrolls.indices.contains(selected) {
-            return self.moduleScrolls[selected]
+        if let selected = self.selectedModule, let page = self.moduleScrolls[selected] {
+            return page
         }
         return self.scroll
     }
@@ -2850,34 +2865,40 @@ final class SGBusinessToolsController: ViewController {
             self.moduleBody.trailingAnchor.constraint(equalTo: self.modulePage.trailingAnchor)
         ])
         self.analyticsRefresh.addTarget(self, action: #selector(refreshSummary), for: .touchUpInside)
-        let groups = self.moduleGroups()
-        assert(groups.count == self.screens.count)
-        for views in groups {
-            let pageScroll = UIScrollView()
-            pageScroll.translatesAutoresizingMaskIntoConstraints = false
-            pageScroll.isHidden = true
-            self.moduleBody.addSubview(pageScroll)
-            NSLayoutConstraint.activate([
-                pageScroll.topAnchor.constraint(equalTo: self.moduleBody.topAnchor),
-                pageScroll.bottomAnchor.constraint(equalTo: self.moduleBody.bottomAnchor),
-                pageScroll.leadingAnchor.constraint(equalTo: self.moduleBody.leadingAnchor),
-                pageScroll.trailingAnchor.constraint(equalTo: self.moduleBody.trailingAnchor)
-            ])
-            for view in views {
-                if let button = view as? UIButton {
-                    button.titleLabel?.numberOfLines = 0
-                    button.titleLabel?.lineBreakMode = .byWordWrapping
-                    button.contentHorizontalAlignment = .leading
-                    button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-                    button.layer.cornerRadius = 10
-                    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-                }
-            }
-            self.installStack(UIStackView(arrangedSubviews: views), in: pageScroll)
-            self.moduleScrolls.append(pageScroll)
-        }
         self.displayNode.view.addSubview(self.modulePage)
         self.modulePage.isHidden = true
+    }
+
+    /// Attach and lay out a module only on its first visit.
+    private func prepareModulePage(_ index: Int) {
+        guard self.moduleScrolls[index] == nil, self.screens.indices.contains(index) else { return }
+        let groups = self.moduleGroups()
+        guard groups.indices.contains(index) else { return }
+        let pageScroll = UIScrollView()
+        pageScroll.translatesAutoresizingMaskIntoConstraints = false
+        pageScroll.isHidden = true
+        self.moduleBody.addSubview(pageScroll)
+        NSLayoutConstraint.activate([
+            pageScroll.topAnchor.constraint(equalTo: self.moduleBody.topAnchor),
+            pageScroll.bottomAnchor.constraint(equalTo: self.moduleBody.bottomAnchor),
+            pageScroll.leadingAnchor.constraint(equalTo: self.moduleBody.leadingAnchor),
+            pageScroll.trailingAnchor.constraint(equalTo: self.moduleBody.trailingAnchor)
+        ])
+        for view in groups[index] {
+            if let button = view as? UIButton {
+                button.titleLabel?.numberOfLines = 0
+                button.titleLabel?.lineBreakMode = .byWordWrapping
+                button.contentHorizontalAlignment = .leading
+                button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+                button.layer.cornerRadius = 10
+                let minimum = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+                // UIStackView collapses hidden arranged subviews to zero.
+                minimum.priority = UILayoutPriority(999)
+                minimum.isActive = true
+            }
+        }
+        self.installStack(UIStackView(arrangedSubviews: groups[index]), in: pageScroll)
+        self.moduleScrolls[index] = pageScroll
     }
 
     private func updateWorkspacePresentation() {
@@ -2961,7 +2982,11 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func showModule(_ selected: Int?) {
-        if let selected, !self.moduleScrolls.indices.contains(selected) { return }
+        if let selected {
+            guard self.screens.indices.contains(selected) else { return }
+            self.prepareModulePage(selected)
+            guard self.moduleScrolls[selected] != nil else { return }
+        }
         self.visibleScroll.endEditing(true)
         if self.selectedModule != selected {
             self.closeCRM()
@@ -2969,10 +2994,11 @@ final class SGBusinessToolsController: ViewController {
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
         self.modulePage.isHidden = selected == nil
-        for (index, page) in self.moduleScrolls.enumerated() {
+        for (index, page) in self.moduleScrolls {
             page.isHidden = selected != index
         }
         self.updateWorkspacePresentation()
+        self.updateAccountRows()
         self.openCRMIfVisible()
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
@@ -2985,7 +3011,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func dashboardJump(_ sender: UIButton) {
-        guard self.moduleScrolls.indices.contains(sender.tag) else { return }
+        guard self.screens.indices.contains(sender.tag) else { return }
         self.showModule(sender.tag)
     }
 
