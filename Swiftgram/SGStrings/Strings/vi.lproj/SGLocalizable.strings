@@ -886,3 +886,16 @@
 "BusinessTools.MediaShareNative" = "Chia sẻ tệp…";
 "BusinessTools.MediaPreviewUnavailable" = "Có tệp bị thiếu hoặc không xem trước được. Hãy chọn lại tệp đính kèm nếu cần.";
 "BusinessTools.MediaPreviewPartial" = "Chỉ các tệp được hỗ trợ mới hiện trong trình xem gốc.";
+"BusinessTools.AITaskSelect" = "Tác vụ AI";
+"BusinessTools.AITask_draft" = "Soạn bản nháp";
+"BusinessTools.AITask_rewrite" = "Viết lại";
+"BusinessTools.AITask_translate" = "Dịch nội dung";
+"BusinessTools.AITask_caption" = "Viết chú thích";
+"BusinessTools.AITask_hashtags" = "Gợi ý hashtag";
+"BusinessTools.AITask_bio" = "Viết tiểu sử";
+"BusinessTools.AITask_customerReply" = "Soạn trả lời khách hàng";
+"BusinessTools.AITask_labelSuggestion" = "Gợi ý nhãn CRM";
+"BusinessTools.AITask_contentPlan" = "Lập kế hoạch nội dung";
+"BusinessTools.AITask_reportSummary" = "Tóm tắt báo cáo";
+"BusinessTools.AccountAddNative" = "Thêm tài khoản Telegram";
+"BusinessTools.AccountAddNativeNote" = "Chuyển đến màn hình đăng nhập chính thức của Telegram trong môi trường hiện tại. Không nhập tệp phiên hoặc thông tin xác thực từ bên ngoài.";
