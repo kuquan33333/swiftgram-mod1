@@ -938,3 +938,11 @@
 "BusinessTools.StoryNativeReview" = "Draft opened in Telegram's editor. Review and confirm there.";
 "BusinessTools.PublishTransferScheduled" = "Review text in native scheduled composer";
 "BusinessTools.PublishTransferScheduledNote" = "The scheduled composer lets you choose the actual Telegram send time. The local calendar is not a server schedule; nothing is sent merely by opening it.";
+"BusinessTools.ContentMediaTelegram" = "Open attachment in Telegram";
+"BusinessTools.ContentMediaTelegramNote" = "Choose one local file. Its draft text is prefilled; select the destination and confirm in Telegram. Nothing is sent by opening this screen.";
+"BusinessTools.ContentMediaTelegramReview" = "Opened native sharing review; delivery is not verified.";
+"BusinessTools.RuleEditSelected" = "Edit selected rule";
+"BusinessTools.RuleEditNote" = "Edit the keyword and scripted reply only. The same approved recipient and enabled/disabled state are retained. Previously sent messages are unaffected.";
+"BusinessTools.RuleEditSave" = "Save changes";
+"BusinessTools.RuleEditDone" = "Rule changes saved.";
+"BusinessTools.BackupNativeUnavailable" = "Native backup manager is unavailable at the current access level. No restore was attempted.";
