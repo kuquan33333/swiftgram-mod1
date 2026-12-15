@@ -6,6 +6,7 @@ import SGToolsCore
 final class SGCRMPanel: UIStackView {
     private let accountID: Int64
     private let accountGate: AccountGate
+    private let flagsStore: ToolsFlagsStore
     private let allowed: () -> Bool
     private let text: (String) -> String
     var openChat: ((CRMCustomer) -> Void)?
@@ -51,8 +52,8 @@ final class SGCRMPanel: UIStackView {
     private var primaryColor: UIColor = .label
     private var accentColor: UIColor = .systemBlue
 
-    init(accountID: Int64, accountGate: AccountGate, allowed: @escaping () -> Bool, text: @escaping (String) -> String) {
-        self.accountID = accountID; self.accountGate = accountGate; self.allowed = allowed; self.text = text
+    init(accountID: Int64, accountGate: AccountGate, flagsStore: ToolsFlagsStore, allowed: @escaping () -> Bool, text: @escaping (String) -> String) {
+        self.accountID = accountID; self.accountGate = accountGate; self.flagsStore = flagsStore; self.allowed = allowed; self.text = text
         super.init(frame: .zero)
         self.axis = .vertical; self.spacing = 12; self.alignment = .fill
         for stack in [listPage, profilePage, results, existingActions, deleteSection] {
@@ -108,7 +109,7 @@ final class SGCRMPanel: UIStackView {
 
         existingActions.addArrangedSubview(sectionTitle("LinkSection"))
         existingActions.addArrangedSubview(makeButton("OpenChat", action: { [weak self] in
-            guard let self, let selection = self.selection else { return }
+            guard let self, self.allowed(), !self.busy, let selection = self.selection else { return }
             self.openChat?(selection)
         }))
         existingActions.addArrangedSubview(makeButton("LinkPreview", action: { [weak self] in self?.previewPeerLink() }))
@@ -314,10 +315,11 @@ final class SGCRMPanel: UIStackView {
     private func perform<T>(_ work: @escaping (CRMStore) throws -> T, completion: @escaping (T) -> Void) {
         guard allowed(), !busy else { return }
         endEditing(true); busy = true; isUserInteractionEnabled = false; setStatus(text("Loading"))
-        let token = generation, account = accountID, gate = accountGate
+        let token = generation, account = accountID, gate = accountGate, flags = flagsStore
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result { () throws -> T in
                 try gate.withLocalAccess(accountID: account) {
+                    guard flags.isEnabled(.crm) else { throw CRMError.invalid }
                     let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGCRM-v1", isDirectory: true)
                     return try work(CRMStore(directory: directory, accountID: account))
                 }
@@ -333,6 +335,15 @@ final class SGCRMPanel: UIStackView {
             }
         }
     }
+    /// Called only by the owning account's Inbox. The store checks that the
+    /// same saved customer still owns the reviewed peer before opening.
+    func openReviewedCustomer(id: UUID, peerID: Int64) {
+        perform({ try $0.customerForReviewedLink(id: id, peerID: peerID) }) { [weak self] customer in
+            guard let self else { return }
+            self.beginEdit(customer)
+        }
+    }
+
     func reload() {
         let search = query.text ?? ""
         perform({ try $0.customers(query: search) }) { [weak self] value in
