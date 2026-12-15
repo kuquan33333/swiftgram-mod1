@@ -28,6 +28,32 @@ final class AutomationDeliveryTests: XCTestCase {
         XCTAssertTrue(try AutomationStore(directory: dir, accountID: 2).claimDelivery(peerID: 5, namespace: 0, messageID: 10, eventDate: now, now: now))
     }
 
+    func testReviewedClaimRejectsEditedDisabledAndWrongScopeRules() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AutomationStore(directory: dir, accountID: 1)
+        let now = Date(timeIntervalSince1970: 1000)
+        var rule = AutomationRule(accountID: 1, name: "Test", trigger: .keyword)
+        rule.keywords = ["hello"]; rule.replyText = "Reply"; rule.peerScope = [10]; rule.enabled = true
+        try store.saveRule(rule)
+        try store.editReviewedKeywordRule(rule, keyword: "new", reply: "New reply")
+        let changed = try XCTUnwrap(store.rules().first)
+        XCTAssertFalse(try store.claimReviewedDelivery(rule, peerID: 10, namespace: 0, messageID: 1, eventDate: now, now: now))
+        XCTAssertFalse(try store.claimReviewedDelivery(changed, peerID: 11, namespace: 0, messageID: 1, eventDate: now, now: now))
+        XCTAssertFalse(try AutomationStore(directory: dir, accountID: 2).claimReviewedDelivery(changed, peerID: 10, namespace: 0, messageID: 1, eventDate: now, now: now))
+        XCTAssertTrue(try store.claimReviewedDelivery(changed, peerID: 10, namespace: 0, messageID: 1, eventDate: now, now: now))
+        let reopened = AutomationStore(directory: dir, accountID: 1)
+        XCTAssertFalse(try reopened.claimReviewedDelivery(changed, peerID: 10, namespace: 0, messageID: 1, eventDate: now, now: now))
+        try store.stopReviewedRule(changed, delete: false)
+        XCTAssertFalse(try reopened.claimReviewedDelivery(changed, peerID: 10, namespace: 0, messageID: 2, eventDate: now, now: now))
+        let snapshot = try reopened.reviewSnapshot()
+        XCTAssertEqual(snapshot.total, 1)
+        XCTAssertEqual(snapshot.recent.first?.date, now)
+        XCTAssertEqual(snapshot.recent.first?.ruleID, changed.id)
+        XCTAssertEqual(snapshot.recent.first?.outcome, "claimed")
+        XCTAssertEqual(snapshot.rules.first?.enabled, false)
+    }
+
     func testLegacyUnscopedRuleDecodesDisabled() throws {
         var rule = AutomationRule(accountID: 1, name: "Legacy", trigger: .keyword)
         rule.keywords = ["test"]
