@@ -312,7 +312,7 @@ final class SGCRMPanel: UIStackView {
         endEditing(true); query.text = nil; records = []; page = 0; stageFilter = nil; sortOrder = .original
         showList(); updateFilterMenus(); render()
     }
-    private func perform<T>(_ work: @escaping (CRMStore) throws -> T, completion: @escaping (T) -> Void) {
+    private func perform<T>(_ work: @escaping (CRMStore) throws -> T, errorKey: String = "Error", completion: @escaping (T) -> Void) {
         guard allowed(), !busy else { return }
         endEditing(true); busy = true; isUserInteractionEnabled = false; setStatus(text("Loading"))
         let token = generation, account = accountID, gate = accountGate, flags = flagsStore
@@ -330,7 +330,7 @@ final class SGCRMPanel: UIStackView {
                 self.busy = false; self.isUserInteractionEnabled = true
                 switch result {
                 case .success(let value): self.setStatus(nil); completion(value)
-                case .failure: self.setStatus(self.text("Error")); self.confirmDelete.isHidden = true
+                case .failure: self.setStatus(self.text(errorKey)); self.confirmDelete.isHidden = true
                 }
             }
         }
@@ -338,7 +338,7 @@ final class SGCRMPanel: UIStackView {
     /// Called only by the owning account's Inbox. The store checks that the
     /// same saved customer still owns the reviewed peer before opening.
     func openReviewedCustomer(id: UUID, peerID: Int64) {
-        perform({ try $0.customerForReviewedLink(id: id, peerID: peerID) }) { [weak self] customer in
+        perform({ try $0.customerForReviewedLink(id: id, peerID: peerID) }, errorKey: "ReviewedLinkUnavailable") { [weak self] customer in
             guard let self else { return }
             self.beginEdit(customer)
         }
