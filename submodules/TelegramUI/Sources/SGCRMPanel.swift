@@ -83,7 +83,11 @@ final class SGCRMPanel: UIStackView {
         listPage.addArrangedSubview(results)
         updateFilterMenus()
 
-        profilePage.addArrangedSubview(makeButton("BackToList", action: { [weak self] in self?.showList() }))
+        profilePage.addArrangedSubview(makeButton("BackToList", action: { [weak self] in
+            guard let self, self.allowed(), !self.busy else { return }
+            self.showList()
+            self.reload()
+        }))
         profilePage.addArrangedSubview(sectionTitle("ProfileTitle"))
         profilePage.addArrangedSubview(sectionTitle("DetailsSection"))
         for (field, key) in [(name, "Name"), (username, "Username"), (phone, "Phone"), (labels, "Labels"), (source, "Source")] {
@@ -110,7 +114,10 @@ final class SGCRMPanel: UIStackView {
         existingActions.addArrangedSubview(sectionTitle("LinkSection"))
         existingActions.addArrangedSubview(makeButton("OpenChat", action: { [weak self] in
             guard let self, self.allowed(), !self.busy, let selection = self.selection else { return }
-            self.openChat?(selection)
+            guard let peerID = selection.peerID else { self.setStatus(self.text("LinkBeforeChat")); return }
+            self.perform({ try $0.customerForReviewedLink(id: selection.id, peerID: peerID) }, errorKey: "ReviewedLinkUnavailable") { [weak self] reviewed in
+                self?.openChat?(reviewed)
+            }
         }))
         existingActions.addArrangedSubview(makeButton("LinkPreview", action: { [weak self] in self?.previewPeerLink() }))
         configure(confirmLink, key: "LinkConfirm", action: { [weak self] in self?.confirmPeerLink() })
