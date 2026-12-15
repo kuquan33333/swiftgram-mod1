@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import QuickLook
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
@@ -21,6 +22,21 @@ private final class SGAIRejectRedirects: NSObject, URLSessionTaskDelegate, @unch
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// System viewer owns its data source for the lifetime of this presentation.
+private final class SGStudioMediaPreview: QLPreviewController, QLPreviewControllerDataSource {
+    private let files: [URL]
+    init(files: [URL]) {
+        self.files = files
+        super.init(nibName: nil, bundle: nil)
+        self.dataSource = self
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { self.files.count }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        self.files[index] as NSURL
     }
 }
 
@@ -210,11 +226,13 @@ final class SGBusinessToolsController: ViewController {
     private let contentMedia = UIButton(type: .system)
     private let contentClearMedia = UIButton(type: .system)
     private let contentMediaCount = UILabel()
+    private let contentReviewMedia = UIButton(type: .system)
     private let contentPlan = UIButton(type: .system)
     private let contentList = UIButton(type: .system)
     private let contentStatus = UILabel()
     private var contentMediaRefs: [String] = []
     private var mediaBusy = false
+    private var mediaReviewRequest: UUID?
     private var mediaSelectionID: UUID?
     private let storyHeading = UILabel()
     private let storyCaption = UITextField()
@@ -233,6 +251,7 @@ final class SGBusinessToolsController: ViewController {
     private let storyPickMedia = UIButton(type: .system)
     private let storyCopyCaption = UIButton(type: .system)
     private let storyMediaCount = UILabel()
+    private let storyReviewMedia = UIButton(type: .system)
     private let storyClearMedia = UIButton(type: .system)
     private let storyDelete = UIButton(type: .system)
     private let storyRows = UIStackView()
@@ -758,6 +777,7 @@ final class SGBusinessToolsController: ViewController {
         self.contentTemplate.addTarget(self, action: #selector(saveContentTemplate), for: .touchUpInside)
         self.contentUpdateTemplate.addTarget(self, action: #selector(updateSelectedContentTemplate), for: .touchUpInside)
         self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
+        self.contentReviewMedia.addTarget(self, action: #selector(reviewContentMedia), for: .touchUpInside)
         self.contentClearMedia.addTarget(self, action: #selector(clearContentMedia), for: .touchUpInside)
         self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
         self.contentList.addTarget(self, action: #selector(listContent), for: .touchUpInside)
@@ -797,6 +817,7 @@ final class SGBusinessToolsController: ViewController {
         self.storyPrevious.isHidden = true
         self.storyAttach.addTarget(self, action: #selector(attachStoryMedia), for: .touchUpInside)
         self.storyPickMedia.addTarget(self, action: #selector(pickStoryMedia), for: .touchUpInside)
+        self.storyReviewMedia.addTarget(self, action: #selector(reviewStoryMedia), for: .touchUpInside)
         self.storyCopyCaption.addTarget(self, action: #selector(copyStoryCaption), for: .touchUpInside)
         self.storyClearMedia.addTarget(self, action: #selector(clearStoryMedia), for: .touchUpInside)
         self.storyDelete.addTarget(self, action: #selector(deleteStoryDraft), for: .touchUpInside)
@@ -1042,6 +1063,7 @@ final class SGBusinessToolsController: ViewController {
         self.clearPublishLookup()
         self.clearStoryTargetLookup()
         self.taskDetailExportRequest = nil
+        self.mediaReviewRequest = nil
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
     }
@@ -1568,6 +1590,82 @@ final class SGBusinessToolsController: ViewController {
         self.present(picker, in: .window(.root))
     }
 
+    @objc private func reviewContentMedia() { self.reviewStudioMedia(forStory: false) }
+    @objc private func reviewStoryMedia() { self.reviewStudioMedia(forStory: true) }
+
+    private func studioMediaReviewIsActive(forStory: Bool, refs: [String]) -> Bool {
+        let module: ToolsModule = forStory ? .story : .content
+        guard self.moduleEnabled(module), !self.mediaBusy,
+              let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == module,
+              (forStory ? self.storyRequest : self.contentRequest) == nil else { return false }
+        return (forStory ? self.storyMediaRefs : self.contentMediaRefs) == refs && !refs.isEmpty && refs.count <= 10
+    }
+
+    /// Review or explicitly share already imported account-local files.
+    /// No message is enqueued; the user chooses the native sharing destination.
+    private func reviewStudioMedia(forStory: Bool) {
+        let refs = forStory ? self.storyMediaRefs : self.contentMediaRefs
+        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs) else { return }
+        let alert = UIAlertController(title: self.text("MediaReview"), message: self.text("MediaReviewNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("MediaPreviewNative"), style: .default) { [weak self] _ in
+            self?.openStudioMedia(forStory: forStory, refs: refs, share: false)
+        })
+        alert.addAction(UIAlertAction(title: self.text("MediaShareNative"), style: .default) { [weak self] _ in
+            self?.openStudioMedia(forStory: forStory, refs: refs, share: true)
+        })
+        self.present(alert, animated: true)
+    }
+
+    private func openStudioMedia(forStory: Bool, refs: [String], share: Bool) {
+        let module: ToolsModule = forStory ? .story : .content
+        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs),
+              let flags = try? self.flagsStore() else { return }
+        let request = UUID(), accountID = self.accountID, gate = self.accountGate
+        self.mediaReviewRequest = request
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(module) else { throw ToolsStoreError.authorizationRequired }
+                    let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
+                    return try refs.map { try library.resolve($0) }
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mediaReviewRequest == request else { return }
+                self.mediaReviewRequest = nil
+                guard self.studioMediaReviewIsActive(forStory: forStory, refs: refs), self.isNodeLoaded,
+                      self.displayNode.view.window != nil else { self.updateAccountTools(); return }
+                switch result {
+                case let .success(urls):
+                    self.updateAccountTools()
+                    if share {
+                        self.presentNativeShare(UIActivityViewController(activityItems: urls, applicationActivities: nil))
+                    } else {
+                        let supported = urls.filter { QLPreviewController.canPreview($0 as NSURL) }
+                        guard !supported.isEmpty else {
+                            (forStory ? self.storyStatus : self.contentStatus).text = self.text("MediaPreviewUnavailable")
+                            self.updateAccountTools()
+                            return
+                        }
+                        if supported.count != urls.count {
+                            (forStory ? self.storyStatus : self.contentStatus).text = self.text("MediaPreviewPartial")
+                            self.updateAccountTools()
+                        }
+                        let preview = SGStudioMediaPreview(files: supported)
+                        self.present(preview, animated: true)
+                    }
+                case .failure:
+                    (forStory ? self.storyStatus : self.contentStatus).text = self.text("MediaPreviewUnavailable")
+                    self.updateAccountTools()
+                }
+            }
+        }
+    }
+
     @objc private func copyStoryCaption() {
         guard self.moduleEnabled(.story), let caption = self.storyCaption.text, !caption.isEmpty else { return }
         UIPasteboard.general.setItems([["public.utf8-plain-text": caption]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
@@ -1948,6 +2046,7 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     private func clearStudioSnapshots() {
+        self.mediaReviewRequest = nil
         self.contentRequest = nil
         self.storyRequest = nil
         self.contentSnapshot = nil
@@ -3644,8 +3743,8 @@ final class SGBusinessToolsController: ViewController {
                 self.proxyTestResults.removeAll()
                 self.proxyStatusKey = nil
             }
-            if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.clearPublishSelection(); self.publishStatus.text = nil }
-            if module == .story { self.mediaSelectionID = nil; self.clearStoryTargetLookup() }
+            if module == .content { self.mediaReviewRequest = nil; self.mediaSelectionID = nil; self.clearPublishLookup(); self.clearPublishSelection(); self.publishStatus.text = nil }
+            if module == .story { self.mediaReviewRequest = nil; self.mediaSelectionID = nil; self.clearStoryTargetLookup() }
             if module == .crm {
                 self.closeCRM()
                 self.cancelCRMWriteReview()
@@ -3959,6 +4058,9 @@ final class SGBusinessToolsController: ViewController {
         }
         self.contentMediaCount.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count) + "/10"
         self.contentMediaCount.textColor = theme.list.itemSecondaryTextColor
+        self.contentReviewMedia.setTitle(self.text("MediaReview"), for: .normal)
+        self.contentReviewMedia.tintColor = theme.list.itemAccentColor
+        self.contentReviewMedia.isEnabled = self.mediaReviewRequest == nil && self.studioMediaReviewIsActive(forStory: false, refs: self.contentMediaRefs)
         self.contentMedia.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil && self.contentMediaRefs.count < 10
         self.contentClearMedia.isHidden = self.contentMediaRefs.isEmpty
         self.contentDelete.isHidden = self.reviewedDraft == nil && self.reviewedTemplate == nil
@@ -3986,6 +4088,9 @@ final class SGBusinessToolsController: ViewController {
         self.storyPickMedia.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.storyMediaRefs.count < 10
         self.storyMediaCount.text = self.text("StoryMediaCount") + ": " + String(self.storyMediaRefs.count) + "/10"
         self.storyMediaCount.textColor = theme.list.itemSecondaryTextColor
+        self.storyReviewMedia.setTitle(self.text("MediaReview"), for: .normal)
+        self.storyReviewMedia.tintColor = theme.list.itemAccentColor
+        self.storyReviewMedia.isEnabled = self.mediaReviewRequest == nil && self.studioMediaReviewIsActive(forStory: true, refs: self.storyMediaRefs)
         self.storyMediaCount.font = .preferredFont(forTextStyle: .footnote)
         self.storyMediaCount.adjustsFontForContentSizeCategory = true
         self.storyMediaCount.numberOfLines = 0
@@ -4938,8 +5043,8 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupChooseExisting, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishChooseChat, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
-            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentReviewMedia, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishChooseChat, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
+            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyReviewMedia, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskDetail, self.taskDetailExport, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
@@ -4979,6 +5084,7 @@ final class SGBusinessToolsController: ViewController {
             self.clearStoryTargetLookup()
             self.taskDetailExportRequest = nil
             self.clearBackupPreview()
+            self.mediaReviewRequest = nil
         }
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
