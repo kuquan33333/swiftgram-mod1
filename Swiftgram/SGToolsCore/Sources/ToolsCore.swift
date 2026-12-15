@@ -326,6 +326,27 @@ public final class ToolsLedger {
             try save(snapshot); return snapshot.jobs[index]
         }
     }
+    /// Explicit user-reviewed local stop. The revision check and state change
+    /// share the ledger lock; never target a different or newer job silently.
+    @discardableResult public func stopReviewedJob(id: UUID, revision: Int, pause: Bool, now: Date = Date()) throws -> ToolsJob {
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.jobs.firstIndex(where: { $0.id == id }) else { throw ToolsStoreError.missing }
+            guard snapshot.jobs[index].revision == revision else { throw ToolsStoreError.invalidTransition }
+            let state = snapshot.jobs[index].state
+            if pause {
+                guard state == .queued || state == .scheduled || state == .running else { throw ToolsStoreError.invalidTransition }
+                try snapshot.jobs[index].apply(.pause, now: now)
+            } else {
+                guard state == .queued || state == .scheduled || state == .running || state == .paused else { throw ToolsStoreError.invalidTransition }
+                try snapshot.jobs[index].apply(.cancel, now: now)
+                // An in-flight operation remains cancelRequested until its owner
+                // confirms it stopped. Never assert remote cancellation here.
+            }
+            try save(snapshot)
+            return snapshot.jobs[index]
+        }
+    }
     /// Record a verified remote outcome. The only way out of `unknown`
     /// besides reconcile events; stores the receipt for audit/dedupe.
     @discardableResult public func recordReceipt(id: UUID, receipt: String, succeeded: Bool, error: String? = nil, now: Date = Date()) throws -> ToolsJob {
