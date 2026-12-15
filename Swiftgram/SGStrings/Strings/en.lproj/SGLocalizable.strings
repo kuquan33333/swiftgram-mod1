@@ -848,4 +848,5 @@
 
 "BusinessTools.InboxOpenCRM" = "Open CRM profile";
 "BusinessTools.InboxCRMOff" = "Enable CRM to open the customer profile.";
-"BusinessTools.InboxCRMStale" = "The customer link changed or the record no longer exists. Sync CRM again.";
+
+"BusinessCRM.ReviewedLinkUnavailable" = "Could not open the reviewed customer link. It may have changed; return to Inbox and sync CRM again.";
