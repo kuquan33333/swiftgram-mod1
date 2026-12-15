@@ -785,3 +785,15 @@
 "BusinessTools.AccountMetaSaved" = "Đã lưu nhãn và nhóm tài khoản.";
 "BusinessTools.AccountNoMatches" = "Không có tài khoản phù hợp với tìm kiếm.";
 "BusinessTools.AccountMetaFailed" = "Không lưu được nhãn và nhóm. Kiểm tra dữ liệu rồi thử lại.";
+
+"BusinessTools.ContentUseDraftText" = "Dùng văn bản bản nháp để đăng bài";
+"BusinessTools.PublishTransferTitle" = "Chuyển văn bản sang Telegram?";
+"BusinessTools.PublishTransferNote" = "Văn bản sẽ được đưa vào ô soạn thảo của hội thoại đã chọn, có thể thay thế bản nháp hiện tại của hội thoại. Bạn tự kiểm tra, đính kèm media, chọn lịch và nhấn gửi trong Telegram.";
+"BusinessTools.PublishTransfer" = "Chuyển văn bản";
+"BusinessTools.PublishOpenWithoutText" = "Chỉ mở hội thoại";
+"BusinessTools.PublishTextReady" = "Đã chuẩn bị văn bản. Chưa đăng bài.";
+"BusinessTools.StoryPickMedia" = "Chọn ảnh/video từ Tệp";
+"BusinessTools.StoryCopyCaption" = "Sao chép chú thích Story";
+"BusinessTools.StoryCaptionCopied" = "Đã sao chép chú thích. Dán vào trình sửa Story gốc.";
+"BusinessTools.StoryMediaImporting" = "Đang nhập ảnh/video Story…";
+"BusinessTools.StoryMediaCount" = "Media Story";
