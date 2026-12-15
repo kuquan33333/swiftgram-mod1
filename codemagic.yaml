@@ -7,7 +7,7 @@ workflows:
   swiftgram-muse-ipa:
     name: Swiftgram Muse IPA
     max_build_duration: 120
-    instance_type: mac_mini_m2
+    instance_type: mac_mini_m2  # máy mạnh hơn (m4/xlarge) nếu tài khoản có sẽ build nhanh hơn
     environment:
       groups:
         - telegram
@@ -145,6 +145,13 @@ workflows:
               sys.exit(1)
           print('Kiểm tra biểu tượng ứng dụng OK')
           PYEOF
+      - name: Rút gọn IPA + báo cáo dung lượng
+        script: |
+          set -euo pipefail
+          cd /Users/Shared/telegram-ios
+          python3 scripts/slim-ipa.py build/artifacts/Swiftgram.ipa || true
+          ls -lh build/artifacts/
     artifacts:
+      - /Users/Shared/telegram-ios/build/artifacts/Swiftgram-slim.ipa
       - /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa
       - /Users/Shared/telegram-ios/build.log

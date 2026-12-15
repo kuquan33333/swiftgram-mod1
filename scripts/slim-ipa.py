@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Báo cáo thành phần IPA và rút gọn an toàn: bỏ extension không cần cho chat/thông báo,
+locale ngoài vi/en. Giữ NotificationService/Content. Không strip binary (tránh hỏng ký)."""
+import os, sys, zipfile, collections
+
+path = sys.argv[1] if len(sys.argv) > 1 else "build/artifacts/Swiftgram.ipa"
+out = path.replace(".ipa", "-slim.ipa")
+drop_ext = ("Watch", "Widget", "Share", "BroadcastUpload", "SiriIntents", "IntentsExtension")
+keep_locale = ("vi.lproj", "en.lproj", "Base.lproj")
+
+def keep(name):
+    if "/PlugIns/" in name and any(e in name for e in drop_ext):
+        return False
+    if ".lproj/" in name and not any(k in name for k in keep_locale):
+        return False
+    if name.endswith(".dSYM") or "/dSYMs/" in name:
+        return False
+    return True
+
+zin = zipfile.ZipFile(path)
+sizes = collections.Counter()
+for i in zin.infolist():
+    parts = i.filename.split("/")
+    key = "/".join(parts[:3]) if len(parts) > 2 else i.filename
+    sizes[key] += i.compress_size
+print("Thành phần lớn nhất (nén):")
+for k, v in sizes.most_common(15):
+    print(f"  {v/1048576:8.1f} MB  {k}")
+
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+    for i in zin.infolist():
+        if keep(i.filename):
+            zout.writestr(i, zin.read(i.filename))
+orig = os.path.getsize(path) / 1048576
+slim = os.path.getsize(out) / 1048576
+print(f"IPA gốc {orig:.1f} MB -> slim {slim:.1f} MB")
+if slim > 80:
+    print(f"CẢNH BÁO: IPA slim {slim:.1f} MB vẫn vượt mục tiêu 80 MB. "
+          "Telegram-iOS nền vốn lớn; cần cắt tính năng/thư viện gốc hoặc chấp nhận lớn hơn.")
+else:
+    print("IPA slim đạt mục tiêu <=80 MB")
