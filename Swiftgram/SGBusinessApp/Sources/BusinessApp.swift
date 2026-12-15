@@ -17,7 +17,13 @@ public final class SGBusinessApp {
     /// SQLite dùng chung: dữ liệu CRM + trạng thái an toàn bền vững
     /// (rate-limit/dedupe/takeover/cửa sổ Facebook/circuit) qua restart.
     public let sqliteStore: SGBusinessSQLiteStore
-    public let inboxStore = SGUnifiedInboxStore()
+    public var inboxStore = SGUnifiedInboxStore()
+    let inboxLock = NSLock()
+    final class SGZaloRuntime {
+        var clients: [SGAccountKey: SGZaloWebClient] = [:]
+        var transports: [SGAccountKey: SGZaloWebTransport] = [:]
+    }
+    let zaloRuntime = SGZaloRuntime()
     /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
     /// restart không mất gắn proxy của nick (mất gắn = nguy cơ chạy IP thật).
     public let proxyManager: SGProxyManager
@@ -52,6 +58,7 @@ public final class SGBusinessApp {
         // nguồn dữ liệu duy nhất, bản chụp cũ có thể làm sống lại khách
         // đã opt-out/xoá và lộ dữ liệu khách ngoài vùng bảo vệ của DB.
         defaults.removeObject(forKey: "sg.business.backup.v1")
+        restoreZaloListeners()
     }
 
     public func makeZaloClient(accountKey: SGAccountKey) -> SGZaloWebClient {
@@ -335,7 +342,7 @@ public final class SGBusinessApp {
     /// Consent persist trong SQLite (safety_state), không còn UserDefaults:
     /// xoá nick/khách dọn được theo transaction và không lộ ngoài DB.
     /// Dữ liệu cũ ở UserDefaults được chuyển một lần rồi xoá.
-    private func loadConsentRecords() -> [SGConsentRecord] {
+    func loadConsentRecords() -> [SGConsentRecord] {
         if let records = sqliteStore.safetyValue([SGConsentRecord].self, forKey: Self.consentRecordsKey) {
             return records
         }
@@ -639,6 +646,20 @@ public final class SGBusinessApp {
                 guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
                 return self.disconnectFanpage()
             },
+            onBeginZaloQR: { [weak self] name, proxyID in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return await self.beginZaloQR(name: name, proxyID: proxyID)
+            },
+            onPollZaloQR: { [weak self] key in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return await self.pollZaloQR(key: key)
+            },
+            onRestartZaloQR: { [weak self] key in
+                guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
+                return await self.restartZaloQR(key: key)
+            },
+            onLogoutZalo: { [weak self] key in self?.logoutZalo(key: key) ?? "Ứng dụng chưa sẵn sàng." },
+            onDeleteZaloAccount: { [weak self] key in self?.deleteZaloAccount(key: key) ?? "Ứng dụng chưa sẵn sàng." },
             onResolveJobIssue: { [weak self] jobID, resolution in
                 guard let self else { return "Ứng dụng chưa sẵn sàng." }
                 let issues = self.sqliteStore.jobs(account: nil, state: .unknown)
@@ -971,6 +992,7 @@ public final class SGBusinessApp {
         // không chụp snapshot plaintext vào UserDefaults nữa.
         saveFlags()
         defaults.removeObject(forKey: "sg.business.backup.v1")
+        restoreZaloListeners()
     }
 
     private func saveFlags() {

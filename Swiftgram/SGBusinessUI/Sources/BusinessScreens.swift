@@ -232,6 +232,11 @@ public struct SGBusinessUIActions {
     public var onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))?
     public var onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))?
     public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
+    public var onBeginZaloQR: ((String, String?) async -> (SGZaloConnectionSummary?, String?))?
+    public var onPollZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
+    public var onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
+    public var onLogoutZalo: ((SGAccountKey) -> String?)?
+    public var onDeleteZaloAccount: ((SGAccountKey) -> String?)?
 
     public init(
         onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil,
@@ -254,6 +259,11 @@ public struct SGBusinessUIActions {
         onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
         onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))? = nil,
         onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))? = nil,
+        onBeginZaloQR: ((String, String?) async -> (SGZaloConnectionSummary?, String?))? = nil,
+        onPollZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))? = nil,
+        onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))? = nil,
+        onLogoutZalo: ((SGAccountKey) -> String?)? = nil,
+        onDeleteZaloAccount: ((SGAccountKey) -> String?)? = nil,
         onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
         self.onFlagsChanged = onFlagsChanged
@@ -277,6 +287,11 @@ public struct SGBusinessUIActions {
         self.onSelectFanpagePage = onSelectFanpagePage
         self.onDisconnectFanpage = onDisconnectFanpage
         self.onResolveJobIssue = onResolveJobIssue
+        self.onBeginZaloQR = onBeginZaloQR
+        self.onPollZaloQR = onPollZaloQR
+        self.onRestartZaloQR = onRestartZaloQR
+        self.onLogoutZalo = onLogoutZalo
+        self.onDeleteZaloAccount = onDeleteZaloAccount
     }
 }
 
@@ -343,7 +358,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount, onAccountEnabledChanged: actions.onAccountEnabledChanged)
+                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount, proxies: data.proxies, onAccountEnabledChanged: actions.onAccountEnabledChanged, actions: actions)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.crop.circle.badge.checkmark",
@@ -1007,12 +1022,22 @@ public struct SGAccountsView: View {
     @State private var accounts: [SGBusinessAccount]
     public let sentTodayByAccount: [String: Int]
     public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
+    public let proxies: [SGProxySummary]
+    public var actions: SGBusinessUIActions
     @State private var errorMessage: String?
+    @State private var newZaloName = ""
+    @State private var selectedProxyID: String?
+    @State private var qrSummary: SGZaloConnectionSummary?
+    @State private var isAddingZalo = false
+    @State private var confirmLogout: SGBusinessAccount?
+    @State private var confirmDelete: SGBusinessAccount?
 
-    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil) {
+    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], proxies: [SGProxySummary] = [], onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil, actions: SGBusinessUIActions = SGBusinessUIActions()) {
         _accounts = State(initialValue: accounts)
         self.sentTodayByAccount = sentTodayByAccount
+        self.proxies = proxies
         self.onAccountEnabledChanged = onAccountEnabledChanged
+        self.actions = actions
     }
 
     public var body: some View {
@@ -1025,6 +1050,19 @@ public struct SGAccountsView: View {
             if let errorMessage {
                 Section { SGErrorBanner(message: errorMessage) }
             }
+            Section("Thêm nick Zalo") {
+                TextField("Tên gợi nhớ của nick", text: $newZaloName)
+                Picker("Proxy của nick", selection: $selectedProxyID) {
+                    Text("Chọn proxy").tag(String?.none)
+                    ForEach(proxies.filter { $0.kind != "MTPROTO" }) { proxy in
+                        Text(proxy.isHealthy ? proxy.name : "\(proxy.name) (chưa kiểm tra/lỗi)").tag(String?.some(proxy.id))
+                    }
+                }
+                Button(isAddingZalo ? "Đang lấy mã QR…" : "Quét QR đăng nhập Zalo") { beginZalo() }
+                    .disabled(isAddingZalo)
+                Text("Nick Zalo bắt buộc proxy HTTP/SOCKS5 đang khoẻ; proxy lỗi thì không đăng nhập bằng IP thật.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
             Section("Tài khoản") {
                 if accounts.isEmpty {
                     SGEmptyState(systemImage: "person.crop.circle.badge.plus", title: "Chưa có tài khoản", message: "Kết nối Zalo/Facebook để nick xuất hiện tại đây.")
@@ -1035,6 +1073,13 @@ public struct SGAccountsView: View {
                                 account: accounts[index],
                                 sentToday: sentTodayByAccount[accounts[index].key.description] ?? 0
                             )
+                            if accounts[index].key.platform == .zalo {
+                                HStack {
+                                    Button("Đăng xuất phiên") { confirmLogout = accounts[index] }
+                                    Spacer()
+                                    Button("Xoá nick", role: .destructive) { confirmDelete = accounts[index] }
+                                }.font(.subheadline)
+                            }
                             if accounts[index].state == .active || accounts[index].state == .paused {
                                 Toggle("Cho nick hoạt động", isOn: accountBinding(index))
                             } else {
@@ -1049,6 +1094,50 @@ public struct SGAccountsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Tài khoản")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $qrSummary) { summary in
+            NavigationView {
+                SGZaloQRView(summary: summary, onPoll: actions.onPollZaloQR, onRestart: actions.onRestartZaloQR)
+            }.navigationViewStyle(.stack)
+        }
+        .confirmationDialog("Đăng xuất phiên Zalo?", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } })) {
+            Button("Đăng xuất và xoá phiên", role: .destructive) {
+                if let account = confirmLogout {
+                    errorMessage = actions.onLogoutZalo?(account.key) ?? "Chưa nối đăng xuất Zalo."
+                    if errorMessage == nil, let i = accounts.firstIndex(where: { $0.key == account.key }) { accounts[i].state = .needsLogin }
+                }
+                confirmLogout = nil
+            }
+            Button("Huỷ", role: .cancel) { confirmLogout = nil }
+        } message: { Text("Cookie và khoá phiên trên máy sẽ bị xoá. Lịch sử CRM vẫn giữ.") }
+        .confirmationDialog("Xoá nick Zalo?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+            Button("Xoá nick và phiên", role: .destructive) {
+                if let account = confirmDelete {
+                    errorMessage = actions.onDeleteZaloAccount?(account.key) ?? "Chưa nối xoá nick Zalo."
+                    if errorMessage == nil { accounts.removeAll { $0.key == account.key } }
+                }
+                confirmDelete = nil
+            }
+            Button("Huỷ", role: .cancel) { confirmDelete = nil }
+        } message: { Text("Nick, phiên đăng nhập và tác vụ đang chờ của nick sẽ bị xoá.") }
+    }
+
+    private func beginZalo() {
+        guard let onBeginZaloQR = actions.onBeginZaloQR else {
+            errorMessage = "Chưa nối đăng nhập Zalo."
+            return
+        }
+        guard selectedProxyID != nil else {
+            errorMessage = "Chọn proxy khoẻ cho nick trước khi quét QR."
+            return
+        }
+        isAddingZalo = true
+        errorMessage = nil
+        Task {
+            let (summary, error) = await onBeginZaloQR(newZaloName, selectedProxyID)
+            isAddingZalo = false
+            errorMessage = error
+            qrSummary = summary
+        }
     }
 
     private func accountBinding(_ index: Int) -> Binding<Bool> {

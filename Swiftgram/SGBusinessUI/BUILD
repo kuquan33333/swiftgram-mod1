@@ -12,6 +12,7 @@ swift_library(
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
         "//Swiftgram/SGAIEngine:SGAIEngine",
+        "//Swiftgram/SGUnifiedInbox:SGUnifiedInbox",
         "//Swiftgram/SGSwiftUI:SGSwiftUI",
         "//submodules/Display:Display",
         "//submodules/LegacyUI:LegacyUI",

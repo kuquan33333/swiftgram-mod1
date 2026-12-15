@@ -277,9 +277,9 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
     private func scrubConsentRecordsLocked(
         remove: ([SGConsentRecord]) -> [SGConsentRecord]
     ) throws {
-        guard let raw = try payloadsLocked(
-            "SELECT value FROM safety_state WHERE key=?", [.text("consent.records.v1")]),
-              let encoded = raw.first.flatMap({ $0 }),
+        let raw = try payloadsLocked(
+            "SELECT value FROM safety_state WHERE key=?", [.text("consent.records.v1")])
+        guard let encoded = raw.first.flatMap({ $0 }),
               let data = Data(base64Encoded: encoded),
               let records = try? JSONDecoder().decode([SGConsentRecord].self, from: data)
         else { return }
