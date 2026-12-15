@@ -94,6 +94,8 @@ final class SGBusinessToolsController: ViewController {
     private var aiOutput = ""
     private let publishHeading = UILabel()
     private let publishDestination = UITextField()
+    private let publishChooseChat = UIButton(type: .system)
+    private var selectedPublishPeer: (id: EnginePeer.Id, title: String)?
     private let publishText = UITextView()
     private let publishButton = UIButton(type: .system)
     private let contentUseDraft = UIButton(type: .system)
@@ -418,6 +420,7 @@ final class SGBusinessToolsController: ViewController {
         do { _ = try self.ledger().quiesceAccount() }
         catch { self.flagsStatus.text = self.text("TasksUnavailable") }
         self.clearPublishLookup()
+        self.selectedPublishPeer = nil
         self.publishDestination.text = nil
         self.publishText.text = ""
         self.publishStatus.text = nil
@@ -642,6 +645,8 @@ final class SGBusinessToolsController: ViewController {
         self.publishButton.titleLabel?.adjustsFontForContentSizeCategory = true
         self.publishButton.titleLabel?.numberOfLines = 0
         self.publishButton.addTarget(self, action: #selector(publishPost), for: .touchUpInside)
+        self.publishChooseChat.addTarget(self, action: #selector(choosePublishChat), for: .touchUpInside)
+        self.publishDestination.addTarget(self, action: #selector(publishDestinationEdited), for: .editingChanged)
         self.taskHeading.font = .preferredFont(forTextStyle: .headline)
         self.taskHeading.accessibilityTraits.insert(.header)
         self.taskStatus.numberOfLines = 0
@@ -3511,7 +3516,7 @@ final class SGBusinessToolsController: ViewController {
                 self.proxyTestResults.removeAll()
                 self.proxyStatusKey = nil
             }
-            if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.publishStatus.text = nil }
+            if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.clearPublishSelection(); self.publishStatus.text = nil }
             if module == .story { self.mediaSelectionID = nil; self.clearStoryTargetLookup() }
             if module == .crm {
                 self.closeCRM()
@@ -3532,6 +3537,7 @@ final class SGBusinessToolsController: ViewController {
         self.clearRuleReview()
         self.stopProviderRequests()
         self.clearPublishLookup()
+        self.clearPublishSelection()
         self.clearGroupWorkspace()
         self.campaignDisposable?.dispose()
         self.campaignDisposable = nil
@@ -3750,6 +3756,9 @@ final class SGBusinessToolsController: ViewController {
         self.publishStatus.textColor = theme.list.itemSecondaryTextColor
         self.publishStatus.isHidden = self.publishStatus.text == nil
         self.publishButton.tintColor = theme.list.itemAccentColor
+        self.publishChooseChat.setTitle(self.text("PublishChooseChat"), for: .normal)
+        self.publishChooseChat.tintColor = theme.list.itemAccentColor
+        self.publishChooseChat.isEnabled = self.moduleEnabled(.content) && self.publishLookupID == nil
         self.publishButton.setTitle(self.text("PublishOpenNative"), for: .normal)
         self.publishButton.isEnabled = self.moduleEnabled(.content) && self.publishLookupID == nil
         self.publishDestination.isEnabled = self.moduleEnabled(.content) && self.publishLookupID == nil
@@ -4125,56 +4134,92 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
-    /// Open one existing native chat, optionally transferring text after explicit review.
-    /// This never enqueues or schedules a message.
-    @objc private func publishPost() {
-        guard self.moduleEnabled(.content) else { return }
-        let destination = (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !destination.contains(","), case .username(let name) = GroupLink.parse(destination) else {
-            self.publishStatus.text = self.text("PublishSingleDestination")
-            self.updateAccountTools()
-            return
+    private func clearPublishSelection() {
+        if self.selectedPublishPeer != nil {
+            self.selectedPublishPeer = nil
+            self.publishDestination.text = nil
         }
-        let reviewedText = self.publishText.text ?? ""
-        guard reviewedText.utf8.count <= 65536 else { self.publishStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return }
-        self.clearPublishLookup()
-        let requestID = UUID()
-        self.publishLookupID = requestID
-        self.publishStatus.text = self.text("GroupChecking")
-        self.updateAccountTools()
-        self.publishLookupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-            |> deliverOnMainQueue).start(next: { [weak self] result in
-            guard let self, self.publishLookupID == requestID, case .result(let peer) = result else { return }
-            self.clearPublishLookup()
-            guard self.moduleEnabled(.content),
-                  (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == destination,
-                  (self.publishText.text ?? "") == reviewedText,
-                  let selected = self.selectedModule, self.screens.indices.contains(selected),
-                  self.screens[selected].module == .content else {
+    }
+
+    @objc private func publishDestinationEdited() {
+        self.selectedPublishPeer = nil
+    }
+
+    private func contentPublishIsActive() -> Bool {
+        guard let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == .content else { return false }
+        return self.moduleEnabled(.content)
+    }
+
+    /// Native peer picker supports existing private groups and channels without
+    /// usernames. Only one explicitly selected member chat may be reviewed.
+    @objc private func choosePublishChat() {
+        guard self.contentPublishIsActive(), self.publishLookupID == nil else { return }
+        let picker = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
+            context: self.context, filter: [.onlyWriteable, .onlyGroupsAndChannels, .excludeSecretChats, .doNotSearchMessages],
+            hasContactSelector: false, hasGlobalSearch: false, title: self.text("PublishChooseChat")))
+        picker.peerSelected = { [weak self, weak picker] peer, _ in
+            guard let self, self.contentPublishIsActive(), self.publishLookupID == nil else { picker?.dismiss(); return }
+            guard self.groupIsMember(peer) else {
+                self.publishStatus.text = self.text("PublishMembershipRequired")
+                picker?.dismiss()
                 self.updateAccountTools()
                 return
             }
+            self.selectedPublishPeer = (peer.id, peer.debugDisplayTitle)
+            self.publishDestination.text = peer.debugDisplayTitle
+            self.publishStatus.text = self.text("PublishNativeReview")
+            picker?.dismiss()
+            self.updateAccountTools()
+        }
+        self.push(picker)
+    }
+
+    /// Open a native chat or its scheduled messages after an explicit review.
+    /// Local drafts never become scheduled messages merely by opening this screen.
+    @objc private func publishPost() {
+        guard self.contentPublishIsActive(), self.publishLookupID == nil else { return }
+        let destination = (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let reviewedText = self.publishText.text ?? ""
+        guard reviewedText.utf8.count <= 65536 else { self.publishStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return }
+        let selectedID = self.selectedPublishPeer.flatMap { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == destination ? $0.id : nil }
+        var publicName: String?
+        if selectedID == nil {
+            guard !destination.contains(","), case .username(let name) = GroupLink.parse(destination) else {
+                self.publishStatus.text = self.text("PublishSingleDestination")
+                self.updateAccountTools()
+                return
+            }
+            publicName = name
+        }
+        self.clearPublishLookup()
+        let requestID = UUID()
+        let disposable = MetaDisposable()
+        self.publishLookupID = requestID
+        self.publishLookupDisposable = disposable
+        self.publishStatus.text = self.text("GroupChecking")
+        self.updateAccountTools()
+        let resolved: (EnginePeer?) -> Void = { [weak self] peer in
+            guard let self, self.publishLookupID == requestID else { return }
+            self.clearPublishLookup()
+            guard self.contentPublishIsActive(),
+                  (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == destination,
+                  self.selectedPublishPeer?.id == selectedID,
+                  (self.publishText.text ?? "") == reviewedText else { self.updateAccountTools(); return }
             guard let peer else {
                 self.publishStatus.text = self.text("GroupNotFound")
                 self.updateAccountTools()
                 return
             }
-            let member: Bool
-            switch peer {
-            case let .channel(channel): member = channel.participationStatus == .member
-            case let .legacyGroup(group): member = group.membership == .Member && !group.flags.contains(.deactivated)
-            default: member = false
-            }
-            guard member else {
+            guard self.groupIsMember(peer), selectedID == nil || selectedID == peer.id else {
                 self.publishStatus.text = self.text("PublishMembershipRequired")
                 self.updateAccountTools()
                 return
             }
-            let openChat: (Bool) -> Void = { [weak self] transfer in
-                guard let self, self.moduleEnabled(.content),
-                      let selected = self.selectedModule, self.screens.indices.contains(selected),
-                      self.screens[selected].module == .content,
+            let openChat: (Bool, Bool) -> Void = { [weak self] transfer, scheduled in
+                guard let self, self.contentPublishIsActive(), self.publishLookupID == nil,
                       (self.publishDestination.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == destination,
+                      self.selectedPublishPeer?.id == selectedID,
                       (self.publishText.text ?? "") == reviewedText else { return }
                 if transfer {
                     guard let root = self.context.sharedContext.mainWindow?.viewController as? TelegramRootController else {
@@ -4185,6 +4230,9 @@ final class SGBusinessToolsController: ViewController {
                     self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
                         navigationController: root, context: self.context, chatLocation: .peer(peer),
                         updateTextInputState: ChatTextInputState(inputText: NSAttributedString(string: reviewedText))))
+                } else if scheduled {
+                    let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: .scheduledMessages, botStart: nil, mode: .standard(.default), params: nil)
+                    self.push(chat)
                 } else {
                     let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                     self.present(chat, in: .window(.root))
@@ -4194,17 +4242,26 @@ final class SGBusinessToolsController: ViewController {
             }
             self.publishStatus.text = self.text("PublishNativeReview")
             self.updateAccountTools()
-            if reviewedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                openChat(false)
-                return
-            }
             let alert = UIAlertController(title: self.text("PublishTransferTitle"),
                 message: peer.debugDisplayTitle + "\n\n" + self.text("PublishTransferNote"), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
-            alert.addAction(UIAlertAction(title: self.text("PublishOpenWithoutText"), style: .default) { _ in openChat(false) })
-            alert.addAction(UIAlertAction(title: self.text("PublishTransfer"), style: .default) { _ in openChat(true) })
+            alert.addAction(UIAlertAction(title: self.text("PublishOpenWithoutText"), style: .default) { _ in openChat(false, false) })
+            alert.addAction(UIAlertAction(title: self.text("PublishOpenScheduled"), style: .default) { _ in openChat(false, true) })
+            if !reviewedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                alert.addAction(UIAlertAction(title: self.text("PublishTransfer"), style: .default) { _ in openChat(true, false) })
+            }
             self.present(alert, animated: true)
-        })
+        }
+        if let selectedID {
+            disposable.set((self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: selectedID))
+                |> take(1)
+                |> deliverOnMainQueue).start(next: resolved))
+        } else if let publicName {
+            disposable.set((self.context.engine.peers.resolvePeerByName(name: publicName, referrer: nil)
+                |> deliverOnMainQueue).start(next: { result in
+                if case .result(let peer) = result { resolved(peer) }
+            }))
+        }
     }
 
     private func groupIsMember(_ peer: EnginePeer) -> Bool {
@@ -4653,7 +4710,7 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishChooseChat, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
