@@ -99,6 +99,18 @@ final class SGBusinessToolsController: ViewController {
     private var purgeArmed = false
     private let inboxHeading = UILabel()
     private let inboxSync = UIButton(type: .system)
+    private let inboxFilterButton = UIButton(type: .system)
+    private let inboxPrevious = UIButton(type: .system)
+    private let inboxNext = UIButton(type: .system)
+    private let inboxScope = UILabel()
+    private let quickReplyPicker = UIButton(type: .system)
+    private let quickReplyCopy = UIButton(type: .system)
+    private var inboxRequestID: UUID?
+    private var inboxEntries: [InboxEntry] = []
+    private var inboxNames: [Int64: String] = [:]
+    private var inboxReplies: [QuickReply] = []
+    private var inboxFilter: InboxStatus?
+    private var inboxPage = 0
     private let inboxStack = UIStackView()
     private let inboxStatus = UILabel()
     private let groupTitle = UITextField()
@@ -349,6 +361,7 @@ final class SGBusinessToolsController: ViewController {
         for view in self.storyRows.arrangedSubviews { self.storyRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.storyStatus.text = nil
         self.clearTaskReview()
+        self.clearInboxView()
         self.state = .disabled
         if self.isNodeLoaded {
             self.closeCRM()
@@ -693,6 +706,14 @@ final class SGBusinessToolsController: ViewController {
         }
         self.backupPreview.addTarget(self, action: #selector(previewBackup), for: .touchUpInside)
         self.quickReplySave.addTarget(self, action: #selector(saveQuickReply), for: .touchUpInside)
+        self.inboxPrevious.addTarget(self, action: #selector(previousInboxPage), for: .touchUpInside)
+        self.inboxNext.addTarget(self, action: #selector(nextInboxPage), for: .touchUpInside)
+        self.quickReplyCopy.addTarget(self, action: #selector(copyQuickReply), for: .touchUpInside)
+        self.inboxScope.numberOfLines = 0
+        self.inboxScope.font = .preferredFont(forTextStyle: .footnote)
+        self.inboxScope.adjustsFontForContentSizeCategory = true
+        self.inboxFilterButton.showsMenuAsPrimaryAction = true
+        self.quickReplyPicker.showsMenuAsPrimaryAction = true
         self.dashboardNav.axis = .vertical
         self.dashboardNav.spacing = 8
         let groupStarts = [0: "WorkspaceGroupCustomers", 4: "WorkspaceGroupOperations", 9: "WorkspaceGroupAutomation", 12: "WorkspaceGroupSystem"]
@@ -1816,16 +1837,24 @@ final class SGBusinessToolsController: ViewController {
         self.present(picker, in: .window(.root))
     }
     @objc private func saveQuickReply() {
-        guard self.moduleEnabled(.inbox) else { self.inboxStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
-        let title = (self.quickReplyTitle.text ?? "").trimmingCharacters(in: .whitespaces)
-        let text = (self.quickReplyText.text ?? "").trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, !text.isEmpty else { self.inboxStatus.text = self.text("RuleInvalid"); self.updateAccountTools(); return }
-        do {
-            try self.inboxStore().saveQuickReply(QuickReply(title: title, text: text))
-            let count = try self.inboxStore().quickReplies().count
-            self.inboxStatus.text = self.text("QuickReplySaved") + ": " + String(count)
-        } catch { self.inboxStatus.text = self.text("TasksUnavailable") }
-        self.updateAccountTools()
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+        let title = (self.quickReplyTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = (self.quickReplyText.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !body.isEmpty else {
+            self.setInboxStatus(self.text("RuleInvalid")); return
+        }
+        let reply = QuickReply(title: title, text: body)
+        self.runInboxOperation(successKey: "QuickReplySaved") { store, _ in
+            try store.saveQuickReply(reply)
+        }
+    }
+
+    @objc private func copyQuickReply() {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil,
+              let value = self.quickReplyText.text, !value.isEmpty else { return }
+        // Explicit user action only; never enqueue a message from this control.
+        UIPasteboard.general.string = value
+        self.setInboxStatus(self.text("InboxQuickReplyCopied"))
     }
 
     /// Foreground coordinator: real incoming messages from the native
@@ -1893,79 +1922,209 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
-    @objc private func syncInbox() {
-        guard self.moduleEnabled(.inbox) else {
-            self.inboxStatus.text = self.text("ModuleOff")
-            self.updateAccountTools()
-            return
+    private func setInboxStatus(_ value: String) {
+        self.inboxStatus.text = value
+        self.inboxStatus.isHidden = false
+    }
+
+    private func clearInboxView() {
+        self.inboxRequestID = nil
+        self.inboxEntries.removeAll()
+        self.inboxNames.removeAll()
+        self.inboxReplies.removeAll()
+        self.inboxFilter = nil
+        self.inboxPage = 0
+        self.quickReplyTitle.text = nil
+        self.quickReplyText.text = nil
+        self.quickReplyPicker.menu = nil
+        self.inboxFilterButton.menu = nil
+        self.inboxStatus.text = nil
+        self.inboxStatus.isHidden = true
+        for view in self.inboxStack.arrangedSubviews {
+            self.inboxStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
         }
+    }
+
+    /// Only local storage work here. Account invalidation and persistent flags
+    /// are rechecked before the operation. UI state is updated on the main queue.
+    private func runInboxOperation(successKey: String? = nil, _ operation: @escaping (InboxStore, [CRMCustomer]) throws -> Void) {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+        guard let inbox = try? self.inboxStore(), let crm = try? self.crmStore(),
+              let flags = try? self.flagsStore() else {
+            self.setInboxStatus(self.text("InboxRefreshError")); return
+        }
+        let request = UUID()
         let accountID = self.accountID
+        let gate = self.accountGate
+        self.inboxRequestID = request
+        self.setInboxStatus(self.text("InboxLoading"))
+        self.updateInboxControls()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var entries: [InboxEntry] = []
-            var names: [Int64: String] = [:]
-            do {
-                guard let self else { return }
-                let customers = try self.crmStore().customers()
-                let store = try self.inboxStore()
-                for customer in customers {
-                    if let peerID = customer.peerID {
-                        _ = try store.linkCustomer(peerID: peerID, customerID: customer.id)
-                        names[peerID] = customer.name
+            let result = Result { () throws -> ([InboxEntry], [Int64: String], [QuickReply]) in
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.inbox) else { throw CRMError.invalid }
+                    let customers = try crm.customers()
+                    try operation(inbox, customers)
+                    var names: [Int64: String] = [:]
+                    for customer in customers {
+                        if let peer = customer.peerID { names[peer] = customer.name }
                     }
+                    return (try inbox.entries(), names, try inbox.quickReplies())
                 }
-                entries = try store.entries()
-                _ = accountID
-            } catch { entries = [] }
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.toolsActive else { return }
-                for view in self.inboxStack.arrangedSubviews { self.inboxStack.removeArrangedSubview(view); view.removeFromSuperview() }
-                if entries.isEmpty {
-                    self.inboxStatus.text = self.text("InboxEmpty")
-                } else {
-                    self.inboxStatus.text = self.text("InboxCount") + ": " + String(entries.count)
-                    for entry in entries.prefix(30) {
-                        let button = UIButton(type: .system)
-                        let title = (names[entry.peerID] ?? String(entry.peerID)) + " · " + entry.status.rawValue
-                        button.setTitle(title, for: .normal)
-                        button.contentHorizontalAlignment = .leading
-                        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                        button.titleLabel?.numberOfLines = 0
-                        button.addAction(UIAction { [weak self] _ in
-                            guard let self, self.toolsActive else { return }
-                            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(entry.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
-                            self.present(chat, in: .window(.root))
-                        }, for: .touchUpInside)
-                        self.inboxStack.addArrangedSubview(button)
-                        let cycle = UIButton(type: .system)
-                        cycle.setTitle(self.text("InboxCycle"), for: .normal)
-                        cycle.contentHorizontalAlignment = .leading
-                        cycle.addAction(UIAction { [weak self] _ in
-                            guard let self else { return }
-                            let next: InboxStatus = entry.status == .unanswered ? .inProgress : (entry.status == .inProgress ? .done : .unanswered)
-                            _ = try? self.inboxStore().update(id: entry.id, revision: entry.revision, status: next)
-                            self.syncInbox()
-                        }, for: .touchUpInside)
-                        self.inboxStack.addArrangedSubview(cycle)
-                    }
+                guard let self, self.inboxRequestID == request else { return }
+                self.inboxRequestID = nil
+                guard self.moduleEnabled(.inbox) else {
+                    self.clearInboxView()
+                    self.updateInboxControls()
+                    return
                 }
-                self.updateAccountTools()
+                switch result {
+                case let .success((entries, names, replies)):
+                    self.inboxEntries = entries
+                    self.inboxNames = names
+                    self.inboxReplies = replies
+                    self.renderInbox()
+                    if let successKey { self.setInboxStatus(self.text(successKey)) }
+                case .failure:
+                    self.setInboxStatus(self.text("InboxRefreshError"))
+                }
+                self.updateInboxControls()
             }
         }
     }
 
-    @objc private func createWelcomeRule() {
-        guard self.moduleEnabled(.automation) else { return }
-        do {
-            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsAutomation-v1", isDirectory: true)
-            var rule = AutomationRule(accountID: self.accountID, name: self.text("AutomationRuleName"), trigger: .welcome)
-            rule.replyText = self.text("AutomationWelcomeText")
-            rule.enabled = false
-            try AutomationStore(directory: directory, accountID: self.accountID).saveRule(rule)
-            self.automationStatus.text = self.text("AutomationCreated")
-        } catch {
-            self.automationStatus.text = self.text("TasksUnavailable")
+    @objc private func syncInbox() {
+        self.runInboxOperation { store, customers in
+            try store.syncCustomers(customers)
         }
-        self.updateAccountTools()
+    }
+
+    private func inboxStatusTitle(_ status: InboxStatus) -> String {
+        switch status {
+        case .unanswered: return self.text("InboxUnanswered")
+        case .inProgress: return self.text("InboxInProgress")
+        case .done: return self.text("InboxDone")
+        }
+    }
+
+    private func selectInboxFilter(_ filter: InboxStatus?) {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+        self.inboxFilter = filter
+        self.inboxPage = 0
+        self.renderInbox()
+        self.updateInboxControls()
+    }
+
+    @objc private func previousInboxPage() {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil, self.inboxPage > 0 else { return }
+        self.inboxPage -= 1
+        self.renderInbox()
+        self.updateInboxControls()
+    }
+
+    @objc private func nextInboxPage() {
+        guard self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+        self.inboxPage += 1
+        self.renderInbox()
+        self.updateInboxControls()
+    }
+
+    private func updateInboxControls() {
+        let enabled = self.moduleEnabled(.inbox) && self.inboxRequestID == nil
+        let theme = self.presentationData.theme
+        self.inboxScope.text = self.text("InboxLocalScope")
+        self.inboxScope.textColor = theme.list.itemSecondaryTextColor
+        for (button, title) in [(self.inboxFilterButton, self.inboxFilter.map { self.inboxStatusTitle($0) } ?? self.text("InboxFilterAll")),
+                                (self.inboxPrevious, self.text("InboxPrevious")),
+                                (self.inboxNext, self.text("InboxNext")),
+                                (self.quickReplyPicker, self.text("InboxQuickReplies")),
+                                (self.quickReplyCopy, self.text("InboxQuickReplyCopy"))] {
+            button.setTitle(title, for: .normal)
+            button.tintColor = theme.list.itemAccentColor
+            button.isEnabled = enabled
+        }
+        self.inboxSync.isEnabled = enabled
+        self.quickReplySave.isEnabled = enabled
+        self.quickReplyTitle.isEnabled = enabled
+        self.quickReplyText.isEnabled = enabled
+        self.inboxStack.isUserInteractionEnabled = enabled
+        let count = self.inboxEntries.filter { self.inboxFilter == nil || $0.status == self.inboxFilter }.count
+        self.inboxPrevious.isHidden = self.inboxPage == 0
+        self.inboxNext.isHidden = (self.inboxPage + 1) * 30 >= count
+        self.quickReplyPicker.isEnabled = enabled && !self.inboxReplies.isEmpty
+        guard enabled else { return }
+        let all = UIAction(title: self.text("InboxFilterAll"), state: self.inboxFilter == nil ? .on : .off) { [weak self] _ in
+            self?.selectInboxFilter(nil)
+        }
+        self.inboxFilterButton.menu = UIMenu(children: [all] + InboxStatus.allCases.map { status in
+            UIAction(title: self.inboxStatusTitle(status), state: self.inboxFilter == status ? .on : .off) { [weak self] _ in
+                self?.selectInboxFilter(status)
+            }
+        })
+        self.quickReplyPicker.menu = UIMenu(children: self.inboxReplies.map { reply in
+            UIAction(title: reply.title) { [weak self] _ in
+                guard let self, self.moduleEnabled(.inbox), self.inboxRequestID == nil else { return }
+                self.quickReplyTitle.text = reply.title
+                self.quickReplyText.text = reply.text
+            }
+        })
+    }
+
+    private func renderInbox() {
+        for view in self.inboxStack.arrangedSubviews {
+            self.inboxStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let filtered = self.inboxEntries.filter { self.inboxFilter == nil || $0.status == self.inboxFilter }
+        self.inboxPage = min(max(0, self.inboxPage), max(0, (filtered.count - 1) / 30))
+        let start = min(self.inboxPage * 30, filtered.count)
+        let end = min(start + 30, filtered.count)
+        let theme = self.presentationData.theme
+        if filtered.isEmpty {
+            self.setInboxStatus(self.text("InboxEmpty"))
+            return
+        }
+        self.setInboxStatus(self.text("InboxCount") + ": " + String(filtered.count) + " · " + self.text("InboxPage") + " " + String(self.inboxPage + 1))
+        for entry in filtered[start..<end] {
+            let button = UIButton(type: .system)
+            button.setTitle((self.inboxNames[entry.peerID] ?? String(entry.peerID)) + " · " + self.inboxStatusTitle(entry.status), for: .normal)
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = theme.list.itemAccentColor
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.moduleEnabled(.inbox), entry.accountID == self.accountID else { return }
+                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(entry.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                self.present(chat, in: .window(.root))
+            }, for: .touchUpInside)
+            let change = UIButton(type: .system)
+            change.setTitle(self.text("InboxStatusChange"), for: .normal)
+            change.contentHorizontalAlignment = .leading
+            change.tintColor = theme.list.itemAccentColor
+            change.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+            change.titleLabel?.adjustsFontForContentSizeCategory = true
+            change.menu = UIMenu(children: InboxStatus.allCases.map { status in
+                UIAction(title: self.inboxStatusTitle(status), state: entry.status == status ? .on : .off) { [weak self] _ in
+                    guard let self, entry.accountID == self.accountID, status != entry.status else { return }
+                    self.runInboxOperation { store, _ in
+                        _ = try store.update(id: entry.id, revision: entry.revision, status: status)
+                    }
+                }
+            })
+            change.showsMenuAsPrimaryAction = true
+            let card = UIStackView(arrangedSubviews: [button, change])
+            card.axis = .vertical
+            card.spacing = 4
+            card.isLayoutMarginsRelativeArrangement = true
+            card.layoutMargins = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+            card.backgroundColor = theme.list.itemPrimaryTextColor.withAlphaComponent(0.045)
+            card.layer.cornerRadius = 10
+            self.inboxStack.addArrangedSubview(card)
+        }
     }
 
     private func clearTaskReview() {
@@ -2105,6 +2264,7 @@ final class SGBusinessToolsController: ViewController {
         if sender.isOn { self.flags.enabledModules.insert(module) }
         else {
             self.flags.enabledModules.remove(module)
+            if module == .inbox { self.clearInboxView() }
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
             if module == .proxy {
@@ -2139,6 +2299,7 @@ final class SGBusinessToolsController: ViewController {
         self.pendingProxySummary = nil
         self.proxyTestResults.removeAll()
         self.proxyStatusKey = nil
+        self.clearInboxView()
         self.clearTaskReview()
     }
     @objc private func activateKillSwitch() {
@@ -2253,6 +2414,7 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.content) { self.clearPublishLookup(); self.publishStatus.text = nil }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
+        if !self.moduleEnabled(.inbox), self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
@@ -2359,7 +2521,7 @@ final class SGBusinessToolsController: ViewController {
         self.inboxStatus.isHidden = self.inboxStatus.text == nil
         self.inboxSync.tintColor = theme.list.itemAccentColor
         self.inboxSync.setTitle(self.text("InboxSync"), for: .normal)
-        self.inboxSync.isEnabled = self.moduleEnabled(.inbox)
+        self.inboxSync.isEnabled = self.moduleEnabled(.inbox) && self.inboxRequestID == nil
         self.contentHeading.text = self.text("Content")
         self.contentHeading.textColor = theme.list.itemPrimaryTextColor
         self.contentTitle.placeholder = self.text("ContentTitle")
@@ -2451,7 +2613,8 @@ final class SGBusinessToolsController: ViewController {
         for field in [self.quickReplyTitle, self.quickReplyText] { field.isEnabled = self.moduleEnabled(.inbox) }
         self.quickReplySave.tintColor = theme.list.itemAccentColor
         self.quickReplySave.setTitle(self.text("QuickReplySave"), for: .normal)
-        self.quickReplySave.isEnabled = self.moduleEnabled(.inbox)
+        self.quickReplySave.isEnabled = self.moduleEnabled(.inbox) && self.inboxRequestID == nil
+        self.updateInboxControls()
         self.backupPreview.tintColor = theme.list.itemAccentColor
         self.backupPreview.setTitle(self.text("BackupPreview"), for: .normal)
         self.backupPreview.isEnabled = self.moduleEnabled(.account)
@@ -2979,7 +3142,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
-            [self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
+            [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
@@ -3012,6 +3175,9 @@ final class SGBusinessToolsController: ViewController {
         self.updateWorkspacePresentation()
         self.updateAccountRows()
         self.openCRMIfVisible()
+        if let selected, self.screens[selected].module == .inbox, self.moduleEnabled(.inbox) {
+            self.runInboxOperation { _, _ in }
+        }
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
     }
