@@ -910,3 +910,9 @@
 "BusinessTools.InboxOverviewOpenChatNote" = "Telegram will switch to the selected signed-in account and open this conversation. No message is sent.";
 "BusinessTools.InboxOverviewOpenChatAction" = "Switch and open chat";
 "BusinessTools.BackupPreviewOnly" = "Preview only (first 20 entries). No files extracted or restored.";
+"BusinessTools.MediaReview" = "Review attached files";
+"BusinessTools.MediaReviewNote" = "Preview locally or explicitly share the selected files with an app or Files. Nothing is sent automatically.";
+"BusinessTools.MediaPreviewNative" = "Preview files";
+"BusinessTools.MediaShareNative" = "Share files…";
+"BusinessTools.MediaPreviewUnavailable" = "One or more files are missing or cannot be previewed. Re-select the attachments if necessary.";
+"BusinessTools.MediaPreviewPartial" = "Only supported files are shown in the native preview.";
