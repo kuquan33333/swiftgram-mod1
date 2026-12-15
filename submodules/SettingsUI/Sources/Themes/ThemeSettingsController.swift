@@ -23,6 +23,7 @@ import ThemeAccentColorScreen
 import WallpaperGridScreen
 import PeerNameColorItem
 import DeviceModel
+import SGStrings
 
 private final class ThemeSettingsControllerArguments {
     let context: AccountContext
@@ -537,7 +538,8 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
     
     let availableAppIcons: Signal<[PresentationAppIcon], NoError> = .single(appIcons)
     let currentAppIconName = ValuePromise<String?>()
-    currentAppIconName.set(currentAppIcon?.name ?? "Blue")
+    currentAppIconName.set(currentAppIcon?.name ?? appIcons.first(where: { $0.isDefault })?.name)
+    var changingAppIcon = false
     
     let cloudThemes = Promise<[TelegramTheme]>()
     let updatedCloudThemes = context.engine.themes.themes(accountManager: context.sharedContext.accountManager)
@@ -620,6 +622,7 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
             return current.withUpdatedShowNextMediaOnTap(value)
         }).start()
     }, selectAppIcon: { icon in
+        guard !changingAppIcon, !icon.name.isEmpty else { return }
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
         |> deliverOnMainQueue).start(next: { peer in
             let isPremium = peer?.isPremium ?? false
@@ -641,8 +644,25 @@ public func themeSettingsController(context: AccountContext, focusOnItemTag: The
                     presentControllerImpl?(context.sharedContext.makeSGUpdateIOSController(), nil)
                 }
             } else {
-                currentAppIconName.set(icon.name)
-                context.sharedContext.applicationBindings.requestSetAlternateIconName(icon.isDefault ? nil : icon.name, { _ in
+                guard !changingAppIcon else { return }
+                let bindings = context.sharedContext.applicationBindings
+                let requestedName = icon.isDefault ? nil : icon.name
+                if bindings.getAlternateIconName() == requestedName { return }
+                changingAppIcon = true
+                bindings.requestSetAlternateIconName(requestedName, { success in
+                    DispatchQueue.main.async {
+                        changingAppIcon = false
+                        // Read back UIKit's actual value; never show a false selection.
+                        let actualName = bindings.getAlternateIconName()
+                        currentAppIconName.set(actualName ?? appIcons.first(where: { $0.isDefault })?.name)
+                        if !success || actualName != requestedName {
+                            let data = context.sharedContext.currentPresentationData.with { $0 }
+                            let alert = textAlertController(context: context, title: nil,
+                                text: "Settings.AppIcon.ChangeFailed".i18n(data.strings.baseLanguageCode),
+                                actions: [TextAlertAction(type: .defaultAction, title: data.strings.Common_OK, action: {})])
+                            presentControllerImpl?(alert, nil)
+                        }
+                    }
                 })
             }
         })

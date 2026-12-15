@@ -1081,7 +1081,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 }
                 //
                 
-                return icons
+                return icons.filter { !$0.name.isEmpty }
             } else {
                 return []
             }
@@ -1092,12 +1092,31 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return nil
             }
         }, requestSetAlternateIconName: { name, completion in
-            application.setAlternateIconName(name, completionHandler: { error in
-                if let error = error {
-                   Logger.shared.log("App \(self.episodeId)", "failed to set alternate icon with error \(error.localizedDescription)")
+            DispatchQueue.main.async {
+                guard application.supportsAlternateIcons else {
+                    Logger.shared.log("App \(self.episodeId)", "Alternate icons are not supported by the installed app")
+                    completion(false)
+                    return
                 }
-                completion(error == nil)
-            })
+                if let name = name {
+                    let iconsKey = UIDevice.current.userInterfaceIdiom == .pad ? "CFBundleIcons~ipad" : "CFBundleIcons"
+                    let icons = Bundle.main.object(forInfoDictionaryKey: iconsKey) as? [String: Any]
+                    let alternate = icons?["CFBundleAlternateIcons"] as? [String: Any]
+                    guard alternate?[name] != nil else {
+                        Logger.shared.log("App \(self.episodeId)", "Alternate icon missing from installed Info.plist: \(name)")
+                        completion(false)
+                        return
+                    }
+                }
+                application.setAlternateIconName(name, completionHandler: { error in
+                    if let error = error as NSError? {
+                        Logger.shared.log("App \(self.episodeId)", "Alternate icon change failed: \(error.domain) (\(error.code))")
+                    }
+                    DispatchQueue.main.async {
+                        completion(error == nil)
+                    }
+                })
+            }
         }, forceOrientation: { orientation in
             let value = orientation.rawValue
             if #available(iOSApplicationExtension 16.0, iOS 16.0, *) {

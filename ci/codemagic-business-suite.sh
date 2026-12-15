@@ -99,6 +99,7 @@ PY
       --buildNumber="$BUILD_NUMBER" \
       --outputBuildArtifactsPath=build/artifacts 2>&1 | tee ci-logs/build.log
     test -s build/artifacts/Swiftgram.ipa
+    python3 ci/verify-ipa-icons.py build/artifacts/Swiftgram.ipa 2>&1 | tee ci-logs/icons.log
     if [[ -d build/artifacts/DSYMs && -n "$(ls -A build/artifacts/DSYMs)" ]]; then
       (cd build/artifacts && zip -qr Swiftgram.DSYMs.zip DSYMs)
     fi
