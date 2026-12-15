@@ -132,6 +132,16 @@ final class SGBusinessToolsController: ViewController {
     private let inboxOverviewClose = UIButton(type: .system)
     private let inboxOverviewStatus = UILabel()
     private let inboxOverviewRows = UIStackView()
+    private let inboxOverviewScopeButton = UIButton(type: .system)
+    private let inboxOverviewFilterButton = UIButton(type: .system)
+    private let inboxOverviewPrevious = UIButton(type: .system)
+    private let inboxOverviewNext = UIButton(type: .system)
+    private let inboxOverviewConversations = UIStackView()
+    private let inboxOverviewPageLabel = UILabel()
+    private var inboxOverviewItems: [InboxOverviewItem] = []
+    private var inboxOverviewScopeID: Int64?
+    private var inboxOverviewFilter: InboxStatus?
+    private var inboxOverviewPage = 0
     private var inboxOverviewRequest: UUID?
     private var inboxOverviewAccountIDs: Set<Int64> = []
     private var inboxOverviewVisible = false
@@ -670,6 +680,15 @@ final class SGBusinessToolsController: ViewController {
         self.inboxSync.addTarget(self, action: #selector(syncInbox), for: .touchUpInside)
         self.inboxOverview.addTarget(self, action: #selector(loadInboxOverview), for: .touchUpInside)
         self.inboxOverviewClose.addTarget(self, action: #selector(closeInboxOverview), for: .touchUpInside)
+        self.inboxOverviewScopeButton.showsMenuAsPrimaryAction = true
+        self.inboxOverviewFilterButton.showsMenuAsPrimaryAction = true
+        self.inboxOverviewPrevious.addTarget(self, action: #selector(previousOverviewPage), for: .touchUpInside)
+        self.inboxOverviewNext.addTarget(self, action: #selector(nextOverviewPage), for: .touchUpInside)
+        self.inboxOverviewConversations.axis = .vertical
+        self.inboxOverviewConversations.spacing = 8
+        self.inboxOverviewPageLabel.font = .preferredFont(forTextStyle: .footnote)
+        self.inboxOverviewPageLabel.adjustsFontForContentSizeCategory = true
+        self.inboxOverviewPageLabel.numberOfLines = 0
         self.inboxOverviewRows.axis = .vertical
         self.inboxOverviewRows.spacing = 8
         self.inboxOverviewRows.isHidden = true
@@ -2605,11 +2624,25 @@ final class SGBusinessToolsController: ViewController {
         let id: Int64
         let name: String
         let counts: (total: Int, unanswered: Int, inProgress: Int, done: Int)?
+        let conversations: [InboxOverviewConversation]
     }
 
     private func clearInboxOverview() {
         self.inboxOverviewRequest = nil
         self.inboxOverviewAccountIDs.removeAll()
+        self.inboxOverviewItems.removeAll()
+        self.inboxOverviewScopeID = nil
+        self.inboxOverviewFilter = nil
+        self.inboxOverviewPage = 0
+        self.inboxOverviewScopeButton.menu = nil
+        self.inboxOverviewFilterButton.menu = nil
+        for view in self.inboxOverviewConversations.arrangedSubviews {
+            self.inboxOverviewConversations.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+        self.inboxOverviewPageLabel.text = nil
+        for view in [self.inboxOverviewScopeButton as UIView, self.inboxOverviewFilterButton, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxOverviewConversations, self.inboxOverviewPageLabel] {
+            view.isHidden = true
+        }
         self.inboxOverviewVisible = false
         self.inboxOverviewStatus.text = nil
         self.inboxOverviewStatus.isHidden = true
@@ -2647,11 +2680,12 @@ final class SGBusinessToolsController: ViewController {
                 let directory = base.appendingPathComponent("SGToolsInbox-v1", isDirectory: true)
                 for (id, name) in accounts {
                     guard gate.allows(accountID: accountID), flags.isEnabled(.inbox) else { break }
-                    let counts = try? gate.withLocalAccess(accountID: accountID) {
+                    let snapshot = try? gate.withLocalAccess(accountID: accountID) {
                         guard flags.isEnabled(.inbox) else { throw CRMError.invalid }
-                        return try InboxStore(directory: directory, accountID: id).workflowCounts()
+                        return try InboxStore(directory: directory, accountID: id).overviewSnapshot()
                     }
-                    items.append(InboxOverviewItem(id: id, name: name, counts: counts))
+                    items.append(InboxOverviewItem(id: id, name: name, counts: snapshot?.counts,
+                                                   conversations: snapshot?.conversations ?? []))
                 }
             }
             let result = items
@@ -2672,7 +2706,8 @@ final class SGBusinessToolsController: ViewController {
         for view in self.inboxOverviewRows.arrangedSubviews {
             self.inboxOverviewRows.removeArrangedSubview(view); view.removeFromSuperview()
         }
-        var scope = self.text("InboxOverviewScope")
+        self.inboxOverviewItems = items
+        var scope = self.text("InboxOverviewConversationScope")
         if limited { scope += "\n" + self.text("InboxOverviewLimit") }
         if !complete { scope += "\n" + self.text("InboxOverviewUnavailable") }
         self.inboxOverviewStatus.text = scope
@@ -2696,7 +2731,105 @@ final class SGBusinessToolsController: ViewController {
             button.addAction(UIAction { [weak self] _ in self?.confirmInboxAccountSwitch(item.id, name: item.name) }, for: .touchUpInside)
             self.inboxOverviewRows.addArrangedSubview(button)
         }
+        self.renderOverviewConversations()
         self.updateInboxControls()
+    }
+
+    @objc private func previousOverviewPage() {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible, self.inboxOverviewPage > 0 else { return }
+        self.inboxOverviewPage -= 1
+        self.renderOverviewConversations()
+    }
+
+    @objc private func nextOverviewPage() {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible, self.inboxOverviewRequest == nil else { return }
+        self.inboxOverviewPage += 1
+        self.renderOverviewConversations()
+    }
+
+    private func renderOverviewConversations() {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible, self.inboxOverviewRequest == nil else { return }
+        let theme = self.presentationData.theme
+        let rows = InboxOverviewProjection.recent(self.inboxOverviewItems.flatMap { $0.conversations },
+            accountID: self.inboxOverviewScopeID, status: self.inboxOverviewFilter)
+        let page = InboxOverviewProjection.page(rows, requested: self.inboxOverviewPage)
+        self.inboxOverviewPage = page.index
+        let names = self.inboxOverviewItems.reduce(into: [Int64: String]()) { $0[$1.id] = $1.name }
+        for view in self.inboxOverviewConversations.arrangedSubviews {
+            self.inboxOverviewConversations.removeArrangedSubview(view); view.removeFromSuperview()
+        }
+        for view in [self.inboxOverviewScopeButton as UIView, self.inboxOverviewFilterButton, self.inboxOverviewConversations, self.inboxOverviewPageLabel] {
+            view.isHidden = false
+        }
+        self.inboxOverviewScopeButton.setTitle(self.inboxOverviewScopeID.flatMap { names[$0] } ?? self.text("InboxAllAccounts"), for: .normal)
+        self.inboxOverviewFilterButton.setTitle(self.inboxOverviewFilter.map { self.inboxStatusTitle($0) } ?? self.text("InboxFilterAll"), for: .normal)
+        let scopeAll = UIAction(title: self.text("InboxAllAccounts"), state: self.inboxOverviewScopeID == nil ? .on : .off) { [weak self] _ in
+            guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible else { return }
+            self.inboxOverviewScopeID = nil
+            self.inboxOverviewPage = 0
+            self.renderOverviewConversations()
+        }
+        self.inboxOverviewScopeButton.menu = UIMenu(children: [scopeAll] + self.inboxOverviewItems.map { item in
+            UIAction(title: item.name, state: self.inboxOverviewScopeID == item.id ? .on : .off) { [weak self] _ in
+                guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible,
+                      self.inboxOverviewAccountIDs.contains(item.id) else { return }
+                self.inboxOverviewScopeID = item.id
+                self.inboxOverviewPage = 0
+                self.renderOverviewConversations()
+            }
+        })
+        let filterAll = UIAction(title: self.text("InboxFilterAll"), state: self.inboxOverviewFilter == nil ? .on : .off) { [weak self] _ in
+            guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible else { return }
+            self.inboxOverviewFilter = nil
+            self.inboxOverviewPage = 0
+            self.renderOverviewConversations()
+        }
+        self.inboxOverviewFilterButton.menu = UIMenu(children: [filterAll] + InboxStatus.allCases.map { status in
+            UIAction(title: self.inboxStatusTitle(status), state: self.inboxOverviewFilter == status ? .on : .off) { [weak self] _ in
+                guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible else { return }
+                self.inboxOverviewFilter = status
+                self.inboxOverviewPage = 0
+                self.renderOverviewConversations()
+            }
+        })
+        self.inboxOverviewPageLabel.textColor = theme.list.itemSecondaryTextColor
+        self.inboxOverviewPageLabel.text = page.count == 0 ? self.text("InboxNoMatches")
+            : self.text("InboxCount") + ": " + String(page.count) + " · " + self.text("InboxPage") + " " + String(page.index + 1)
+        self.inboxOverviewPrevious.isHidden = page.index == 0
+        self.inboxOverviewNext.isHidden = (page.index + 1) * InboxOverviewProjection.pageSize >= page.count
+        for (button, key) in [(self.inboxOverviewPrevious, "InboxPrevious"), (self.inboxOverviewNext, "InboxNext")] {
+            button.setTitle(self.text(key), for: .normal)
+        }
+        for button in [self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPrevious, self.inboxOverviewNext] {
+            button.tintColor = theme.list.itemAccentColor
+        }
+        for row in page.rows {
+            guard let accountName = names[row.accountID] else { continue }
+            let button = UIButton(type: .system)
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = theme.list.itemAccentColor
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            let name = row.accountID == self.accountID ? (self.inboxNames[row.peerID] ?? String(row.peerID)) : String(row.peerID)
+            var title = accountName + " · " + name + " · " + self.inboxStatusTitle(row.status)
+            title += "\n" + DateFormatter.localizedString(from: row.activity, dateStyle: .short, timeStyle: .short)
+            if let date = row.followUp {
+                title += " · " + self.text("InboxFollowUp") + ": " + DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .short)
+            }
+            button.setTitle(title, for: .normal)
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible,
+                      self.inboxOverviewRequest == nil, self.inboxOverviewAccountIDs.contains(row.accountID) else { return }
+                if row.accountID == self.accountID {
+                    let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(row.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                    self.present(chat, in: .window(.root))
+                } else {
+                    self.confirmInboxAccountSwitch(row.accountID, name: accountName)
+                }
+            }, for: .touchUpInside)
+            self.inboxOverviewConversations.addArrangedSubview(button)
+        }
     }
 
     private func confirmInboxAccountSwitch(_ id: Int64, name: String) {
@@ -2911,6 +3044,10 @@ final class SGBusinessToolsController: ViewController {
         self.inboxOverviewStatus.isHidden = !self.inboxOverviewVisible
         self.inboxOverviewRows.isHidden = !self.inboxOverviewVisible
         self.inboxOverviewRows.isUserInteractionEnabled = enabled && self.inboxOverviewRequest == nil
+        self.inboxOverviewConversations.isUserInteractionEnabled = enabled && self.inboxOverviewRequest == nil
+        for button in [self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPrevious, self.inboxOverviewNext] {
+            button.isEnabled = enabled && self.inboxOverviewRequest == nil
+        }
         self.inboxScope.text = self.text("InboxLocalScope")
         self.inboxScope.textColor = theme.list.itemSecondaryTextColor
         self.inboxSearchField.placeholder = self.text("InboxSearchHint")
@@ -4439,7 +4576,7 @@ final class SGBusinessToolsController: ViewController {
             [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountMetaStatus, self.accountSettings, self.accountEditProfile, self.backup, self.backupPreview, self.backupNote],
             [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
-            [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
+            [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
