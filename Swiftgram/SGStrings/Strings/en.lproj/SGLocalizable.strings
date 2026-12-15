@@ -868,3 +868,6 @@
 "BusinessTools.RuleActivityClaimed" = "Request claimed; delivery not verified";
 "BusinessTools.RuleActivityOther" = "Local event; outcome unverified";
 "BusinessTools.RuleActivityScope" = "Up to 20 recent retained events. Not a count of delivered messages.";
+
+"BusinessCRM.NativeChatMenu" = "CRM customer profile";
+"BusinessCRM.NativePeerReview" = "Saving this new profile links it to the selected Telegram chat. No contact consent or messages are granted automatically.";
