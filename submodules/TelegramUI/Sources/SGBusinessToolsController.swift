@@ -887,6 +887,7 @@ final class SGBusinessToolsController: ViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         self.closeCRM()
+        self.clearPublishLookup()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
     }
@@ -1247,8 +1248,8 @@ final class SGBusinessToolsController: ViewController {
             return candidate
         }, onSuccess: { [weak self] saved in
             guard let self else { return }
-            self.reviewedDraft = nil
-            self.reviewedTemplate = saved
+            // Saving a template copy must not detach the draft being edited.
+            if self.reviewedDraft == nil { self.reviewedTemplate = saved }
             self.contentDeleteArmed = false
             if var snapshot = self.contentSnapshot {
                 if let index = snapshot.templates.firstIndex(where: { $0.id == saved.id }) {
@@ -1391,8 +1392,10 @@ final class SGBusinessToolsController: ViewController {
         self.renderContentSnapshot()
     }
     @objc private func listContent() {
-        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil,
-              let store = try? self.contentStore(), let flags = try? self.flagsStore() else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
+        guard let store = try? self.contentStore(), let flags = try? self.flagsStore() else {
+            self.contentStatus.text = self.text("TasksUnavailable"); self.updateAccountTools(); return
+        }
         let request = UUID(), gate = self.accountGate, accountID = self.accountID
         self.contentRequest = request
         self.contentStatus.text = self.text("Loading")
@@ -1407,7 +1410,7 @@ final class SGBusinessToolsController: ViewController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.contentRequest == request else { return }
                 self.contentRequest = nil
-                guard self.moduleEnabled(.content) else { self.clearStudioSnapshots(); self.updateAccountTools(); return }
+                guard self.moduleEnabled(.content) else { self.contentSnapshot = nil; self.clearContentRows(); self.updateAccountTools(); return }
                 switch result {
                 case let .success(snapshot):
                     self.contentSnapshot = snapshot
@@ -1607,8 +1610,10 @@ final class SGBusinessToolsController: ViewController {
         self.renderStorySnapshot()
     }
     @objc private func listStoryDrafts() {
-        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil,
-              let store = try? self.storyStore(), let flags = try? self.flagsStore() else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
+        guard let store = try? self.storyStore(), let flags = try? self.flagsStore() else {
+            self.storyStatus.text = self.text("TasksUnavailable"); self.updateAccountTools(); return
+        }
         let request = UUID(), gate = self.accountGate, accountID = self.accountID
         self.storyRequest = request
         self.storyStatus.text = self.text("Loading")
@@ -1623,7 +1628,7 @@ final class SGBusinessToolsController: ViewController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.storyRequest == request else { return }
                 self.storyRequest = nil
-                guard self.moduleEnabled(.story) else { self.clearStudioSnapshots(); self.updateAccountTools(); return }
+                guard self.moduleEnabled(.story) else { self.storySnapshot = nil; self.clearStoryRows(); self.updateAccountTools(); return }
                 switch result {
                 case let .success(plans):
                     self.storySnapshot = plans
