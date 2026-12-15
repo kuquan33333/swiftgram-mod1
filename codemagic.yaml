@@ -79,6 +79,11 @@ workflows:
             echo "LỖI: xcodebuild đang dùng bản khác Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay."
             exit 1
           fi
+      - name: Tải Metal Toolchain (Xcode 27 tách riêng)
+        script: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun -sdk iphoneos metal --version
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |
           set -euo pipefail
