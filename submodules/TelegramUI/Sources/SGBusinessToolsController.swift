@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import QuickLook
+import UniformTypeIdentifiers
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
@@ -324,6 +325,7 @@ final class SGBusinessToolsController: ViewController {
     private let ruleDelete = UIButton(type: .system)
     private let ruleSelection = UIButton(type: .system)
     private let ruleDisable = UIButton(type: .system)
+    private let ruleEdit = UIButton(type: .system)
     private var ruleReviewRequest: UUID?
     private var reviewedRule: AutomationRule?
     private var reviewedRules: [AutomationRule] = []
@@ -911,6 +913,7 @@ final class SGBusinessToolsController: ViewController {
         self.ruleList.addTarget(self, action: #selector(listRules), for: .touchUpInside)
         self.ruleDelete.addTarget(self, action: #selector(deleteSelectedRule), for: .touchUpInside)
         self.ruleDisable.addTarget(self, action: #selector(disableSelectedRule), for: .touchUpInside)
+        self.ruleEdit.addTarget(self, action: #selector(editSelectedRule), for: .touchUpInside)
         self.ruleSelection.showsMenuAsPrimaryAction = true
         for field in [self.quickReplyTitle, self.quickReplyText] {
             field.borderStyle = .roundedRect
@@ -1650,7 +1653,79 @@ final class SGBusinessToolsController: ViewController {
         alert.addAction(UIAlertAction(title: self.text("MediaShareNative"), style: .default) { [weak self] _ in
             self?.openStudioMedia(forStory: forStory, refs: refs, share: true)
         })
+        if !forStory {
+            alert.addAction(UIAlertAction(title: self.text("ContentMediaTelegram"), style: .default) { [weak self] _ in
+                self?.chooseTelegramAttachment(refs: refs)
+            })
+        }
         self.present(alert, animated: true)
+    }
+
+    private func chooseTelegramAttachment(refs: [String]) {
+        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: false, refs: refs) else { return }
+        let caption = self.contentBody.text ?? ""
+        let alert = UIAlertController(title: self.text("ContentMediaTelegram"), message: self.text("ContentMediaTelegramNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        for (index, reference) in refs.enumerated() {
+            let ext = URL(fileURLWithPath: reference).pathExtension.uppercased()
+            let title = self.text("StoryAttachment") + " " + String(index + 1) + (ext.isEmpty ? "" : " · " + ext)
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.openTelegramAttachment(reference: reference, refs: refs, caption: caption, index: index)
+            })
+        }
+        self.present(alert, animated: true)
+    }
+
+    /// User-reviewed, account-local file. The existing Telegram share UI owns
+    /// destination selection and confirmation; merely opening it never sends.
+    private func openTelegramAttachment(reference: String, refs: [String], caption: String, index: Int) {
+        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: false, refs: refs),
+              refs.indices.contains(index), refs[index] == reference,
+              (self.contentBody.text ?? "") == caption, caption.utf8.count <= 8192,
+              let flags = try? self.flagsStore() else { return }
+        let request = UUID(), accountID = self.accountID, gate = self.accountGate
+        self.mediaReviewRequest = request
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.content) else { throw ToolsStoreError.authorizationRequired }
+                    let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
+                    let url = try library.resolve(reference)
+                    let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                    guard let bytes = values.fileSize, bytes > 0, bytes <= AccountMediaLibrary.maximumFileBytes else { throw ToolsStoreError.invalid }
+                    return (url, Int64(bytes))
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.mediaReviewRequest == request else { return }
+                self.mediaReviewRequest = nil
+                guard self.studioMediaReviewIsActive(forStory: false, refs: refs),
+                      (self.contentBody.text ?? "") == caption, self.isNodeLoaded,
+                      self.displayNode.view.window != nil else { self.updateAccountTools(); return }
+                guard case let .success((url, bytes)) = result else {
+                    self.contentStatus.text = self.text("MediaPreviewUnavailable")
+                    self.updateAccountTools()
+                    return
+                }
+                let ext = url.pathExtension.lowercased()
+                let name = "attachment-" + String(index + 1) + (ext.isEmpty ? "" : "." + ext)
+                let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                let resource = LocalFileReferenceMediaResource(localFilePath: url.path,
+                    randomId: Int64.random(in: Int64.min ... Int64.max), isUniquelyReferencedTemporaryFile: false, size: bytes)
+                let file = TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: Int64.random(in: Int64.min ... Int64.max)),
+                    partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [],
+                    immediateThumbnailData: nil, mimeType: mime, size: bytes, attributes: [.FileName(fileName: name)], alternativeRepresentations: [])
+                let controller = self.context.sharedContext.makeShareController(context: self.context,
+                    params: ShareControllerParams(subject: .media(.standalone(media: file), nil),
+                        presetText: caption.isEmpty ? nil : caption, externalShare: false,
+                        immediateExternalShare: false, immediatePeerId: nil))
+                self.contentStatus.text = self.text("ContentMediaTelegramReview")
+                self.updateAccountTools()
+                self.present(controller, in: .window(.root))
+            }
+        }
     }
 
     private func openStudioMedia(forStory: Bool, refs: [String], share: Bool) {
@@ -2616,6 +2691,9 @@ final class SGBusinessToolsController: ViewController {
         self.ruleDisable.setTitle(self.text("RuleDisable"), for: .normal)
         self.ruleDisable.tintColor = theme.list.itemAccentColor
         self.ruleDisable.isEnabled = enabled && self.reviewedRule?.enabled == true
+        self.ruleEdit.setTitle(self.text("RuleEditSelected"), for: .normal)
+        self.ruleEdit.tintColor = theme.list.itemAccentColor
+        self.ruleEdit.isEnabled = enabled && self.reviewedRule.map { Self.canEditRule($0) } == true
         self.ruleDelete.setTitle(self.text("RuleDeleteSelected"), for: .normal)
         self.ruleDelete.isEnabled = enabled && self.reviewedRule != nil
         self.ruleActivity.font = .preferredFont(forTextStyle: .footnote)
@@ -2688,6 +2766,59 @@ final class SGBusinessToolsController: ViewController {
             lines.append(date + " · " + name + "\n" + outcome)
         }
         self.ruleActivity.text = lines.joined(separator: "\n\n")
+    }
+
+    private static func canEditRule(_ rule: AutomationRule) -> Bool {
+        rule.trigger == .keyword && rule.replyMode == .scripted && rule.peerScope.count == 1
+            && rule.keywords.count == 1 && !rule.allowAllPrivateChats
+    }
+
+    @objc private func editSelectedRule() {
+        guard self.moduleEnabled(.automation), self.ruleReviewRequest == nil,
+              let reviewed = self.reviewedRule, Self.canEditRule(reviewed),
+              reviewed.accountID == self.accountID else { return }
+        let alert = UIAlertController(title: self.text("RuleEditSelected"), message: self.text("RuleEditNote"), preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = self.text("RuleKeyword")
+            field.text = reviewed.keywords.first
+        }
+        alert.addTextField { field in
+            field.placeholder = self.text("RuleReply")
+            field.text = reviewed.replyText
+        }
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("RuleEditSave"), style: .default) { [weak self, weak alert] _ in
+            guard let self, self.moduleEnabled(.automation), self.ruleReviewRequest == nil,
+                  self.reviewedRule == reviewed, let peer = reviewed.peerScope.first,
+                  let fields = alert?.textFields, fields.count == 2,
+                  let keyword = fields[0].text, let reply = fields[1].text,
+                  let store = try? self.automationStore(), let crm = try? self.crmStore(),
+                  let flags = try? self.flagsStore() else { return }
+            let request = UUID(), accountID = self.accountID, gate = self.accountGate
+            self.ruleReviewRequest = request
+            self.automationStatus.text = self.text("Loading")
+            self.updateAccountTools()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = Result {
+                    try gate.withLocalAccess(accountID: accountID) {
+                        guard flags.isEnabled(.automation) else { throw CRMError.invalid }
+                        let matches = try crm.customers().filter { $0.peerID == peer }
+                        guard matches.count == 1, matches[0].consent["reply"]?.isGranted(at: Date()) == true else { throw CRMError.invalid }
+                        try store.editReviewedKeywordRule(reviewed, keyword: keyword, reply: reply)
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.ruleReviewRequest == request else { return }
+                    self.ruleReviewRequest = nil
+                    guard self.moduleEnabled(.automation) else { self.clearRuleReview(); self.updateAccountTools(); return }
+                    switch result {
+                    case .success: self.loadRuleReview(notice: self.text("RuleEditDone"))
+                    case .failure: self.loadRuleReview(notice: self.text("RuleChanged"))
+                    }
+                }
+            }
+        })
+        self.present(alert, animated: true)
     }
 
     @objc private func deleteSelectedRule() { self.confirmRuleStop(delete: true) }
@@ -5189,7 +5320,7 @@ final class SGBusinessToolsController: ViewController {
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskDetail, self.taskDetailExport, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
-            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
+            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleEdit, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
             [self.analyticsSummary, self.analyticsRefresh, self.taskExport, self.analyticsStatus],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
@@ -5493,7 +5624,8 @@ final class SGBusinessToolsController: ViewController {
         if self.context.sharedContext.immediateSGStatus.status > 1 {
             self.push(sgSessionBackupManagerController(context: self.context, presentationData: self.presentationData))
         } else {
-            self.openAccountSettings()
+            self.backupPreviewStatusKey = "BackupNativeUnavailable"
+            self.updateAccountTools()
         }
     }
 
