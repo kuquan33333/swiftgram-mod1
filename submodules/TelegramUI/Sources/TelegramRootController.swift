@@ -3,6 +3,8 @@ import SGSimpleSettings
 //
 import Foundation
 import UIKit
+import AVFoundation
+import ImageIO
 import Display
 import AsyncDisplayKit
 import TelegramCore
@@ -34,6 +36,43 @@ import PeerInfoStoryGridScreen
 import ShareWithPeersScreen
 import ChatEmptyNode
 import NewsScreen
+
+/// A reviewed local Story attachment; only a bounded still-image decode or
+/// file-backed video metadata is prepared off the UI queue.
+enum SGStoryDraftMedia {
+    case image(UIImage)
+    case video(URL, CGSize, Double)
+
+    enum PreparationError: Error { case unsupported }
+
+    static func prepare(url: URL) throws -> SGStoryDraftMedia {
+        let ext = url.pathExtension.lowercased()
+        if ["jpg", "jpeg", "png", "heic", "heif", "webp"].contains(ext),
+           let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: 2048,
+               kCGImageSourceShouldCacheImmediately: true
+           ] as CFDictionary) {
+            return .image(UIImage(cgImage: image))
+        }
+        if ["mp4", "mov", "m4v"].contains(ext) {
+            let asset = AVURLAsset(url: url)
+            if let track = asset.tracks(withMediaType: .video).first {
+                let transformed = track.naturalSize.applying(track.preferredTransform)
+                let size = CGSize(width: abs(transformed.width), height: abs(transformed.height))
+                let duration = CMTimeGetSeconds(asset.duration)
+                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+                      size.width <= 16384, size.height <= 16384, duration.isFinite, duration > 0 else {
+                    throw PreparationError.unsupported
+                }
+                return .video(url, size, duration)
+            }
+        }
+        throw PreparationError.unsupported
+    }
+}
 
 private class DetailsChatPlaceholderNode: ASDisplayNode, NavigationDetailsPlaceholderNode {
     private var presentationData: PresentationData
@@ -358,7 +397,78 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             transition.animateIn()
             return true
         }
+        tools.openReviewedNativeStory = { [weak self, weak tools] peerID, media, caption, remaining in
+            guard let self, let tools, self.businessToolsController === tools,
+                  tools.moduleEnabled(.story), remaining > 0 else { return false }
+            return self.openReviewedStoryEditor(tools: tools, peerID: peerID, media: media, caption: caption, remaining: remaining)
+        }
         return tools
+    }
+
+    private func openReviewedStoryEditor(tools: SGBusinessToolsController, peerID: EnginePeer.Id?, media: SGStoryDraftMedia, caption: String, remaining: Int32) -> Bool {
+        guard self.businessToolsController === tools, tools.moduleEnabled(.story),
+              let controller = self.viewControllers.last as? ViewController else { return false }
+        let subject: MediaEditorScreenImpl.Subject
+        switch media {
+        case let .image(image):
+            subject = .image(image: image, dimensions: PixelDimensions(image.size), additionalImage: nil, additionalImagePosition: .bottomRight, fromCamera: false)
+        case let .video(url, size, duration):
+            subject = .video(videoPath: url.path, thumbnail: nil, mirror: false, additionalVideoPath: nil,
+                             additionalThumbnail: nil, dimensions: PixelDimensions(size), duration: duration,
+                             videoPositionChanges: [], additionalVideoPosition: .bottomRight, fromCamera: false)
+        }
+        let context = self.context
+        let externalState = MediaEditorTransitionOutExternalState(storyTarget: nil, isForcedTarget: peerID != nil, isPeerArchived: false, transitionOut: nil)
+        let editor = MediaEditorScreenImpl(
+            context: context, mode: .storyEditor(remainingCount: remaining),
+            subject: .single(subject), customTarget: peerID,
+            initialCaption: NSAttributedString(string: caption), transitionIn: nil,
+            transitionOut: { finished, _ in
+                if finished, let transition = externalState.transitionOut?(externalState.storyTarget, false),
+                   let destination = transition.destinationView {
+                    return MediaEditorScreenImpl.TransitionOut(destinationView: destination,
+                        destinationRect: transition.destinationRect, destinationCornerRadius: transition.destinationCornerRadius,
+                        completion: transition.completion)
+                }
+                return nil
+            },
+            completion: { [weak self, weak tools] results, commit in
+                guard let self, let tools, self.businessToolsController === tools,
+                      tools.moduleEnabled(.story), !results.isEmpty else { commit({}); return }
+                // Called only by the existing editor after native user confirmation.
+                let selectedPeer = peerID ?? results.first?.options.sendAsPeerId
+                let target: Stories.PendingTarget = selectedPeer.map { .peer($0) } ?? .myStories
+                let targetID = selectedPeer ?? context.account.peerId
+                let _ = (context.engine.messages.checkStoriesUploadAvailability(target: target)
+                    |> take(1)
+                    |> timeout(20.0, queue: .mainQueue(), alternate: .single(.unknownLimit))
+                    |> deliverOnMainQueue).startStandalone(next: { [weak self, weak tools] availability in
+                    guard let self, let tools, self.businessToolsController === tools, tools.moduleEnabled(.story),
+                          case let .available(count) = availability, Int(count) >= results.count else {
+                        tools?.storyNativeHandoffFailed()
+                        commit({})
+                        return
+                    }
+                    externalState.storyTarget = target
+                    let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: targetID))
+                        |> take(1)
+                        |> deliverOnMainQueue).startStandalone(next: { [weak self, weak tools] peer in
+                        guard let self, let tools, self.businessToolsController === tools,
+                              tools.moduleEnabled(.story), let peer else {
+                            tools?.storyNativeHandoffFailed()
+                            commit({})
+                            return
+                        }
+                        if case let .user(user) = peer { externalState.isPeerArchived = user.storiesHidden ?? false }
+                        else if case let .channel(channel) = peer { externalState.isPeerArchived = channel.storiesHidden ?? false }
+                        self.proceedWithStoryUpload(target: target, results: results, existingMedia: nil,
+                            forwardInfo: nil, externalState: externalState, commit: commit)
+                    })
+                })
+            })
+        controller.view.endEditing(true)
+        controller.push(editor)
+        return true
     }
 
     public func openRootCompose() {
