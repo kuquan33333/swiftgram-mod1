@@ -860,3 +860,4 @@
 "BusinessTools.WorkspaceMasterRequired" = "Công tắc tổng đang tắt · Mở Bảo mật";
 "BusinessTools.WorkspaceModuleDisabledShort" = "Chưa bật";
 "BusinessTools.WorkspaceReturnToModule" = "Quay lại module";
+"BusinessTools.InboxChooseDate" = "Chọn ngày và giờ";
