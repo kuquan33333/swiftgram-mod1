@@ -3067,10 +3067,10 @@ final class SGBusinessToolsController: ViewController {
         for rule in scoped {
             guard case .reply(let text) = self.automationEngine.evaluate(rule: rule, event: event) else { continue }
             guard self.moduleEnabled(.automation),
-                  (try? store.claimDelivery(peerID: peerID, namespace: Int64(message.id.namespace),
+                  (try? store.claimReviewedDelivery(rule, peerID: peerID, namespace: Int64(message.id.namespace),
                                             messageID: messageID, eventDate: eventDate)) == true else { return }
-            // Claim is durable before enqueue. Completion is not server acceptance.
-            _ = try? store.appendLog(AutomationLogEntry(ruleID: rule.id, peerID: peerID, outcome: "claimed"))
+            // Claim and audit entry are durable in one transaction.
+            // Completion is not server acceptance.
             let account = self.context.account
             _ = enqueueMessages(account: account, peerId: message.id.peerId,
                                 messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]).start()
