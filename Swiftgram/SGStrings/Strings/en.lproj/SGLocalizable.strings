@@ -896,3 +896,6 @@
 "BusinessTools.InboxNoMatches" = "No conversations match the selected filters.";
 "BusinessTools.InboxAllAccounts" = "All signed-in accounts";
 "BusinessTools.InboxOverviewConversationScope" = "Local workflow metadata only: up to 50 recent conversations per account, up to 20 accounts. Filters apply to this sample. Select a conversation in another account to switch; messages are not copied.";
+"BusinessTools.StoryOpenChannel" = "Open channel Story editor";
+"BusinessTools.StoryChannelTitle" = "Choose a channel";
+"BusinessTools.StoryChannelNote" = "Up to 20 channels from Telegram's current Story list. The native editor checks final eligibility and permissions. Local media and privacy settings are not transferred automatically.";
