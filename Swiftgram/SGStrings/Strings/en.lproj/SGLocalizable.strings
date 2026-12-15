@@ -890,3 +890,4 @@
 "BusinessTools.WorkspaceMasterRequired" = "Master switch is off · Open Security";
 "BusinessTools.WorkspaceModuleDisabledShort" = "Off";
 "BusinessTools.WorkspaceReturnToModule" = "Back to module";
+"BusinessTools.InboxChooseDate" = "Choose date and time";
