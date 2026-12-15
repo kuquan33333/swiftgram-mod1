@@ -801,3 +801,12 @@
 "BusinessTools.InboxSave" = "Save";
 
 "BusinessTools.BotStorageFailed" = "Telegram may have processed the request, but local secure storage could not be updated. Review before retrying.";
+
+"BusinessTools.TaskSelect" = "Select a task on this page";
+"BusinessTools.TaskReviewedStop" = "Pause or cancel the selected task?";
+"BusinessTools.TaskLocalStopNote" = "Local stop only. The Telegram outcome may still be unknown.";
+"BusinessTools.TaskChanged" = "Task changed or action unavailable. Refresh to review.";
+"BusinessTools.TaskPrevious" = "Previous page";
+"BusinessTools.TaskFilterAll" = "All states";
+"BusinessTools.TaskSelected" = "Selected";
+"BusinessTools.TaskStopRequested" = "Local stop state updated.";
