@@ -151,30 +151,74 @@ public final class InboxStore {
             if changed { try save(snapshot) }
         }
     }
+    /// Minimal notification metadata, not a copy of chat content.
+    public struct InboundEvent {
+        public let peerID: Int64
+        public let messageID: Int64
+        public let date: Date
+        public init(peerID: Int64, messageID: Int64, date: Date) {
+            self.peerID = peerID
+            self.messageID = messageID
+            self.date = date
+        }
+    }
+
+    private func applyInbound(_ event: InboundEvent, customerID: UUID?,
+                              snapshot: inout Snapshot, indices: inout [Int64: Int]) throws -> InboxEntry? {
+        if let i = indices[event.peerID] {
+            guard !snapshot.entries[i].seenMessageIDs.contains(event.messageID) else { return nil }
+            snapshot.entries[i].seenMessageIDs.append(event.messageID)
+            if snapshot.entries[i].seenMessageIDs.count > 500 {
+                snapshot.entries[i].seenMessageIDs.removeFirst(snapshot.entries[i].seenMessageIDs.count - 500)
+            }
+            // A delayed notification must not replace a newer inbound timestamp or reopen a completed chat.
+            if snapshot.entries[i].lastInboundAt.map({ event.date >= $0 }) ?? true {
+                snapshot.entries[i].lastInboundMessageID = event.messageID
+                snapshot.entries[i].lastInboundAt = event.date
+                if snapshot.entries[i].status == .done { snapshot.entries[i].status = .unanswered }
+            }
+            if let customerID { snapshot.entries[i].customerID = customerID }
+            snapshot.entries[i].touch(now: max(snapshot.entries[i].updatedAt, event.date))
+            return snapshot.entries[i]
+        }
+        guard snapshot.entries.count < Self.maximumEntries else { throw CRMError.tooLarge }
+        var entry = InboxEntry(accountID: accountID, peerID: event.peerID, customerID: customerID, now: event.date)
+        entry.lastInboundAt = event.date
+        entry.lastInboundMessageID = event.messageID
+        entry.seenMessageIDs = [event.messageID]
+        indices[event.peerID] = snapshot.entries.count
+        snapshot.entries.append(entry)
+        return entry
+    }
+
+    /// Record a real notification batch with one read and at most one atomic write.
+    /// Duplicates and out-of-order delivery are handled without copying text.
+    @discardableResult public func recordInboundBatch(_ events: [InboundEvent]) throws -> Int {
+        guard !events.isEmpty else { return 0 }
+        guard events.count <= Self.maximumEntries else { throw CRMError.tooLarge }
+        return try locked {
+            var snapshot = try load()
+            var indices = Dictionary(uniqueKeysWithValues: snapshot.entries.enumerated().map { ($0.element.peerID, $0.offset) })
+            var count = 0
+            for event in events {
+                if try applyInbound(event, customerID: nil, snapshot: &snapshot, indices: &indices) != nil {
+                    count += 1
+                }
+            }
+            if count > 0 { try save(snapshot) }
+            return count
+        }
+    }
+
     /// Record a REAL inbound Telegram message, deduplicated by message ID.
     /// Returns nil when the message was already processed.
     @discardableResult public func recordInbound(peerID: Int64, messageID: Int64, customerID: UUID? = nil, at date: Date = Date()) throws -> InboxEntry? {
         try locked {
-            var s = try load()
-            if let i = s.entries.firstIndex(where: { $0.peerID == peerID }) {
-                guard !s.entries[i].seenMessageIDs.contains(messageID) else { return nil }
-                s.entries[i].seenMessageIDs.append(messageID)
-                if s.entries[i].seenMessageIDs.count > 500 { s.entries[i].seenMessageIDs.removeFirst(s.entries[i].seenMessageIDs.count - 500) }
-                s.entries[i].lastInboundMessageID = messageID
-                s.entries[i].lastInboundAt = date
-                if s.entries[i].status == .done { s.entries[i].status = .unanswered }
-                if let customerID { s.entries[i].customerID = customerID }
-                s.entries[i].touch(now: date)
-                try save(s)
-                return s.entries[i]
-            }
-            guard s.entries.count < Self.maximumEntries else { throw CRMError.tooLarge }
-            var entry = InboxEntry(accountID: accountID, peerID: peerID, customerID: customerID, now: date)
-            entry.lastInboundAt = date
-            entry.lastInboundMessageID = messageID
-            entry.seenMessageIDs = [messageID]
-            s.entries.append(entry)
-            try save(s)
+            var snapshot = try load()
+            var indices = Dictionary(uniqueKeysWithValues: snapshot.entries.enumerated().map { ($0.element.peerID, $0.offset) })
+            let event = InboundEvent(peerID: peerID, messageID: messageID, date: date)
+            let entry = try applyInbound(event, customerID: customerID, snapshot: &snapshot, indices: &indices)
+            if entry != nil { try save(snapshot) }
             return entry
         }
     }
