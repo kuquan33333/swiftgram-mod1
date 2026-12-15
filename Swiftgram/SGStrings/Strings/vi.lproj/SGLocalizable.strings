@@ -832,3 +832,9 @@
 "BusinessTools.RuleChanged" = "Quy tắc đã thay đổi hoặc không đọc được. Hãy tải lại danh sách.";
 "BusinessTools.RuleEnabledState" = "Đang bật";
 "BusinessTools.RuleDisabledState" = "Đã tắt";
+
+"BusinessTools.RuleActivity" = "Nhật ký cục bộ gần nhất";
+"BusinessTools.RuleActivityNone" = "Chưa có sự kiện được ghi nhận.";
+"BusinessTools.RuleActivityClaimed" = "Đã ghi nhận yêu cầu; chưa xác minh gửi thành công";
+"BusinessTools.RuleActivityOther" = "Sự kiện cục bộ; chưa xác minh kết quả";
+"BusinessTools.RuleActivityScope" = "Tối đa 20 sự kiện gần nhất trong nhật ký hiện có. Không phải thống kê tin nhắn đã gửi.";
