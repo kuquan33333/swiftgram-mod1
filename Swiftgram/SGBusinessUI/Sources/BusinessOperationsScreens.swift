@@ -108,6 +108,7 @@ public struct SGEncryptedBackupView: View {
     @State private var importPassword = ""
     @State private var preview: SGEncryptedBackupPreview?
     @State private var confirmingRestore = false
+    @State private var showingShareSheet = false
 
     public init(
         onExport: ((String) async -> (Data?, String?))? = nil,
@@ -120,7 +121,7 @@ public struct SGEncryptedBackupView: View {
     }
 
     public var body: some View {
-        List {
+        Form {
             Section {
                 Label("Sao lưu chứa tài khoản, khách hàng và cấu hình. Không chứa token, cookie, API key hay mật khẩu proxy.", systemImage: "lock.shield.fill")
                     .font(.subheadline)
