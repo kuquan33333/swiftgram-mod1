@@ -965,24 +965,17 @@ final class SGBusinessToolsController: ViewController {
             self.visibleScroll.setContentOffset(.zero, animated: false)
         }
         panel.openChat = { [weak self, weak panel] customer in
-            guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm) else { return }
-            if let peerID = customer.peerID {
-                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
-                self.present(chat, in: .window(.root))
-                return
-            }
-            guard case .username(let name) = GroupLink.parse(customer.username) else {
-                self.crmStatus.text = self.crmText("NoChatLink")
+            guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm),
+                  customer.accountID == self.accountID, let peerID = customer.peerID,
+                  self.selectedModule.flatMap({ self.screens[$0].module }) == .crm else { return }
+            let id = EnginePeer.Id(peerID)
+            guard id.namespace == Namespaces.Peer.CloudUser, id != self.context.account.peerId else {
+                self.crmStatus.text = self.crmText("LinkInvalid")
                 self.updateAccountTools()
                 return
             }
-            self.crmPeerDisposable?.dispose()
-            self.crmPeerDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-                |> deliverOnMainQueue).start(next: { [weak self, weak panel] result in
-                guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm), case .result(let peer) = result, let peer else { return }
-                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
-                self.present(chat, in: .window(.root))
-            })
+            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+            self.present(chat, in: .window(.root))
         }
         panel.resolveLink = { [weak self, weak panel] username, completion in
             guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm),
