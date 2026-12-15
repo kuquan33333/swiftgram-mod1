@@ -5,11 +5,19 @@ import Foundation
 enum BoundedMediaCopy {
     enum Failure: Error { case invalidSize, cannotCreateTemporaryFile }
     static let chunkSize = 1024 * 1024
+    private static let stagingPrefix = ".sg-import-"
+
+    /// This namespace cannot overlap existing UUID-based media references.
+    static func isStagingName(_ name: String) -> Bool {
+        guard name.hasPrefix(stagingPrefix), name.hasSuffix(".sgpart") else { return false }
+        let identifier = name.dropFirst(stagingPrefix.count).dropLast(".sgpart".count)
+        return UUID(uuidString: String(identifier)) != nil
+    }
 
     static func copy(source: URL, destination: URL, expectedBytes: Int) throws {
         guard expectedBytes > 0, expectedBytes < Int.max else { throw Failure.invalidSize }
         let fm = FileManager.default
-        let temporary = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".sgpart")
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(stagingPrefix + UUID().uuidString + ".sgpart")
         #if os(iOS)
         let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
         #else
