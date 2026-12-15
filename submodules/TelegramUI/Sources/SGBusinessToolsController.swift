@@ -148,6 +148,9 @@ final class SGBusinessToolsController: ViewController {
     private var reviewedTemplate: ContentTemplate?
     private var contentDeleteArmed = false
     private var contentPage = 0
+    private var contentRequest: UUID?
+    private var contentSnapshot: (drafts: [ContentDraft], templates: [ContentTemplate])?
+    private let contentPrevious = UIButton(type: .system)
     private let contentSave = UIButton(type: .system)
     private let contentTemplate = UIButton(type: .system)
     private let contentMedia = UIButton(type: .system)
@@ -179,6 +182,9 @@ final class SGBusinessToolsController: ViewController {
     private var reviewedStory: StoryPlan?
     private var storyMediaRefs: [String] = []
     private var storyPage = 0
+    private var storyRequest: UUID?
+    private var storySnapshot: [StoryPlan]?
+    private let storyPrevious = UIButton(type: .system)
     private var storyDeleteArmed = false
     var openNativeStory: (() -> Bool)?
     private let storyStatus = UILabel()
@@ -391,6 +397,7 @@ final class SGBusinessToolsController: ViewController {
         self.storyStatus.text = nil
         self.clearTaskReview()
         self.clearInboxView()
+        self.clearStudioSnapshots()
         self.state = .disabled
         if self.isNodeLoaded {
             self.closeCRM()
@@ -647,6 +654,8 @@ final class SGBusinessToolsController: ViewController {
         self.contentUnplan.addTarget(self, action: #selector(unplanContentDraft), for: .touchUpInside)
         self.contentDelete.addTarget(self, action: #selector(deleteSelectedContent), for: .touchUpInside)
         self.contentNext.addTarget(self, action: #selector(nextContentPage), for: .touchUpInside)
+        self.contentPrevious.addTarget(self, action: #selector(previousContentPage), for: .touchUpInside)
+        self.contentPrevious.isHidden = true
         self.storyHeading.font = .preferredFont(forTextStyle: .headline)
         self.storyHeading.accessibilityTraits.insert(.header)
         self.storyCaption.borderStyle = .roundedRect
@@ -671,6 +680,8 @@ final class SGBusinessToolsController: ViewController {
         self.storyNew.addTarget(self, action: #selector(newStoryDraft), for: .touchUpInside)
         self.storyList.addTarget(self, action: #selector(listStoryDrafts), for: .touchUpInside)
         self.storyNext.addTarget(self, action: #selector(nextStoryPage), for: .touchUpInside)
+        self.storyPrevious.addTarget(self, action: #selector(previousStoryPage), for: .touchUpInside)
+        self.storyPrevious.isHidden = true
         self.storyAttach.addTarget(self, action: #selector(attachStoryMedia), for: .touchUpInside)
         self.storyPickMedia.addTarget(self, action: #selector(pickStoryMedia), for: .touchUpInside)
         self.storyCopyCaption.addTarget(self, action: #selector(copyStoryCaption), for: .touchUpInside)
@@ -1297,76 +1308,113 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func nextContentPage() {
-        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
         self.contentPage += 1
-        self.listContent()
+        self.renderContentSnapshot()
+    }
+    @objc private func previousContentPage() {
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil, self.contentPage > 0 else { return }
+        self.contentPage -= 1
+        self.renderContentSnapshot()
     }
     @objc private func listContent() {
-        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil,
+              let store = try? self.contentStore(), let flags = try? self.flagsStore() else { return }
+        let request = UUID(), gate = self.accountGate, accountID = self.accountID
+        self.contentRequest = request
+        self.contentStatus.text = self.text("Loading")
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.content) else { throw ToolsStoreError.authorizationRequired }
+                    return try store.workspaceSnapshot()
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.contentRequest == request else { return }
+                self.contentRequest = nil
+                guard self.moduleEnabled(.content) else { self.clearStudioSnapshots(); self.updateAccountTools(); return }
+                switch result {
+                case let .success(snapshot):
+                    self.contentSnapshot = snapshot
+                    self.renderContentSnapshot()
+                case .failure:
+                    self.contentSnapshot = nil
+                    self.clearContentRows()
+                    self.contentStatus.text = self.text("TasksUnavailable")
+                }
+                self.updateAccountTools()
+            }
+        }
+    }
+    private func clearContentRows() {
         for view in self.contentDraftRows.arrangedSubviews { self.contentDraftRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.contentNext.isHidden = true
-        do {
-            let store = try self.contentStore()
-            let drafts = try store.drafts()
-            let templates = try store.templates()
-            let planned = drafts.filter { $0.plannedAt != nil }.sorted { ($0.plannedAt ?? .distantFuture) < ($1.plannedAt ?? .distantFuture) }
-            // Calendar entries are local reminders, not scheduled Telegram sends.
-            let ordered = planned + drafts.filter { $0.plannedAt == nil }
-            let total = ordered.count + templates.count
-            let pages = max(1, (total + 19) / 20)
-            self.contentPage %= pages
-            let lower = self.contentPage * 20
-            let upper = min(total, lower + 20)
-            for index in lower..<upper {
-                let button = UIButton(type: .system)
-                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                button.titleLabel?.adjustsFontForContentSizeCategory = true
-                button.titleLabel?.numberOfLines = 0
-                button.contentHorizontalAlignment = .leading
-                button.tintColor = self.presentationData.theme.list.itemAccentColor
-                if index < ordered.count {
-                    let draft = ordered[index]
-                    let date = draft.plannedAt.map { " · " + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? ""
-                    button.setTitle(self.text("ContentLoadDraft") + ": " + draft.title + date, for: .normal)
-                    button.addAction(UIAction { [weak self] _ in
-                        guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
-                        self.mediaSelectionID = nil
-                        self.reviewedDraft = draft
-                        self.reviewedTemplate = nil
-                        self.contentDeleteArmed = false
-                        self.contentTitle.text = draft.title
-                        self.contentBody.text = draft.text
-                        self.contentMediaRefs = draft.mediaRefs
-                        self.contentDate.date = draft.plannedAt ?? Date().addingTimeInterval(86400)
-                        self.contentStatus.text = draft.preview
-                        self.updateAccountTools()
-                    }, for: .touchUpInside)
-                } else {
-                    let template = templates[index - ordered.count]
-                    button.setTitle(self.text("ContentLoadTemplate") + ": " + template.name, for: .normal)
-                    button.addAction(UIAction { [weak self] _ in
-                        guard let self, self.moduleEnabled(.content), !self.mediaBusy else { return }
-                        self.mediaSelectionID = nil
-                        self.reviewedDraft = nil
-                        self.reviewedTemplate = template
-                        self.contentDeleteArmed = false
-                        self.contentTitle.text = template.name
-                        self.contentBody.text = template.text
-                        self.contentMediaRefs = []
-                        self.contentDate.date = Date().addingTimeInterval(86400)
-                        self.contentStatus.text = self.text("ContentTemplateLoaded")
-                        self.updateAccountTools()
-                    }, for: .touchUpInside)
-                }
-                self.contentDraftRows.addArrangedSubview(button)
+        self.contentPrevious.isHidden = true
+    }
+    private func renderContentSnapshot() {
+        self.clearContentRows()
+        guard let snapshot = self.contentSnapshot else { return }
+        let drafts = snapshot.drafts
+        let templates = snapshot.templates
+        let planned = drafts.filter { $0.plannedAt != nil }.sorted { ($0.plannedAt ?? .distantFuture) < ($1.plannedAt ?? .distantFuture) }
+        // Calendar entries are local reminders, not scheduled Telegram sends.
+        let ordered = planned + drafts.filter { $0.plannedAt == nil }
+        let total = ordered.count + templates.count
+        let pages = max(1, (total + 19) / 20)
+        self.contentPage = min(max(0, self.contentPage), pages - 1)
+        let lower = self.contentPage * 20
+        let upper = min(total, lower + 20)
+        for index in lower..<upper {
+            let button = UIButton(type: .system)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = self.presentationData.theme.list.itemAccentColor
+            if index < ordered.count {
+                let draft = ordered[index]
+                let date = draft.plannedAt.map { " · " + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? ""
+                button.setTitle(self.text("ContentLoadDraft") + ": " + draft.title + date, for: .normal)
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
+                    self.mediaSelectionID = nil
+                    self.reviewedDraft = draft
+                    self.reviewedTemplate = nil
+                    self.contentDeleteArmed = false
+                    self.contentTitle.text = draft.title
+                    self.contentBody.text = draft.text
+                    self.contentMediaRefs = draft.mediaRefs
+                    self.contentDate.date = draft.plannedAt ?? Date().addingTimeInterval(86400)
+                    self.contentStatus.text = draft.preview
+                    self.updateAccountTools()
+                }, for: .touchUpInside)
+            } else {
+                let template = templates[index - ordered.count]
+                button.setTitle(self.text("ContentLoadTemplate") + ": " + template.name, for: .normal)
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
+                    self.mediaSelectionID = nil
+                    self.reviewedDraft = nil
+                    self.reviewedTemplate = template
+                    self.contentDeleteArmed = false
+                    self.contentTitle.text = template.name
+                    self.contentBody.text = template.text
+                    self.contentMediaRefs = []
+                    self.contentDate.date = Date().addingTimeInterval(86400)
+                    self.contentStatus.text = self.text("ContentTemplateLoaded")
+                    self.updateAccountTools()
+                }, for: .touchUpInside)
             }
-            self.contentNext.isHidden = pages == 1
-            self.contentPage = self.contentPage % pages
-            self.contentStatus.text = self.text("ContentDrafts") + ": " + String(drafts.count)
-                + " · " + self.text("ContentTemplates") + ": " + String(templates.count)
-                + " · " + self.text("ContentPlannedCount") + ": " + String(planned.count)
-                + "\n" + self.text("ContentLocalOnly") + " · " + String(self.contentPage + 1) + "/" + String(pages)
-        } catch { self.contentStatus.text = self.text("TasksUnavailable") }
+            self.contentDraftRows.addArrangedSubview(button)
+        }
+        self.contentNext.isHidden = self.contentPage + 1 >= pages
+        self.contentPrevious.isHidden = self.contentPage == 0
+        self.contentStatus.text = self.text("ContentDrafts") + ": " + String(drafts.count)
+            + " · " + self.text("ContentTemplates") + ": " + String(templates.count)
+            + " · " + self.text("ContentPlannedCount") + ": " + String(planned.count)
+            + "\n" + self.text("ContentLocalOnly") + " · " + String(self.contentPage + 1) + "/" + String(pages)
         self.updateAccountTools()
     }
 
@@ -1460,51 +1508,99 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func nextStoryPage() {
-        guard self.moduleEnabled(.story) else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
         self.storyPage += 1
-        self.listStoryDrafts()
+        self.renderStorySnapshot()
+    }
+    @objc private func previousStoryPage() {
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil, self.storyPage > 0 else { return }
+        self.storyPage -= 1
+        self.renderStorySnapshot()
     }
     @objc private func listStoryDrafts() {
-        guard self.moduleEnabled(.story) else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil,
+              let store = try? self.storyStore(), let flags = try? self.flagsStore() else { return }
+        let request = UUID(), gate = self.accountGate, accountID = self.accountID
+        self.storyRequest = request
+        self.storyStatus.text = self.text("Loading")
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.story) else { throw ToolsStoreError.authorizationRequired }
+                    return try store.load()
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.storyRequest == request else { return }
+                self.storyRequest = nil
+                guard self.moduleEnabled(.story) else { self.clearStudioSnapshots(); self.updateAccountTools(); return }
+                switch result {
+                case let .success(plans):
+                    self.storySnapshot = plans
+                    self.renderStorySnapshot()
+                case .failure:
+                    self.storySnapshot = nil
+                    self.clearStoryRows()
+                    self.storyStatus.text = self.text("TasksUnavailable")
+                }
+                self.updateAccountTools()
+            }
+        }
+    }
+    private func clearStoryRows() {
         for view in self.storyRows.arrangedSubviews { self.storyRows.removeArrangedSubview(view); view.removeFromSuperview() }
         self.storyNext.isHidden = true
-        do {
-            let all = try self.storyStore().load()
-            let privacy = ["contacts", "closeFriends", "everyone"]
-            let durations = [6, 12, 24, 48]
-            let plans = Array(all.reversed().filter { $0.peerID == nil && privacy.contains($0.privacy) && durations.contains($0.durationHours) })
-            let pages = max(1, (plans.count + 19) / 20)
-            self.storyPage %= pages
-            let lower = self.storyPage * 20
-            for plan in plans[lower..<min(plans.count, lower + 20)] {
-                let button = UIButton(type: .system)
-                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                button.titleLabel?.adjustsFontForContentSizeCategory = true
-                button.titleLabel?.numberOfLines = 0
-                button.contentHorizontalAlignment = .leading
-                button.tintColor = self.presentationData.theme.list.itemAccentColor
-                let caption = plan.caption.isEmpty ? self.text("StoryUntitled") : String(plan.caption.prefix(80))
-                button.setTitle(caption + " · " + String(plan.mediaRefs.count), for: .normal)
-                button.addAction(UIAction { [weak self] _ in
-                    guard let self, self.moduleEnabled(.story), let privacyIndex = privacy.firstIndex(of: plan.privacy),
-                          let durationIndex = durations.firstIndex(of: plan.durationHours) else { return }
-                    self.reviewedStory = plan
-                    self.storyDeleteArmed = false
-                    self.storyCaption.text = plan.caption
-                    self.storyPrivacy.selectedSegmentIndex = privacyIndex
-                    self.storyDuration.selectedSegmentIndex = durationIndex
-                    self.storyMediaRefs = plan.mediaRefs
-                    self.storyStatus.text = self.text("StoryManualHandoff")
-                    self.updateAccountTools()
-                }, for: .touchUpInside)
-                self.storyRows.addArrangedSubview(button)
-            }
-            self.storyNext.isHidden = pages <= 1
-            self.storyStatus.text = self.text("StoryList") + ": " + String(plans.count)
-                + " · " + String(self.storyPage + 1) + "/" + String(pages)
-                + "\n" + self.text("StoryUnsupportedCount") + ": " + String(all.count - plans.count)
-        } catch { self.storyStatus.text = self.text("TasksUnavailable") }
+        self.storyPrevious.isHidden = true
+    }
+    private func renderStorySnapshot() {
+        self.clearStoryRows()
+        guard let all = self.storySnapshot else { return }
+        let privacy = ["contacts", "closeFriends", "everyone"]
+        let durations = [6, 12, 24, 48]
+        let plans = Array(all.reversed().filter { $0.peerID == nil && privacy.contains($0.privacy) && durations.contains($0.durationHours) })
+        let pages = max(1, (plans.count + 19) / 20)
+        self.storyPage = min(max(0, self.storyPage), pages - 1)
+        let lower = self.storyPage * 20
+        for plan in plans[lower..<min(plans.count, lower + 20)] {
+            let button = UIButton(type: .system)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.contentHorizontalAlignment = .leading
+            button.tintColor = self.presentationData.theme.list.itemAccentColor
+            let caption = plan.caption.isEmpty ? self.text("StoryUntitled") : String(plan.caption.prefix(80))
+            button.setTitle(caption + " · " + String(plan.mediaRefs.count), for: .normal)
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil, let privacyIndex = privacy.firstIndex(of: plan.privacy),
+                      let durationIndex = durations.firstIndex(of: plan.durationHours) else { return }
+                self.reviewedStory = plan
+                self.storyDeleteArmed = false
+                self.storyCaption.text = plan.caption
+                self.storyPrivacy.selectedSegmentIndex = privacyIndex
+                self.storyDuration.selectedSegmentIndex = durationIndex
+                self.storyMediaRefs = plan.mediaRefs
+                self.storyStatus.text = self.text("StoryManualHandoff")
+                self.updateAccountTools()
+            }, for: .touchUpInside)
+            self.storyRows.addArrangedSubview(button)
+        }
+        self.storyNext.isHidden = self.storyPage + 1 >= pages
+        self.storyPrevious.isHidden = self.storyPage == 0
+        self.storyStatus.text = self.text("StoryList") + ": " + String(plans.count)
+            + " · " + String(self.storyPage + 1) + "/" + String(pages)
+            + "\n" + self.text("StoryUnsupportedCount") + ": " + String(all.count - plans.count)
         self.updateAccountTools()
+    }
+    private func clearStudioSnapshots() {
+        self.contentRequest = nil
+        self.storyRequest = nil
+        self.contentSnapshot = nil
+        self.storySnapshot = nil
+        self.contentPage = 0
+        self.storyPage = 0
+        self.clearContentRows()
+        self.clearStoryRows()
     }
 
     private func ledger() throws -> ToolsLedger {
@@ -2678,6 +2774,7 @@ final class SGBusinessToolsController: ViewController {
         self.proxyStatusKey = nil
         self.clearInboxView()
         self.clearTaskReview()
+        self.clearStudioSnapshots()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
         self.accountMetaLoadGeneration += 1
@@ -2793,7 +2890,11 @@ final class SGBusinessToolsController: ViewController {
     private func updateAccountTools() {
         self.startAutomationCoordinator()
         let theme = self.presentationData.theme
-        if !self.moduleEnabled(.content) { self.clearPublishLookup(); self.publishStatus.text = nil }
+        if !self.moduleEnabled(.content) {
+            self.clearPublishLookup(); self.publishStatus.text = nil
+            self.contentRequest = nil; self.contentSnapshot = nil; self.clearContentRows()
+        }
+        if !self.moduleEnabled(.story) { self.storyRequest = nil; self.storySnapshot = nil; self.clearStoryRows() }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
@@ -2911,53 +3012,53 @@ final class SGBusinessToolsController: ViewController {
         self.contentHeading.text = self.text("Content")
         self.contentHeading.textColor = theme.list.itemPrimaryTextColor
         self.contentTitle.placeholder = self.text("ContentTitle")
-        self.contentTitle.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
-        self.contentBody.isEditable = self.moduleEnabled(.content) && !self.mediaBusy
+        self.contentTitle.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
+        self.contentBody.isEditable = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
         self.contentBody.textColor = theme.list.itemPrimaryTextColor
         self.contentBody.layer.borderColor = theme.list.itemBlocksSeparatorColor.cgColor
         self.contentBody.accessibilityLabel = self.text("ContentBody")
-        self.contentDate.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
+        self.contentDate.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
         self.contentDate.accessibilityLabel = self.text("ContentLocalDate")
-        self.contentDraftRows.isUserInteractionEnabled = self.moduleEnabled(.content) && !self.mediaBusy
+        self.contentDraftRows.isUserInteractionEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
         self.contentStatus.textColor = theme.list.itemSecondaryTextColor
         self.contentStatus.isHidden = self.contentStatus.text == nil
-        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentClearMedia, "ContentClearMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext")] {
+        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentClearMedia, "ContentClearMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext"), (self.contentPrevious, "TaskPrevious")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy
+            button.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
         }
         self.contentMediaCount.text = self.text("ContentMediaCount") + ": " + String(self.contentMediaRefs.count) + "/10"
         self.contentMediaCount.textColor = theme.list.itemSecondaryTextColor
-        self.contentMedia.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentMediaRefs.count < 10
+        self.contentMedia.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil && self.contentMediaRefs.count < 10
         self.contentClearMedia.isHidden = self.contentMediaRefs.isEmpty
         self.contentDelete.isHidden = self.reviewedDraft == nil && self.reviewedTemplate == nil
         self.contentUnplan.isHidden = self.reviewedDraft?.plannedAt == nil
         self.storyHeading.text = self.text("Story")
         self.storyHeading.textColor = theme.list.itemPrimaryTextColor
         self.storyCaption.placeholder = self.text("StoryCaption")
-        self.storyCaption.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy
-        self.storyPrivacy.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy
+        self.storyCaption.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
+        self.storyPrivacy.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
         self.storyPrivacy.setTitle(self.text("StoryContacts"), forSegmentAt: 0)
         self.storyPrivacy.setTitle(self.text("StoryCloseFriends"), forSegmentAt: 1)
         self.storyPrivacy.setTitle(self.text("StoryEveryone"), forSegmentAt: 2)
-        self.storyDuration.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy
-        self.storyRows.isUserInteractionEnabled = self.moduleEnabled(.story) && !self.mediaBusy
+        self.storyDuration.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
+        self.storyRows.isUserInteractionEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
         self.storyStatus.textColor = theme.list.itemSecondaryTextColor
         self.storyStatus.isHidden = self.storyStatus.text == nil
-        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative"), (self.storyNew, "StoryNew"), (self.storyList, "StoryList"), (self.storyNext, "ContentNext"), (self.storyAttach, "StoryAttach"), (self.storyPickMedia, "StoryPickMedia"), (self.storyCopyCaption, "StoryCopyCaption"), (self.storyClearMedia, "StoryClearMedia"), (self.storyDelete, self.storyDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete")] {
+        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative"), (self.storyNew, "StoryNew"), (self.storyList, "StoryList"), (self.storyNext, "ContentNext"), (self.storyPrevious, "TaskPrevious"), (self.storyAttach, "StoryAttach"), (self.storyPickMedia, "StoryPickMedia"), (self.storyCopyCaption, "StoryCopyCaption"), (self.storyClearMedia, "StoryClearMedia"), (self.storyDelete, self.storyDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy
+            button.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
         }
-        self.storyOpen.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.openNativeStory != nil
-        self.storyPickMedia.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyMediaRefs.count < 10
+        self.storyOpen.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.openNativeStory != nil
+        self.storyPickMedia.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.storyMediaRefs.count < 10
         self.storyMediaCount.text = self.text("StoryMediaCount") + ": " + String(self.storyMediaRefs.count) + "/10"
         self.storyMediaCount.textColor = theme.list.itemSecondaryTextColor
         self.storyMediaCount.font = .preferredFont(forTextStyle: .footnote)
         self.storyMediaCount.adjustsFontForContentSizeCategory = true
         self.storyMediaCount.numberOfLines = 0
         self.storyDelete.isHidden = self.reviewedStory == nil
-        self.storyAttach.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && !self.contentMediaRefs.isEmpty
+        self.storyAttach.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && !self.contentMediaRefs.isEmpty
         self.storyClearMedia.isHidden = self.storyMediaRefs.isEmpty
         self.campaignHeading.text = self.text("Campaign")
         self.campaignHeading.textColor = theme.list.itemPrimaryTextColor
@@ -3600,8 +3701,8 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
-            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
+            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
@@ -3622,7 +3723,6 @@ final class SGBusinessToolsController: ViewController {
         if self.selectedModule != selected {
             self.closeCRM()
             self.clearPublishLookup()
-            self.updateAccountTools()
         }
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
@@ -3638,6 +3738,8 @@ final class SGBusinessToolsController: ViewController {
             if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
         }
         if let selected, self.screens[selected].module == .task, self.moduleEnabled(.task) { self.refreshTaskCenter() }
+        if let selected, self.screens[selected].module == .content, self.moduleEnabled(.content) { self.listContent() }
+        if let selected, self.screens[selected].module == .story, self.moduleEnabled(.story) { self.listStoryDrafts() }
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
     }
