@@ -4,6 +4,14 @@ workflows:
     name: Business Suite - Test + Build IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
+    inputs:
+      compile_only:
+        description: Compile TelegramUI without building an IPA or booting a simulator
+        type: boolean
+        default: true
+    cache:
+      cache_paths:
+        - $HOME/.sg-business-disk-cache-v1
     environment:
       xcode: '27.1'
       groups:
@@ -19,11 +27,36 @@ workflows:
           bash ci/ensure-metal-toolchain.sh 2>&1 | tee ci-logs/metal.log
       - name: Run full core preflight
         script: bash ci/codemagic-business-suite.sh core
+      - name: Run device framework compile check
+        when:
+          condition: ${{ inputs.compile_only }}
+        script: bash ci/codemagic-business-suite.sh compile
       - name: Run native iOS XCTest
-        script: bash ci/codemagic-business-suite.sh native
+        script: |
+          if [[ "${{ inputs.compile_only }}" == "false" ]]; then
+            bash ci/codemagic-business-suite.sh native
+          else
+            echo 'Compile-only mode: simulator XCTest skipped.'
+          fi
       - name: Build and collect QA IPA
-        script: bash ci/codemagic-business-suite.sh ipa
+        script: |
+          if [[ "${{ inputs.compile_only }}" == "false" ]]; then
+            bash ci/codemagic-business-suite.sh ipa
+          else
+            echo 'Compile-only mode: IPA packaging skipped.'
+          fi
     artifacts:
       - build/artifacts/Swiftgram.ipa
       - build/artifacts/Swiftgram.DSYMs.zip
+      - ci-logs/*.log
+  business-suite-fast-check:
+    name: Business Suite - Fast Check
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: '27.1'
+    scripts:
+      - name: Check source compatibility and run core tests
+        script: bash ci/codemagic-business-suite.sh core
+    artifacts:
       - ci-logs/*.log
