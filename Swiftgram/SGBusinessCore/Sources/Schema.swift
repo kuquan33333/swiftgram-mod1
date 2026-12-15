@@ -191,24 +191,50 @@ public protocol SGBusinessStore: AnyObject {
     func upsertCustomer(_ customer: SGCustomer)
     func customer(id: UUID) -> SGCustomer?
     func allCustomers() -> [SGCustomer]
+    /// Xoá nick kèm jobs/hội thoại/identities/trạng thái an toàn liên quan
+    /// trong một giao dịch; không để job queued của nick đã xoá gửi tiếp.
+    func deleteAccount(_ key: SGAccountKey)
+    func deleteConversation(_ key: SGConversationKey)
+    /// Xoá khách kèm identities/hội thoại/job/consent/ghi chú liên quan.
+    func deleteCustomer(id: UUID)
 }
 
 public final class SGInMemoryBusinessStore: SGBusinessStore {
+    private let lock = NSRecursiveLock()
     private var accounts: [SGAccountKey: SGBusinessAccount] = [:]
     private var conversationMap: [SGConversationKey: SGConversationSummary] = [:]
     private var customers: [UUID: SGCustomer] = [:]
 
     public init() {}
 
-    public func upsertAccount(_ account: SGBusinessAccount) { accounts[account.key] = account }
-    public func account(for key: SGAccountKey) -> SGBusinessAccount? { accounts[key] }
+    public func upsertAccount(_ account: SGBusinessAccount) { lock.lock(); defer { lock.unlock() }; accounts[account.key] = account }
+    public func account(for key: SGAccountKey) -> SGBusinessAccount? { lock.lock(); defer { lock.unlock() }; return accounts[key] }
     public func allAccounts() -> [SGBusinessAccount] {
-        accounts.values.sorted { $0.displayName < $1.displayName }
+        lock.lock(); defer { lock.unlock() }
+        return accounts.values.sorted { $0.displayName < $1.displayName }
+    }
+    public func deleteAccount(_ key: SGAccountKey) {
+        lock.lock(); defer { lock.unlock() }
+        accounts.removeValue(forKey: key)
+        conversationMap = conversationMap.filter { $0.key.account != key }
+        for id in Array(customers.keys) {
+            customers[id]?.identities.removeAll { $0.account == key }
+        }
+    }
+    public func deleteConversation(_ key: SGConversationKey) {
+        lock.lock(); defer { lock.unlock() }
+        conversationMap.removeValue(forKey: key)
+    }
+    public func deleteCustomer(id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        customers.removeValue(forKey: id)
+        conversationMap = conversationMap.filter { $0.value.customerID != id }
     }
 
-    public func upsertConversation(_ summary: SGConversationSummary) { conversationMap[summary.key] = summary }
+    public func upsertConversation(_ summary: SGConversationSummary) { lock.lock(); defer { lock.unlock() }; conversationMap[summary.key] = summary }
     public func conversations(platform: SGPlatform?) -> [SGConversationSummary] {
-        conversationMap.values
+        lock.lock(); defer { lock.unlock() }
+        return conversationMap.values
             .filter { platform == nil || $0.key.account.platform == platform }
             .sorted {
                 if $0.isPinned != $1.isPinned { return $0.isPinned }
@@ -216,13 +242,15 @@ public final class SGInMemoryBusinessStore: SGBusinessStore {
             }
     }
 
-    public func upsertCustomer(_ customer: SGCustomer) { customers[customer.id] = customer }
-    public func customer(id: UUID) -> SGCustomer? { customers[id] }
+    public func upsertCustomer(_ customer: SGCustomer) { lock.lock(); defer { lock.unlock() }; customers[customer.id] = customer }
+    public func customer(id: UUID) -> SGCustomer? { lock.lock(); defer { lock.unlock() }; return customers[id] }
     public func allCustomers() -> [SGCustomer] {
-        customers.values.sorted { $0.score > $1.score }
+        lock.lock(); defer { lock.unlock() }
+        return customers.values.sorted { $0.score > $1.score }
     }
 
     public var totalUnread: Int {
-        conversationMap.values.reduce(0) { $0 + ($1.isMuted ? 0 : $1.unreadCount) }
+        lock.lock(); defer { lock.unlock() }
+        return conversationMap.values.reduce(0) { $0 + ($1.isMuted ? 0 : $1.unreadCount) }
     }
 }

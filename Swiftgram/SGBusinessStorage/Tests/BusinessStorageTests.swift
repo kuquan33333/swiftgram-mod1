@@ -384,3 +384,58 @@ final class BusinessStorageTests: XCTestCase {
         recovered.close()
     }
 }
+
+extension BusinessStorageTests {
+    func testDeleteAccountAndCustomerCascade() throws {
+        let store = try makeStore()
+        let key = SGAccountKey(platform: .zalo, localAccountID: "nick-del")
+        let other = SGAccountKey(platform: .zalo, localAccountID: "nick-keep")
+        store.upsertAccount(SGBusinessAccount(key: key, displayName: "Del"))
+        store.upsertAccount(SGBusinessAccount(key: other, displayName: "Keep"))
+        let customer = SGCustomer(displayName: "Khách", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: key),
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u2", account: other),
+        ])
+        store.upsertCustomer(customer)
+        let conv = SGConversationSummary(
+            key: SGConversationKey(account: key, remoteConversationID: "u1"),
+            title: "Khách", lastMessageAt: Date(), customerID: customer.id)
+        store.upsertConversation(conv)
+        var job = SGJob(idempotencyKey: "del-1", account: key, conversation: conv.key,
+                        priority: .automation, createdAt: Date(),
+                        payload: SGJobPayload(channel: .zaloText, recipientID: "u1", text: "hi",
+                                              metadata: ["customerID": customer.id.uuidString]))
+        job.state = .queued
+        XCTAssertTrue(store.enqueueJob(job))
+        store.setSafetyData(Data("x".utf8), forKey: "zalo.nick-del.safety.v1")
+        store.setSafetyData(Data("y".utf8), forKey: "takeover.zalo:nick-del/u1")
+        store.setSafetyData(Data("z".utf8), forKey: "zalo.nick-keep.safety.v1")
+
+        store.deleteAccount(key)
+        XCTAssertNil(store.account(for: key))
+        XCTAssertNotNil(store.account(for: other))
+        XCTAssertTrue(store.jobs(account: key).isEmpty)
+        XCTAssertTrue(store.conversations(platform: nil).isEmpty)
+        XCTAssertEqual(store.customer(id: customer.id)?.identities.map { $0.account }, [other])
+        XCTAssertNil(store.safetyData(forKey: "zalo.nick-del.safety.v1"))
+        XCTAssertNil(store.safetyData(forKey: "takeover.zalo:nick-del/u1"))
+        XCTAssertNotNil(store.safetyData(forKey: "zalo.nick-keep.safety.v1"))
+
+        // Xoá khách: job/hội thoại gắn khách cũng biến mất.
+        let conv2 = SGConversationSummary(
+            key: SGConversationKey(account: other, remoteConversationID: "u2"),
+            title: "Khách", lastMessageAt: Date(), customerID: customer.id)
+        store.upsertConversation(conv2)
+        var job2 = SGJob(idempotencyKey: "del-2", account: other, conversation: conv2.key,
+                         priority: .automation, createdAt: Date(),
+                         payload: SGJobPayload(channel: .zaloText, recipientID: "u2", text: "hi",
+                                               metadata: ["customerID": customer.id.uuidString]))
+        job2.state = .queued
+        XCTAssertTrue(store.enqueueJob(job2))
+        store.deleteCustomer(id: customer.id)
+        XCTAssertNil(store.customer(id: customer.id))
+        XCTAssertTrue(store.jobs(account: other).isEmpty)
+        XCTAssertTrue(store.conversations(platform: nil).isEmpty)
+        store.close()
+    }
+}

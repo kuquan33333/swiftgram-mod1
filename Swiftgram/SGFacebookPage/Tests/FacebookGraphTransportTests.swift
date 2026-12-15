@@ -39,5 +39,20 @@ final class FacebookGraphTransportTests: XCTestCase {
             data: Data("oops".utf8), statusCode: 503)) {
             XCTAssertEqual($0 as? SGFBTransportError, .ambiguous("http-503"))
         }
+        // 2xx thiếu message_id: Meta có thể đã nhận, ambiguous chứ không
+        // rejected (rejected sẽ mở đường gửi trùng private reply).
+        XCTAssertThrowsError(try SGFacebookGraphRequestBuilder.parseResponse(
+            data: Data(#"{"recipient_id":"p"}"#.utf8), statusCode: 200)) {
+            XCTAssertEqual($0 as? SGFBTransportError, .ambiguous("missing-message-id"))
+        }
+        // Rate-limit: transient để hàng đợi retry backoff.
+        XCTAssertThrowsError(try SGFacebookGraphRequestBuilder.parseResponse(
+            data: Data(#"{"error":{"code":613,"message":"rate limit"}}"#.utf8), statusCode: 400)) {
+            XCTAssertEqual($0 as? SGFBTransportError, .transient("rate limit"))
+        }
+        XCTAssertThrowsError(try SGFacebookGraphRequestBuilder.parseResponse(
+            data: Data("slow down".utf8), statusCode: 429)) {
+            XCTAssertEqual($0 as? SGFBTransportError, .transient("http-429"))
+        }
     }
 }

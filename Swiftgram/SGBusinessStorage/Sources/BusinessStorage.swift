@@ -231,12 +231,85 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    /// Xoá nick trong một giao dịch: jobs (kể cả queued), hội thoại,
+    /// identities của khách gắn nick này và mọi trạng thái an toàn theo
+    /// namespace của nick. Payload khách được cập nhật bỏ identity đã xoá
+    /// để không sống lại từ JSON. Bí mật Keychain do tầng app xoá theo ref.
     public func deleteAccount(_ key: SGAccountKey) {
         perform(()) {
-            try runLocked(
-                "DELETE FROM accounts WHERE platform=? AND local_account_id=?",
-                [.text(key.platform.rawValue), .text(key.localAccountID)])
+            try transactionLocked {
+                let platform = key.platform.rawValue
+                let localID = key.localAccountID
+                // Cập nhật payload khách trước khi xoá bảng identities.
+                let customerRows = try payloadsLocked("SELECT payload FROM customers", [])
+                for row in customerRows {
+                    guard var customer = decode(SGCustomer.self, row),
+                          customer.identities.contains(where: { $0.account == key }) else { continue }
+                    customer.identities.removeAll { $0.account == key }
+                    try runLocked("UPDATE customers SET payload=? WHERE id=?",
+                                  [.text(try encode(customer)), .text(customer.id.uuidString)])
+                }
+                try runLocked("DELETE FROM jobs WHERE platform=? AND local_account_id=?",
+                              [.text(platform), .text(localID)])
+                try runLocked("DELETE FROM conversations WHERE platform=? AND local_account_id=?",
+                              [.text(platform), .text(localID)])
+                try runLocked("DELETE FROM customer_identities WHERE platform=? AND local_account_id=?",
+                              [.text(platform), .text(localID)])
+                // Snapshot coordinator cũng chứa mục theo nick: lọc bỏ để
+                // restart không khôi phục rate-limit/dedupe/takeover đã xoá.
+                try scrubCoordinatorSnapshotsLocked(account: key)
+                for prefix in Self.safetyPrefixes(for: key) {
+                    try runLocked(
+                        "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
+                        [.text(Self.escapedLikePrefix(prefix) + "%")])
+                }
+                try runLocked(
+                    "DELETE FROM accounts WHERE platform=? AND local_account_id=?",
+                    [.text(platform), .text(localID)])
+            }
         }
+    }
+
+
+    private func scrubCoordinatorSnapshotsLocked(account key: SGAccountKey) throws {
+        func load<T: Decodable>(_ type: T.Type, _ safetyKey: String) -> T? {
+            guard let raw = try? payloadsLocked(
+                "SELECT value FROM safety_state WHERE key=?", [.text(safetyKey)]),
+                  let encoded = raw.first.flatMap({ $0 }),
+                  let data = Data(base64Encoded: encoded) else { return nil }
+            return try? JSONDecoder().decode(type, from: data)
+        }
+        func save<T: Encodable>(_ value: T, _ safetyKey: String) throws {
+            let data = try JSONEncoder().encode(value)
+            try runLocked(
+                "UPDATE safety_state SET value=? WHERE key=?",
+                [.text(data.base64EncodedString()), .text(safetyKey)])
+        }
+        if var snapshot = load(SGRateLimiterSnapshot.self, "coordinator.rateLimiter.v1") {
+            snapshot.entries.removeAll { $0.account == key }
+            try save(snapshot, "coordinator.rateLimiter.v1")
+        }
+        if var snapshot = load(SGDedupeSnapshot.self, "coordinator.dedupe.v1") {
+            snapshot.keys.removeAll { $0.hasPrefix("\(key)/") }
+            try save(snapshot, "coordinator.dedupe.v1")
+        }
+        if var snapshot = load(SGTakeoverSnapshot.self, "coordinator.takeover.v1") {
+            snapshot.entries.removeAll { $0.conversation.account == key }
+            try save(snapshot, "coordinator.takeover.v1")
+        }
+    }
+
+    private static func safetyPrefixes(for key: SGAccountKey) -> [String] {
+        let account = key.description
+        return [
+            "zalo.\(key.localAccountID).",
+            "facebookPage.\(key.localAccountID).",
+            "takeover.\(account)/",
+            "dedupe.coordinator.\(account)/",
+            "dedupe.zalo.\(account)/",
+            "rateLimit.coordinator.\(account).",
+            "rateLimit.zalo.\(account).",
+        ]
     }
 
     // MARK: - SGBusinessStore: hội thoại
@@ -344,12 +417,57 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    /// Xoá khách trong một giao dịch: jobs nhắm tới khách/identity của
+    /// khách, hội thoại đã gắn khách, identities, thẻ/ghi chú/lịch hẹn/
+    /// đơn/consent và trạng thái an toàn của các hội thoại đó.
     public func deleteCustomer(id: UUID) {
         perform(()) {
             try transactionLocked {
-                try runLocked("DELETE FROM customer_identities WHERE customer_id=?",
-                              [.text(id.uuidString)])
-                try runLocked("DELETE FROM customers WHERE id=?", [.text(id.uuidString)])
+                let customerID = id.uuidString
+                // Hội thoại của khách: xoá safety takeover/dedupe theo khoá.
+                let conversationRows = try payloadsLocked(
+                    "SELECT payload FROM conversations WHERE customer_id=?", [.text(customerID)])
+                for row in conversationRows {
+                    guard let summary = decode(SGConversationSummary.self, row) else { continue }
+                    for prefix in [
+                        "takeover.\(summary.key.description)",
+                        "dedupe.coordinator.\(summary.key.description)/",
+                        "dedupe.zalo.\(summary.key.description)/",
+                    ] {
+                        try runLocked(
+                            "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
+                            [.text(Self.escapedLikePrefix(prefix) + "%")])
+                    }
+                }
+                // Cửa sổ Facebook theo PSID của identity khách.
+                let identityRows = try rowsLocked(
+                    "SELECT platform, remote_user_id, local_account_id FROM customer_identities WHERE customer_id=?",
+                    [.text(customerID)])
+                for row in identityRows where row.count == 3 {
+                    guard let remote = row[1], let local = row[2] else { continue }
+                    try runLocked(
+                        "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
+                        [.text(Self.escapedLikePrefix("facebookPage.\(local).window.\(remote)") + "%")])
+                }
+                // Jobs: theo metadata customerID hoặc người nhận khớp identity.
+                try runLocked(
+                    "DELETE FROM jobs WHERE payload LIKE ? ESCAPE '\\'",
+                    [.text("%\"customerID\":\"\(customerID)\"%")])
+                try runLocked(
+                    """
+                    DELETE FROM jobs WHERE EXISTS (
+                        SELECT 1 FROM customer_identities ci
+                        WHERE ci.customer_id=?
+                          AND ci.platform=jobs.platform
+                          AND ci.local_account_id=jobs.local_account_id
+                          AND ci.remote_user_id=jobs.remote_conversation_id)
+                    """, [.text(customerID)])
+                try runLocked("DELETE FROM conversations WHERE customer_id=?", [.text(customerID)])
+                for table in ["customer_identities", "customer_tags", "notes",
+                              "appointments", "orders", "consent"] {
+                    try runLocked("DELETE FROM \(table) WHERE customer_id=?", [.text(customerID)])
+                }
+                try runLocked("DELETE FROM customers WHERE id=?", [.text(customerID)])
             }
         }
     }

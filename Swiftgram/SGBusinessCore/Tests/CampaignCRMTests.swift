@@ -211,3 +211,25 @@ extension CampaignCRMTests {
         XCTAssertFalse(merged.flags.campaigns)
     }
 }
+
+extension CampaignCRMTests {
+    func testCoordinatorConcurrentAccess() {
+        let now = Date(timeIntervalSince1970: 200_000)
+        let coordinator = SGBusinessCoordinator(
+            flags: SGFeatureFlags(automation: true, aiAutoReply: true, zalo: true))
+        coordinator.store.upsertAccount(SGBusinessAccount(key: account, displayName: "Shop"))
+        let conversation = SGConversationKey(account: account, remoteConversationID: "u-concurrent")
+        DispatchQueue.concurrentPerform(iterations: 100) { index in
+            let event = SGInboundEvent(
+                message: SGMessageKey(conversation: conversation, remoteMessageID: "m\(index)"),
+                senderID: "u", text: "hi", receivedAt: now)
+            let summary = SGConversationSummary(key: conversation, title: "U", lastMessageAt: now)
+            _ = coordinator.handleInbound(event: event, summary: summary, customer: nil, now: now)
+            _ = coordinator.flags
+            coordinator.recordManualReply(conversation: conversation, at: now)
+            _ = coordinator.auditTrail
+        }
+        XCTAssertEqual(coordinator.auditTrail.count, 100)
+        XCTAssertEqual(coordinator.lastManualReplyAt(for: conversation), now)
+    }
+}

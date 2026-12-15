@@ -200,4 +200,111 @@ final class FacebookPageClientTests: XCTestCase {
             toPSID: "psid1", text: "hi", transport: StubTransport(), now: now)
         XCTAssertEqual(ok, .sent(messageID: "fb-m1"))
     }
+
+    /// Gửi qua job store chung: xếp hàng, restart client vẫn gửi được,
+    /// idempotency chặn xếp trùng, lỗi tạm retry backoff rồi thành công.
+    func testSendThroughJobStoreWithTransientRetry() async {
+        let safety = SGInMemorySafetyStateStore()
+        let jobs = SGInMemoryJobStore()
+        let page = SGFacebookPage(
+            id: "page1", name: "Anh Khoi",
+            accountKey: SGAccountKey(platform: .facebookPage, localAccountID: "page1"))
+        let now = Date()
+        let first = SGFacebookPageClient(page: page, safetyStore: safety, jobStore: jobs)
+        _ = first.normalize(SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psid1", messageID: "m1",
+            text: "hi", timestamp: now), receivedAt: now)
+        let queued = first.enqueueSend(
+            toPSID: "psid1", text: "Dạ còn hàng ạ",
+            idempotencyKey: "reply-m1", now: now)
+        XCTAssertNotNil(queued)
+        XCTAssertNil(first.enqueueSend(
+            toPSID: "psid1", text: "trùng",
+            idempotencyKey: "reply-m1", now: now))
+
+        // Restart: client mới cùng job store, transport rate-limit lần đầu.
+        let restarted = SGFacebookPageClient(page: page, safetyStore: safety, jobStore: jobs)
+        let transient = await restarted.processNext(
+            transport: FailingTransport(error: .transient("rate limit")), now: now)
+        XCTAssertEqual(transient?.state, .queued)
+        XCTAssertEqual(transient?.attempts, 1)
+        XCTAssertEqual(transient?.notBefore, now.addingTimeInterval(30))
+        // Chưa tới giờ backoff: không gửi sớm.
+        let early = await restarted.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(10))
+        XCTAssertNil(early)
+        let sent = await restarted.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(31))
+        XCTAssertEqual(sent?.state, .succeeded)
+        XCTAssertEqual(sent?.attempts, 2)
+        XCTAssertEqual(sent?.payload?.metadata["sentMessageID"], "fb-m1")
+    }
+
+    /// Job ngoài cửa sổ lúc gửi thật bị failed, không gọi transport;
+    /// ambiguous sang unknown và không tự gửi lại.
+    func testJobOutsideWindowAndAmbiguous() async {
+        let jobs = SGInMemoryJobStore()
+        let client = SGFacebookPageClient(
+            page: SGFacebookPage(
+                id: "page1", name: "Anh Khoi",
+                accountKey: SGAccountKey(platform: .facebookPage, localAccountID: "page1")),
+            jobStore: jobs)
+        let now = Date()
+        _ = client.normalize(SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psid1", messageID: "m1",
+            text: "hi", timestamp: now), receivedAt: now)
+        _ = client.enqueueSend(
+            toPSID: "psid1", text: "muộn", idempotencyKey: "late", now: now)
+        let late = await client.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(25 * 3600))
+        XCTAssertEqual(late?.state, .failed)
+        XCTAssertEqual(late?.lastError, "outside-window")
+
+        _ = client.enqueuePrivateReply(
+            commentID: "cmt1", text: "hi", idempotencyKey: "pr1", now: now)
+        let unknown = await client.processNext(
+            transport: FailingTransport(error: .ambiguous("timeout")), now: now)
+        XCTAssertEqual(unknown?.state, .unknown)
+        XCTAssertTrue(client.hasPrivateReplied(commentID: "cmt1"))
+        let again = await client.processNext(transport: StubTransport(), now: now)
+        XCTAssertNil(again) // unknown không tự retry
+    }
+
+    /// Dedupe TTL theo thời điểm nhận; timestamp tương lai bị kẹp,
+    /// tin cũ hơn 24h và thiếu timestamp không mở cửa sổ.
+    func testNormalizeTimestampClampingAndDedupeTTL() {
+        let safety = SGInMemorySafetyStateStore()
+        let client = SGFacebookPageClient(
+            page: SGFacebookPage(
+                id: "page1", name: "Anh Khoi",
+                accountKey: SGAccountKey(platform: .facebookPage, localAccountID: "page1")),
+            safetyStore: safety)
+        let now = Date()
+
+        // Tin 8 ngày tuổi relay gửi lại: dedupe tính từ lúc nhận nên
+        // một giờ sau vẫn trùng, và cửa sổ không mở lại.
+        let old = SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psidOld", messageID: "old1",
+            text: "hi", timestamp: now.addingTimeInterval(-8 * 24 * 3600))
+        XCTAssertNotNil(client.normalize(old, receivedAt: now))
+        XCTAssertNil(client.normalize(old, receivedAt: now.addingTimeInterval(3600)))
+        XCTAssertFalse(client.window(forPSID: "psidOld").canReply(now: now))
+
+        // Timestamp tương lai bị kẹp về thời điểm nhận: cửa sổ đóng
+        // đúng 24h sau lúc nhận, không kéo dài thêm.
+        let future = SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psidFuture", messageID: "f1",
+            text: "hi", timestamp: now.addingTimeInterval(48 * 3600))
+        XCTAssertNotNil(client.normalize(future, receivedAt: now))
+        XCTAssertTrue(client.window(forPSID: "psidFuture")
+            .canReply(now: now.addingTimeInterval(23 * 3600)))
+        XCTAssertFalse(client.window(forPSID: "psidFuture")
+            .canReply(now: now.addingTimeInterval(25 * 3600)))
+
+        // Thiếu timestamp: sự kiện vẫn vào hộp thư nhưng không mở cửa sổ.
+        let noTimestamp = SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psidNone", messageID: "n1", text: "hi")
+        XCTAssertNotNil(client.normalize(noTimestamp, receivedAt: now))
+        XCTAssertFalse(client.window(forPSID: "psidNone").canReply(now: now))
+    }
 }

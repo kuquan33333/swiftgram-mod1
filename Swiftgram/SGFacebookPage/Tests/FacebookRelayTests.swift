@@ -81,7 +81,7 @@ final class FacebookRelayTests: XCTestCase {
         XCTAssertEqual(events[0].senderPSID, "psid1")
         XCTAssertEqual(events[0].text, "Shop ơi còn hàng không?")
         XCTAssertFalse(events[0].isFromPage)
-        XCTAssertEqual(events[0].timestamp.timeIntervalSince1970, 1734300000.123, accuracy: 0.001)
+        XCTAssertEqual(events[0].timestamp?.timeIntervalSince1970 ?? 0, 1734300000.123, accuracy: 0.001)
         XCTAssertEqual(events[1].kind, .postback)
         XCTAssertEqual(events[1].text, "Xem giá")
         XCTAssertTrue(events[2].isFromPage)

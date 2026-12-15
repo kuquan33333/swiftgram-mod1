@@ -62,7 +62,9 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
     public var senderName: String
     public var messageID: String
     public var text: String
-    public var timestamp: Date
+    /// Thời điểm phía Meta; nil khi payload thiếu timestamp. Thiếu thì
+    /// KHÔNG mở cửa sổ 24h (không suy diễn khách vừa nhắn).
+    public var timestamp: Date?
     public var kind: SGFBWebhookKind
     /// Mã bình luận khi kind = .comment, dùng cho private reply.
     public var commentID: String?
@@ -74,7 +76,7 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
         senderName: String = "",
         messageID: String,
         text: String,
-        timestamp: Date,
+        timestamp: Date? = nil,
         kind: SGFBWebhookKind = .message,
         commentID: String? = nil,
         isFromPage: Bool = false
@@ -94,6 +96,8 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
 public enum SGFBTransportError: Error, Equatable, Sendable {
     case rejected(String)
     case ambiguous(String)
+    /// Lỗi tạm chắc chắn chưa gửi (rate-limit 429/613...): retry backoff.
+    case transient(String)
     case tokenExpired
 }
 
@@ -114,6 +118,8 @@ public enum SGFBSendOutcome: Equatable, Sendable {
     case needsLogin
     case failed(reason: String)
     case unknown(reason: String)
+    /// Lỗi tạm: job đã xếp lại trong hàng đợi, sẽ tự gửi sau backoff.
+    case retryLater(reason: String)
 }
 
 /// Client logic cho một Page: chuẩn hoá webhook, theo dõi cửa sổ 24h theo khách,
@@ -134,6 +140,12 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// Nơi persist cửa sổ 24h/dedupe/private-replied/needsLogin.
     /// Tầng app truyền bản SQLite; nil thì chỉ giữ trong RAM như trước.
     private let safetyStore: (any SGSafetyStateStore)?
+    /// Hàng đợi job bền vững dùng chung (SQLite ở tầng app): mọi lần gửi
+    /// đều qua đây để restart không mất tin, idempotency chống gửi trùng,
+    /// lỗi tạm retry backoff, kết quả không rõ sang unknown.
+    public let jobStore: any SGJobStore
+    private let workerID = "facebook-\(UUID().uuidString)"
+    private var sendInFlight = false
 
     private struct SafetySnapshot: Codable {
         var windows: [String: Date] = [:]
@@ -144,9 +156,16 @@ public final class SGFacebookPageClient: @unchecked Sendable {
 
     private var safetyKey: String { "facebookPage.\(page.id).safety.v1" }
 
-    public init(page: SGFacebookPage, safetyStore: (any SGSafetyStateStore)? = nil) {
+    public init(
+        page: SGFacebookPage,
+        safetyStore: (any SGSafetyStateStore)? = nil,
+        jobStore: (any SGJobStore)? = nil
+    ) {
         self.page = page
         self.safetyStore = safetyStore
+        self.jobStore = jobStore ?? SGInMemoryJobStore()
+        // Job running của phiên trước quá hạn lease -> unknown, không gửi lại.
+        self.jobStore.recoverExpiredJobLeases(now: Date())
         restoreSafetyState()
     }
 
@@ -272,14 +291,20 @@ public final class SGFacebookPageClient: @unchecked Sendable {
 
     /// Chuẩn hoá sự kiện webhook. Trả về nil nếu sự kiện của Page khác hoặc trùng.
     /// Tin của khách sẽ mở/gia hạn cửa sổ 24h.
-    public func normalize(_ raw: SGFBWebhookEvent) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
+    /// - Dedupe TTL tính từ thời điểm NHẬN (`receivedAt`), không phải
+    ///   timestamp sự kiện: tin cũ bị relay gửi lại muộn vẫn bị chặn trùng.
+    /// - Timestamp sự kiện được kẹp vào [receivedAt-24h, receivedAt]:
+    ///   timestamp tương lai không kéo dài cửa sổ quá chính sách Meta,
+    ///   tin cũ hơn 24h không mở lại cửa sổ.
+    /// - Thiếu timestamp: không mở cửa sổ (không suy diễn khách vừa nhắn).
+    public func normalize(
+        _ raw: SGFBWebhookEvent, receivedAt: Date = Date()
+    ) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
         guard raw.pageID == page.id else { return nil }
         let isNew: Bool
         if let safetyStore {
-            // Claim dedupe nguyên tử có TTL trước; registry RAM chỉ là
-            // ảnh chụp phụ để tương thích snapshot cũ.
             isNew = safetyStore.registerSafetyDedupeKey(
-                "facebookPage.\(raw.pageID).\(raw.messageID)", now: raw.timestamp)
+                "facebookPage.\(raw.pageID).\(raw.messageID)", now: receivedAt)
             if isNew {
                 lock.lock()
                 _ = dedupe.register("\(raw.pageID)/\(raw.messageID)")
@@ -290,27 +315,29 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             isNew = dedupe.register("\(raw.pageID)/\(raw.messageID)")
             lock.unlock()
         }
-        if isNew && !raw.isFromPage && (raw.kind == .message || raw.kind == .postback) {
+        let clampedTimestamp = raw.timestamp.map {
+            min(max($0, receivedAt.addingTimeInterval(-SGFBMessageWindow.windowLength)), receivedAt)
+        }
+        if isNew, !raw.isFromPage, raw.kind == .message || raw.kind == .postback,
+           let eventAt = clampedTimestamp {
             lock.lock()
             var window = windows[raw.senderPSID] ?? SGFBMessageWindow()
-            window.recordUserMessage(at: raw.timestamp)
+            window.recordUserMessage(at: eventAt)
             windows[raw.senderPSID] = window
             lock.unlock()
-            // Mốc cửa sổ khoá riêng từng khách, tự hết hạn sau 24 giờ.
             safetyStore?.recordSafetyFacebookWindow(
-                pageID: page.id, psid: raw.senderPSID, at: raw.timestamp)
+                pageID: page.id, psid: raw.senderPSID, at: eventAt)
         }
         guard isNew else { return nil }
-        // Cửa sổ 24h + dedupe phải sống qua restart: mất cửa sổ là chặn
-        // nhầm khách còn hạn, mất dedupe là trả lời trùng sự kiện cũ.
         persistSafetyState()
 
+        let displayAt = clampedTimestamp ?? receivedAt
         let conversationKey = SGConversationKey(account: page.accountKey, remoteConversationID: raw.senderPSID)
         let event = SGInboundEvent(
             message: SGMessageKey(conversation: conversationKey, remoteMessageID: raw.messageID),
             senderID: raw.senderPSID,
             text: raw.text,
-            receivedAt: raw.timestamp,
+            receivedAt: displayAt,
             isFromSelf: raw.isFromPage
         )
         let summary = SGConversationSummary(
@@ -318,14 +345,236 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             kind: .pageInbox,
             title: raw.senderName.isEmpty ? raw.senderPSID : raw.senderName,
             lastMessagePreview: String(raw.text.prefix(120)),
-            lastMessageAt: raw.timestamp,
+            lastMessageAt: displayAt,
             unreadCount: raw.isFromPage ? 0 : 1,
             needsReply: !raw.isFromPage
         )
         return (event, summary)
     }
 
-    /// Gửi tin thường: chỉ khi còn trong cửa sổ 24h.
+    // MARK: - Gửi qua hàng đợi job dùng chung
+
+    /// Xếp tin thường vào hàng đợi bền vững. Nil nếu token hết hạn,
+    /// ngoài cửa sổ 24h, nội dung/người nhận rỗng, hoặc idempotencyKey
+    /// đã từng xếp (chống gửi trùng vĩnh viễn).
+    @discardableResult
+    public func enqueueSend(
+        toPSID psid: String,
+        text: String,
+        idempotencyKey: String,
+        priority: SGJobPriority = .automation,
+        now: Date = Date()
+    ) -> SGJob? {
+        guard !psid.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !isNeedsLogin,
+              window(forPSID: psid).canReply(now: now) else { return nil }
+        return enqueueJob(
+            channel: .facebookMessage, recipientID: psid, text: text,
+            idempotencyKey: idempotencyKey, priority: priority, now: now)
+    }
+
+    /// Xếp private reply vào hàng đợi. Quyền một-lần chỉ chiếm lúc gửi
+    /// thật trong processNext, xếp hàng không đốt quyền.
+    @discardableResult
+    public func enqueuePrivateReply(
+        commentID: String,
+        text: String,
+        idempotencyKey: String,
+        priority: SGJobPriority = .automation,
+        now: Date = Date()
+    ) -> SGJob? {
+        guard !commentID.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !isNeedsLogin else { return nil }
+        return enqueueJob(
+            channel: .facebookPrivateReply, recipientID: commentID, text: text,
+            idempotencyKey: idempotencyKey, priority: priority, now: now)
+    }
+
+    private func enqueueJob(
+        channel: SGJobChannel, recipientID: String, text: String,
+        idempotencyKey: String, priority: SGJobPriority, now: Date
+    ) -> SGJob? {
+        var job = SGJob(
+            idempotencyKey: idempotencyKey,
+            account: page.accountKey,
+            conversation: SGConversationKey(
+                account: page.accountKey, remoteConversationID: recipientID),
+            priority: priority,
+            state: .draft,
+            createdAt: now,
+            payload: SGJobPayload(channel: channel, recipientID: recipientID, text: text)
+        )
+        guard job.transition(to: .validated), job.transition(to: .queued) else { return nil }
+        guard jobStore.enqueueJob(job) else { return nil }
+        return job
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    /// Gửi job Facebook tới hạn tiếp theo. Kiểm tra lại cửa sổ 24h /
+    /// needsLogin / private-reply-once tại thời điểm gửi, không tin
+    /// trạng thái lúc xếp hàng. Lỗi tạm (429/613) retry backoff qua
+    /// sgApplyTransientFailure, hết lượt thì deadLetter; ambiguous sang
+    /// unknown không tự gửi lại.
+    @discardableResult
+    public func processNext(
+        transport: SGFacebookPageTransport,
+        now: Date = Date()
+    ) async -> SGJob? {
+        if isNeedsLogin { return nil }
+        let acquired: Bool = withLock {
+            if sendInFlight { return false }
+            sendInFlight = true
+            return true
+        }
+        guard acquired else { return nil }
+        defer { withLock { sendInFlight = false } }
+        // Chỉ claim khi có job tới hạn để không đốt attempts/lease.
+        let hasReady = jobStore.jobs(account: page.accountKey, state: .queued)
+            .contains { $0.notBefore <= now }
+        guard hasReady,
+              var job = jobStore.claimNextJob(
+                account: page.accountKey, owner: workerID, now: now)
+        else { return nil }
+
+        func finish(_ mutate: (inout SGJob) -> Void) -> SGJob {
+            mutate(&job)
+            job.updatedAt = now
+            jobStore.updateJob(job)
+            return job
+        }
+
+        guard let payload = job.payload, let text = payload.text, !text.isEmpty,
+              payload.channel == .facebookMessage || payload.channel == .facebookPrivateReply
+        else {
+            return finish {
+                _ = $0.transition(to: .unknown)
+                $0.lastError = "missing-or-foreign-payload"
+            }
+        }
+
+        if payload.channel == .facebookMessage,
+           !window(forPSID: payload.recipientID).canReply(now: now) {
+            return finish {
+                _ = $0.transition(to: .failed)
+                $0.lastError = "outside-window"
+            }
+        }
+        if payload.channel == .facebookPrivateReply,
+           !claimPrivateReply(commentID: payload.recipientID) {
+            return finish {
+                _ = $0.transition(to: .failed)
+                $0.lastError = isNeedsLogin ? "needs-login" : "already-replied"
+            }
+        }
+
+        do {
+            let messageID: String
+            switch payload.channel {
+            case .facebookPrivateReply:
+                messageID = try await transport.sendPrivateReply(
+                    pageID: page.id, commentID: payload.recipientID, text: text)
+                finishPrivateReply(commentID: payload.recipientID, markReplied: true)
+            default:
+                messageID = try await transport.sendMessage(
+                    pageID: page.id, recipientPSID: payload.recipientID, text: text)
+            }
+            return finish {
+                _ = $0.transition(to: .succeeded)
+                $0.lastError = nil
+                $0.payload?.metadata["sentMessageID"] = messageID
+            }
+        } catch let error as SGFBTransportError {
+            switch error {
+            case .transient(let reason):
+                // Chắc chắn chưa gửi: mở khoá private reply, retry backoff.
+                if payload.channel == .facebookPrivateReply {
+                    finishPrivateReply(commentID: payload.recipientID, markReplied: false)
+                }
+                return finish { sgApplyTransientFailure(&$0, error: reason, now: now) }
+            case .rejected(let reason):
+                if payload.channel == .facebookPrivateReply {
+                    finishPrivateReply(commentID: payload.recipientID, markReplied: false)
+                }
+                return finish {
+                    _ = $0.transition(to: .failed)
+                    $0.lastError = reason
+                }
+            case .ambiguous(let reason):
+                if payload.channel == .facebookPrivateReply {
+                    finishPrivateReply(commentID: payload.recipientID, markReplied: true)
+                }
+                return finish {
+                    _ = $0.transition(to: .unknown)
+                    $0.lastError = reason
+                }
+            case .tokenExpired:
+                if payload.channel == .facebookPrivateReply {
+                    finishPrivateReply(commentID: payload.recipientID, markReplied: false)
+                }
+                markNeedsLogin()
+                return finish {
+                    _ = $0.transition(to: .failed)
+                    $0.lastError = "needs-login"
+                }
+            }
+        } catch {
+            if payload.channel == .facebookPrivateReply {
+                finishPrivateReply(commentID: payload.recipientID, markReplied: true)
+            }
+            return finish {
+                _ = $0.transition(to: .unknown)
+                $0.lastError = String(describing: error)
+            }
+        }
+    }
+
+    /// Chạy hàng đợi tới khi job của mình có kết quả hoặc phải chờ
+    /// backoff; job cũ xếp trước được gửi trước đúng thứ tự hàng đợi.
+    private func drainUntilSettled(
+        jobID: UUID, transport: SGFacebookPageTransport, now: Date
+    ) async -> SGJob? {
+        for _ in 0..<100 {
+            guard let current = jobStore.job(id: jobID) else { return nil }
+            if current.state != .queued || current.notBefore > now {
+                return current
+            }
+            if await processNext(transport: transport, now: now) == nil {
+                return jobStore.job(id: jobID)
+            }
+        }
+        return jobStore.job(id: jobID)
+    }
+
+    private func outcome(for job: SGJob?) -> SGFBSendOutcome {
+        guard let job else { return .unknown(reason: "job-missing") }
+        switch job.state {
+        case .succeeded:
+            return .sent(messageID: job.payload?.metadata["sentMessageID"] ?? "")
+        case .unknown:
+            return .unknown(reason: job.lastError ?? "unknown")
+        case .queued:
+            return .retryLater(reason: job.lastError ?? "queued")
+        case .deadLetter:
+            return .failed(reason: job.lastError ?? "dead-letter")
+        case .failed:
+            switch job.lastError {
+            case "outside-window": return .outsideWindow
+            case "already-replied": return .alreadyReplied
+            case "needs-login": return .needsLogin
+            default: return .failed(reason: job.lastError ?? "failed")
+            }
+        default:
+            return .unknown(reason: job.lastError ?? job.state.rawValue)
+        }
+    }
+
+    /// Gửi tin thường qua hàng đợi job: chỉ khi còn trong cửa sổ 24h.
     public func sendMessage(
         toPSID psid: String,
         text: String,
@@ -336,52 +585,27 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         guard window(forPSID: psid).canReply(now: now) else {
             return .outsideWindow
         }
-        do {
-            let messageID = try await transport.sendMessage(pageID: page.id, recipientPSID: psid, text: text)
-            return .sent(messageID: messageID)
-        } catch let error as SGFBTransportError {
-            switch error {
-            case .rejected(let reason): return .failed(reason: reason)
-            case .ambiguous(let reason): return .unknown(reason: reason)
-            case .tokenExpired: markNeedsLogin(); return .needsLogin
-            }
-        } catch {
-            return .unknown(reason: String(describing: error))
-        }
+        guard let job = enqueueSend(
+            toPSID: psid, text: text,
+            idempotencyKey: "fb-send-\(UUID().uuidString)", now: now)
+        else { return .failed(reason: "enqueue-rejected") }
+        return outcome(for: await drainUntilSettled(jobID: job.id, transport: transport, now: now))
     }
 
-    /// Private reply cho bình luận: đường hợp lệ khi khách chưa mở cửa sổ chat.
+    /// Private reply qua hàng đợi job: đường hợp lệ khi khách chưa mở
+    /// cửa sổ chat, đúng một lần cho mỗi bình luận.
     public func sendPrivateReply(
         commentID: String,
         text: String,
-        transport: SGFacebookPageTransport
+        transport: SGFacebookPageTransport,
+        now: Date = Date()
     ) async -> SGFBSendOutcome {
-        // Chiếm quyền gửi nguyên tử: hai luồng cùng bấm cũng chỉ một lần đi.
-        guard claimPrivateReply(commentID: commentID) else {
-            return isNeedsLogin ? .needsLogin : .alreadyReplied
-        }
-        do {
-            let messageID = try await transport.sendPrivateReply(pageID: page.id, commentID: commentID, text: text)
-            finishPrivateReply(commentID: commentID, markReplied: true)
-            return .sent(messageID: messageID)
-        } catch let error as SGFBTransportError {
-            switch error {
-            case .rejected(let reason):
-                // Chắc chắn chưa gửi: cho phép thử lại sau khi sửa nguyên nhân.
-                finishPrivateReply(commentID: commentID, markReplied: false)
-                return .failed(reason: reason)
-            case .ambiguous(let reason):
-                // Có thể đã gửi: khoá comment này, không private reply lần hai.
-                finishPrivateReply(commentID: commentID, markReplied: true)
-                return .unknown(reason: reason)
-            case .tokenExpired:
-                finishPrivateReply(commentID: commentID, markReplied: false)
-                markNeedsLogin()
-                return .needsLogin
-            }
-        } catch {
-            finishPrivateReply(commentID: commentID, markReplied: true)
-            return .unknown(reason: String(describing: error))
-        }
+        if isNeedsLogin { return .needsLogin }
+        if hasPrivateReplied(commentID: commentID) { return .alreadyReplied }
+        guard let job = enqueuePrivateReply(
+            commentID: commentID, text: text,
+            idempotencyKey: "fb-private-\(UUID().uuidString)", now: now)
+        else { return .failed(reason: "enqueue-rejected") }
+        return outcome(for: await drainUntilSettled(jobID: job.id, transport: transport, now: now))
     }
 }

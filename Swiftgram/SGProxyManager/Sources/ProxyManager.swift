@@ -20,6 +20,10 @@ public struct SGProxyProfile: Codable, Sendable, Equatable, Identifiable {
     /// Khoá tham chiếu bí mật trong Keychain, không phải mật khẩu thật.
     public var secretRef: String?
     public var countryCode: String?
+    /// IP thoát đã ghim sau lần probe healthy đầu tiên (hoặc do người dùng
+    /// ghim rõ). Probe sau trả IP khác/thiếu IP thì fail-closed, không chạy
+    /// tiếp bằng IP lạ. Xoá ghim là thao tác rõ ràng `resetPinnedExitIP`.
+    public var pinnedExitIP: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -29,7 +33,8 @@ public struct SGProxyProfile: Codable, Sendable, Equatable, Identifiable {
         port: Int,
         username: String? = nil,
         secretRef: String? = nil,
-        countryCode: String? = nil
+        countryCode: String? = nil,
+        pinnedExitIP: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -39,6 +44,14 @@ public struct SGProxyProfile: Codable, Sendable, Equatable, Identifiable {
         self.username = username
         self.secretRef = secretRef
         self.countryCode = countryCode
+        self.pinnedExitIP = pinnedExitIP
+    }
+
+    /// Trường ảnh hưởng đường mạng thật; đổi một trong các trường này là
+    /// proxy khác, phải probe lại và ghim lại IP thoát.
+    func sameConnection(as other: SGProxyProfile) -> Bool {
+        kind == other.kind && host == other.host && port == other.port
+            && username == other.username && secretRef == other.secretRef
     }
 
     public var isValid: Bool {
@@ -93,6 +106,11 @@ public protocol SGProxyTransport: Sendable {
 public enum SGProxyError: Error, Equatable, Sendable {
     case invalidProfile
     case profileNotFound(String)
+    /// Chặn xoá profile đang gắn cho nick: xoá lặng lẽ sẽ gỡ assignment và
+    /// nick có thể chạy bằng IP thật. Phải unassign rõ ràng trước.
+    case profileInUse(String)
+    /// IP thoát khác IP đã ghim (hoặc probe không trả IP khi đã ghim).
+    case exitIPMismatch(profileID: String)
     /// Fail-closed: proxy lỗi/chưa kiểm tra thì nick không được chạy.
     case proxyNotHealthy(account: SGAccountKey)
     case proxyRequired(account: SGAccountKey)
@@ -111,8 +129,71 @@ public final class SGProxyManager: @unchecked Sendable {
     private var profilesByID: [String: SGProxyProfile] = [:]
     private var healthByID: [String: SGProxyHealth] = [:]
     private var assignment: [SGAccountKey: String] = [:]
+    /// Thế hệ (generation) theo profile: tăng mỗi khi profile/assignment/
+    /// health bị thay đổi hoặc một probe mới bắt đầu. Probe hoàn thành chỉ
+    /// được ghi health khi thế hệ còn nguyên, nên kết quả cũ (probe trước
+    /// khi sửa host, probe chậm hơn probe mới, probe trước markFailed)
+    /// không ghi đè trạng thái mới.
+    private var generationByID: [String: UInt64] = [:]
+    /// Nơi persist profiles/assignments/health/pin qua restart. Tầng app
+    /// truyền SQLite (bảng safety_state); nil thì chỉ giữ trong RAM.
+    /// Snapshot không chứa mật khẩu proxy (chỉ secretRef trỏ Keychain).
+    private let store: (any SGSafetyStateStore)?
+    public let healthTTL: TimeInterval
 
-    public init() {}
+    private static let snapshotKey = "proxy.manager.v1"
+
+    private struct AssignmentRecord: Codable {
+        var account: SGAccountKey
+        var profileID: String
+    }
+
+    private struct Snapshot: Codable {
+        var profiles: [SGProxyProfile] = []
+        var health: [String: SGProxyHealth] = [:]
+        var assignments: [AssignmentRecord] = []
+        var generations: [String: UInt64] = [:]
+    }
+
+    public init(store: (any SGSafetyStateStore)? = nil, healthTTL: TimeInterval = 15 * 60) {
+        self.store = store
+        self.healthTTL = healthTTL
+        restore()
+    }
+
+    private func restore() {
+        guard let snapshot = store?.safetyValue(Snapshot.self, forKey: Self.snapshotKey) else { return }
+        for profile in snapshot.profiles where profile.isValid {
+            profilesByID[profile.id] = profile
+        }
+        for (id, health) in snapshot.health where profilesByID[id] != nil {
+            healthByID[id] = health
+        }
+        for record in snapshot.assignments where profilesByID[record.profileID] != nil {
+            assignment[record.account] = record.profileID
+        }
+        generationByID = snapshot.generations.filter { profilesByID[$0.key] != nil }
+    }
+
+    /// Ghi snapshot khi đang giữ lock. Store SQLite tự có serial queue riêng
+    /// và không gọi ngược vào manager nên không deadlock.
+    private func persistLocked() {
+        guard let store else { return }
+        let snapshot = Snapshot(
+            profiles: profilesByID.values.sorted { $0.id < $1.id },
+            health: healthByID,
+            assignments: assignment
+                .map { AssignmentRecord(account: $0.key, profileID: $0.value) }
+                .sorted { $0.account.description < $1.account.description },
+            generations: generationByID)
+        store.setSafetyValue(snapshot, forKey: Self.snapshotKey)
+    }
+
+    private func bumpGenerationLocked(_ profileID: String) -> UInt64 {
+        let next = (generationByID[profileID] ?? 0) &+ 1
+        generationByID[profileID] = next
+        return next
+    }
 
     private func withLock<T>(_ body: () -> T) -> T {
         lock.lock(); defer { lock.unlock() }
@@ -124,19 +205,45 @@ public final class SGProxyManager: @unchecked Sendable {
     public func upsert(_ profile: SGProxyProfile) throws {
         guard profile.isValid else { throw SGProxyError.invalidProfile }
         lock.lock(); defer { lock.unlock() }
-        let previous = profilesByID[profile.id]
-        profilesByID[profile.id] = profile
-        if previous == nil || previous != profile {
-            // Đổi host/port/username/secret là proxy khác: phải kiểm tra lại.
+        var incoming = profile
+        if let previous = profilesByID[profile.id] {
+            if previous.sameConnection(as: profile) {
+                // Đổi tên/quốc gia không đổi đường mạng: giữ health + pin cũ
+                // trừ khi người dùng ghim IP khác rõ ràng.
+                if incoming.pinnedExitIP == nil {
+                    incoming.pinnedExitIP = previous.pinnedExitIP
+                }
+                profilesByID[profile.id] = incoming
+                if healthByID[profile.id] == nil {
+                    healthByID[profile.id] = SGProxyHealth()
+                }
+            } else {
+                // Đổi host/port/username/secret là proxy khác: phải kiểm tra
+                // lại, pin cũ không còn ý nghĩa, probe đang chạy bị huỷ hiệu lực.
+                if incoming.pinnedExitIP == previous.pinnedExitIP {
+                    incoming.pinnedExitIP = nil
+                }
+                profilesByID[profile.id] = incoming
+                healthByID[profile.id] = SGProxyHealth()
+                _ = bumpGenerationLocked(profile.id)
+            }
+        } else {
+            profilesByID[profile.id] = incoming
             healthByID[profile.id] = SGProxyHealth()
         }
+        persistLocked()
     }
 
-    public func removeProfile(id: String) {
+    /// Xoá profile. Đang gắn cho nick thì ném `profileInUse` thay vì lặng lẽ
+    /// gỡ assignment (nick có thể chạy IP thật). Unassign rõ ràng trước.
+    public func removeProfile(id: String) throws {
         lock.lock(); defer { lock.unlock() }
+        guard profilesByID[id] != nil else { throw SGProxyError.profileNotFound(id) }
+        guard !assignment.values.contains(id) else { throw SGProxyError.profileInUse(id) }
         profilesByID.removeValue(forKey: id)
         healthByID.removeValue(forKey: id)
-        assignment = assignment.filter { $0.value != id }
+        generationByID.removeValue(forKey: id)
+        persistLocked()
     }
 
     public var profiles: [SGProxyProfile] {
@@ -154,10 +261,32 @@ public final class SGProxyManager: @unchecked Sendable {
         return healthByID[id] ?? SGProxyHealth()
     }
 
+    /// Nick đang gắn profile này (hiển thị UI, chặn xoá, cảnh báo dùng chung).
+    public func accounts(using profileID: String) -> [SGAccountKey] {
+        lock.lock(); defer { lock.unlock() }
+        return assignment.filter { $0.value == profileID }.map(\.key)
+            .sorted { $0.description < $1.description }
+    }
+
+    /// Xoá ghim IP thoát là thao tác rõ ràng của người dùng khi nhà cung cấp
+    /// đổi IP hợp lệ: health về unknown, phải probe lại mới chạy tiếp.
+    public func resetPinnedExitIP(profileID: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var profile = profilesByID[profileID] else {
+            throw SGProxyError.profileNotFound(profileID)
+        }
+        profile.pinnedExitIP = nil
+        profilesByID[profileID] = profile
+        healthByID[profileID] = SGProxyHealth()
+        _ = bumpGenerationLocked(profileID)
+        persistLocked()
+    }
+
     // MARK: - Gắn theo tài khoản
 
-    /// Gắn proxy cho một nick. Gắn lại proxy khác sẽ đặt sức khoẻ về `unknown`
-    /// cho tới khi kiểm tra lại, nên nick tạm dừng trong lúc chờ kiểm tra.
+    /// Gắn proxy cho một nick. Health thuộc về profile (đường mạng), không
+    /// thuộc nick, nên gắn thêm nick vào profile đang healthy không reset;
+    /// cổng chạy vẫn kiểm tra health còn hạn + IP ghim khớp lúc probe.
     public func assign(profileID: String, to account: SGAccountKey) throws {
         lock.lock(); defer { lock.unlock() }
         guard profilesByID[profileID] != nil else {
@@ -165,13 +294,15 @@ public final class SGProxyManager: @unchecked Sendable {
         }
         if assignment[account] != profileID {
             assignment[account] = profileID
-            healthByID[profileID] = SGProxyHealth()
+            persistLocked()
         }
     }
 
     public func unassign(account: SGAccountKey) {
         lock.lock(); defer { lock.unlock() }
-        assignment.removeValue(forKey: account)
+        if assignment.removeValue(forKey: account) != nil {
+            persistLocked()
+        }
     }
 
     public func profile(for account: SGAccountKey) -> SGProxyProfile? {
@@ -180,34 +311,34 @@ public final class SGProxyManager: @unchecked Sendable {
         return profilesByID[id]
     }
 
-    /// Nick có được phép chạy/gửi không.
-    /// - Có gắn proxy: chỉ chạy khi proxy `healthy`.
-    /// - Không gắn proxy: chỉ chạy khi nick không bắt buộc proxy.
-    public var healthTTL: TimeInterval = 15 * 60
+    private func isFreshHealthyLocked(_ health: SGProxyHealth?, now: Date) -> Bool {
+        guard let health, health.status == .healthy,
+              let checkedAt = health.checkedAt else { return false }
+        let age = now.timeIntervalSince(checkedAt)
+        // checkedAt ở tương lai (lệch đồng hồ/dữ liệu hỏng) không được coi
+        // là tươi vô hạn.
+        return age >= 0 && age < healthTTL
+    }
 
+    /// Nick có được phép chạy/gửi không.
+    /// - Có gắn proxy: chỉ chạy khi proxy `healthy` còn hạn.
+    /// - Không gắn proxy: chỉ chạy khi nick không bắt buộc proxy.
     public func canRun(account: SGAccountKey, requiresProxy: Bool, now: Date = Date()) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let id = assignment[account] else {
             return !requiresProxy
         }
-        guard let health = healthByID[id], health.status == .healthy,
-              let checkedAt = health.checkedAt else { return false }
-        return now.timeIntervalSince(checkedAt) < healthTTL
+        return isFreshHealthyLocked(healthByID[id], now: now)
     }
 
     /// Ném lỗi rõ ràng thay vì âm thầm chạy tiếp (fail-closed).
-    public func assertCanRun(account: SGAccountKey, requiresProxy: Bool) throws {
-        lock.lock()
-        let assignedID = assignment[account]
-        let health = assignedID.flatMap { healthByID[$0] }
-        let status = health?.status
-        let fresh = health?.checkedAt.map { Date().timeIntervalSince($0) < healthTTL } ?? false
-        lock.unlock()
-        guard let _ = assignedID else {
+    public func assertCanRun(account: SGAccountKey, requiresProxy: Bool, now: Date = Date()) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let id = assignment[account] else {
             if requiresProxy { throw SGProxyError.proxyRequired(account: account) }
             return
         }
-        if status != .healthy || !fresh {
+        if !isFreshHealthyLocked(healthByID[id], now: now) {
             throw SGProxyError.proxyNotHealthy(account: account)
         }
     }
@@ -216,35 +347,75 @@ public final class SGProxyManager: @unchecked Sendable {
 
     @discardableResult
     public func checkHealth(profileID: String, transport: SGProxyTransport, now: Date = Date()) async -> SGProxyHealth {
-        let profile: SGProxyProfile? = withLock { profilesByID[profileID] }
-        guard let profile else {
+        // Chiếm thế hệ mới ngay khi bắt đầu: probe cũ hơn hoàn thành sau
+        // không ghi đè được kết quả của probe này hay thay đổi xen giữa.
+        let started: (profile: SGProxyProfile, generation: UInt64)? = withLock {
+            guard let profile = profilesByID[profileID] else { return nil }
+            return (profile, bumpGenerationLocked(profileID))
+        }
+        guard let started else {
             return SGProxyHealth(status: .failed, checkedAt: now, lastError: "profile-not-found")
         }
         do {
-            let result = try await transport.probe(profile: profile)
-            let health = SGProxyHealth(
-                status: .healthy,
-                exitIP: result.exitIP,
-                latencyMs: result.latencyMs,
-                checkedAt: now,
-                lastError: nil
-            )
-            withLock { healthByID[profileID] = health }
-            return health
+            let result = try await transport.probe(profile: started.profile)
+            return withLock {
+                guard generationByID[profileID] == started.generation,
+                      var current = profilesByID[profileID] else {
+                    // Profile đã đổi/bị xoá/probe mới hơn đã bắt đầu: bỏ kết
+                    // quả cũ, trả trạng thái hiện tại.
+                    return healthByID[profileID] ?? SGProxyHealth()
+                }
+                if let pinned = current.pinnedExitIP {
+                    guard result.exitIP == pinned else {
+                        let health = SGProxyHealth(
+                            status: .failed, exitIP: result.exitIP,
+                            latencyMs: result.latencyMs, checkedAt: now,
+                            lastError: "exit-ip-mismatch")
+                        healthByID[profileID] = health
+                        persistLocked()
+                        return health
+                    }
+                } else if let exitIP = result.exitIP, !exitIP.isEmpty {
+                    // Ghim IP thoát lần đầu thấy được; từ nay IP đổi là dừng.
+                    current.pinnedExitIP = exitIP
+                    profilesByID[profileID] = current
+                }
+                let health = SGProxyHealth(
+                    status: .healthy,
+                    exitIP: result.exitIP,
+                    latencyMs: result.latencyMs,
+                    checkedAt: now,
+                    lastError: nil
+                )
+                healthByID[profileID] = health
+                persistLocked()
+                return health
+            }
         } catch {
-            let health = SGProxyHealth(
-                status: .failed,
-                checkedAt: now,
-                lastError: String(describing: error)
-            )
-            withLock { healthByID[profileID] = health }
-            return health
+            return withLock {
+                guard generationByID[profileID] == started.generation,
+                      profilesByID[profileID] != nil else {
+                    return healthByID[profileID] ?? SGProxyHealth()
+                }
+                let health = SGProxyHealth(
+                    status: .failed,
+                    checkedAt: now,
+                    lastError: String(describing: error)
+                )
+                healthByID[profileID] = health
+                persistLocked()
+                return health
+            }
         }
     }
 
     /// Đánh dấu proxy lỗi từ lỗi mạng thực tế khi gửi tin, để nick dừng ngay.
+    /// Tăng thế hệ để probe đang chạy không ghi healthy đè lên lỗi thật này.
     public func markFailed(profileID: String, error: String, now: Date = Date()) {
         lock.lock(); defer { lock.unlock() }
+        guard profilesByID[profileID] != nil else { return }
+        _ = bumpGenerationLocked(profileID)
         healthByID[profileID] = SGProxyHealth(status: .failed, checkedAt: now, lastError: error)
+        persistLocked()
     }
 }

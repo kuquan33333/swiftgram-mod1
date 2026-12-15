@@ -15,9 +15,57 @@ public enum SGAIHTTPError: Error, Equatable, Sendable {
 
 /// Dựng request + parse response thuần, tách khỏi URLSession để test Linux.
 public enum SGAIHTTPRequestBuilder {
+    /// Host chính thức duy nhất được nhận API key của từng hãng. Endpoint
+    /// khác host bắt buộc chọn nhà cung cấp Tuỳ chỉnh để người dùng biết
+    /// rõ key sẽ gửi tới bên thứ ba, tránh cấu hình cũ/nhập nhầm làm rò key.
+    public static func allowedHosts(for provider: SGAIProviderKind) -> Set<String> {
+        switch provider {
+        case .openAI: return ["api.openai.com"]
+        case .gemini: return ["generativelanguage.googleapis.com"]
+        case .openRouter: return ["openrouter.ai"]
+        case .deepSeek: return ["api.deepseek.com"]
+        case .claude: return ["api.anthropic.com"]
+        case .custom: return []
+        }
+    }
+
+    /// Cảnh báo hiển thị trước khi lưu/kiểm tra endpoint tuỳ chỉnh.
+    public static func endpointWarning(config: SGAIConfig) -> String? {
+        guard let raw = config.endpoint?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, let url = URL(string: raw), let host = url.host?.lowercased() else {
+            return config.provider == .custom ? "Nhập địa chỉ API tuỳ chỉnh dạng https://…" : nil
+        }
+        if config.provider != .custom, !allowedHosts(for: config.provider).contains(host) {
+            return "Địa chỉ này không thuộc nhà cung cấp đã chọn. Hãy chọn Tuỳ chỉnh / 9Router nếu chủ động dùng gateway riêng; API key sẽ được gửi tới \(host)."
+        }
+        if config.provider == .custom, host != "localhost", host != "127.0.0.1" {
+            return "API key và nội dung hội thoại sẽ được gửi tới máy chủ tuỳ chỉnh \(host). Chỉ tiếp tục nếu đây là gateway bạn tin tưởng."
+        }
+        return nil
+    }
+
+    private static func validate(_ url: URL, provider: SGAIProviderKind, original: String) throws -> URL {
+        let host = url.host?.lowercased() ?? ""
+        let isLocal = host == "localhost" || host == "127.0.0.1"
+        guard !host.isEmpty,
+              url.scheme == "https" || (url.scheme == "http" && isLocal),
+              url.user == nil, url.password == nil, url.fragment == nil else {
+            throw SGAIHTTPError.invalidEndpoint(original)
+        }
+        if provider != .custom {
+            guard allowedHosts(for: provider).contains(host),
+                  url.port == nil || url.port == 443 else {
+                throw SGAIHTTPError.invalidEndpoint(
+                    "endpoint host \(host) không thuộc nhà cung cấp đã chọn; hãy chọn Tuỳ chỉnh / 9Router nếu chủ động dùng gateway riêng")
+            }
+        }
+        return url
+    }
+
     public static func endpointURL(config: SGAIConfig) throws -> URL {
         if let custom = config.endpoint, !custom.isEmpty {
-            return try normalized(custom, provider: config.provider, model: config.model)
+            return try validate(normalized(custom, provider: config.provider, model: config.model),
+                                provider: config.provider, original: custom)
         }
         switch config.provider {
         case .openAI:
@@ -51,7 +99,7 @@ public enum SGAIHTTPRequestBuilder {
         } else if !value.hasSuffix("/chat/completions") {
             value += "/chat/completions"
         }
-        guard let url = URL(string: value), url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
+        guard let url = URL(string: value) else {
             throw SGAIHTTPError.invalidEndpoint(endpoint)
         }
         return url
@@ -121,7 +169,8 @@ public enum SGAIHTTPRequestBuilder {
 
     public static func modelsEndpointURL(config: SGAIConfig) throws -> URL {
         if let custom = config.endpoint, !custom.isEmpty {
-            return try normalizedModelsEndpoint(custom, provider: config.provider)
+            return try validate(normalizedModelsEndpoint(custom, provider: config.provider),
+                                provider: config.provider, original: custom)
         }
         switch config.provider {
         case .openAI:
@@ -157,8 +206,7 @@ public enum SGAIHTTPRequestBuilder {
         } else {
             value += "/models"
         }
-        guard let url = URL(string: value),
-              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
+        guard let url = URL(string: value) else {
             throw SGAIHTTPError.invalidEndpoint(endpoint)
         }
         return url

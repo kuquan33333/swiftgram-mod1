@@ -42,3 +42,27 @@ final class AIHTTPTransportTests: XCTestCase {
         }
     }
 }
+
+extension AIHTTPTransportTests {
+    func testProviderEndpointAllowlist() throws {
+        // Host lạ với provider hãng: chặn, bắt chọn custom.
+        XCTAssertThrowsError(try SGAIHTTPRequestBuilder.endpointURL(
+            config: SGAIConfig(provider: .openAI, model: "m", endpoint: "https://evil.example.com/v1")))
+        XCTAssertThrowsError(try SGAIHTTPRequestBuilder.modelsEndpointURL(
+            config: SGAIConfig(provider: .gemini, model: "m", endpoint: "https://api.openai.com/v1")))
+        // Userinfo lừa host và cổng lạ đều chặn.
+        XCTAssertThrowsError(try SGAIHTTPRequestBuilder.endpointURL(
+            config: SGAIConfig(provider: .openAI, model: "m", endpoint: "https://api.openai.com@evil.example.com/v1")))
+        XCTAssertThrowsError(try SGAIHTTPRequestBuilder.endpointURL(
+            config: SGAIConfig(provider: .openAI, model: "m", endpoint: "https://api.openai.com:8443/v1")))
+        // Host chính thức vẫn được, custom có cảnh báo rõ.
+        XCTAssertEqual(try SGAIHTTPRequestBuilder.endpointURL(
+            config: SGAIConfig(provider: .openAI, model: "m", endpoint: "https://api.openai.com/v1")).host,
+            "api.openai.com")
+        let warning = SGAIHTTPRequestBuilder.endpointWarning(
+            config: SGAIConfig(provider: .custom, model: "m", endpoint: "https://gateway.example.com/v1"))
+        XCTAssertTrue(warning?.contains("gateway.example.com") == true)
+        XCTAssertNotNil(SGAIHTTPRequestBuilder.endpointWarning(
+            config: SGAIConfig(provider: .openAI, model: "m", endpoint: "https://gateway.example.com/v1")))
+    }
+}

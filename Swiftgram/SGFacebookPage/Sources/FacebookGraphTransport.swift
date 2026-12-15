@@ -68,10 +68,17 @@ public enum SGFacebookGraphRequestBuilder {
     }
 
     /// Trả message_id khi thành công. Lỗi Meta mã 190 = token hết hạn.
+    /// 2xx thiếu message_id là ambiguous: Meta có thể đã nhận tin, tuyệt
+    /// đối không coi là rejected để tránh gửi trùng (nhất là private reply).
+    /// 429/mã rate-limit (613/4/17/32) là transient: chắc chắn chưa gửi,
+    /// hàng đợi retry có backoff.
     public static func parseResponse(data: Data, statusCode: Int) throws -> String {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        if (200..<300).contains(statusCode), let messageID = json?["message_id"] as? String, !messageID.isEmpty {
-            return messageID
+        if (200..<300).contains(statusCode) {
+            if let messageID = json?["message_id"] as? String, !messageID.isEmpty {
+                return messageID
+            }
+            throw SGFBTransportError.ambiguous("missing-message-id")
         }
         if let error = json?["error"] as? [String: Any] {
             let code = error["code"] as? Int ?? 0
@@ -79,11 +86,17 @@ public enum SGFacebookGraphRequestBuilder {
             if code == 190 || statusCode == 401 {
                 throw SGFBTransportError.tokenExpired
             }
+            if statusCode == 429 || [613, 4, 17, 32].contains(code) {
+                throw SGFBTransportError.transient(message)
+            }
             // Lỗi tạm thời phía Meta: kết quả không chắc chắn, không tự gửi lại.
             if code == 1 || code == 2 || statusCode >= 500 {
                 throw SGFBTransportError.ambiguous(message)
             }
             throw SGFBTransportError.rejected(message)
+        }
+        if statusCode == 429 {
+            throw SGFBTransportError.transient("http-429")
         }
         if statusCode >= 500 {
             throw SGFBTransportError.ambiguous("http-\(statusCode)")

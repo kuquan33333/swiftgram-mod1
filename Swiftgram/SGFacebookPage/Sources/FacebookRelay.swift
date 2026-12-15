@@ -168,13 +168,14 @@ public enum SGFBWebhookParser {
         return nil
     }
 
-    private static func dateFromMillis(_ value: Any?) -> Date {
-        if let n = value as? NSNumber {
-            // Meta dùng mili-giây; một số trường feed dùng giây.
-            let raw = n.doubleValue
-            return Date(timeIntervalSince1970: raw > 10_000_000_000 ? raw / 1000 : raw)
-        }
-        return Date()
+    /// Thiếu/không hợp lệ -> nil. Không suy diễn "vừa nhắn" bằng Date():
+    /// timestamp thiếu không được mở cửa sổ 24h ở tầng client.
+    private static func dateFromMillis(_ value: Any?) -> Date? {
+        guard let n = value as? NSNumber else { return nil }
+        // Meta dùng mili-giây; một số trường feed dùng giây.
+        let raw = n.doubleValue
+        guard raw > 0 else { return nil }
+        return Date(timeIntervalSince1970: raw > 10_000_000_000 ? raw / 1000 : raw)
     }
 
     private static func parseMessaging(_ messaging: [String: Any], pageID: String) -> SGFBWebhookEvent? {
@@ -208,7 +209,7 @@ public enum SGFBWebhookParser {
             let title = postback["title"] as? String ?? ""
             // Postback không luôn có mid: dựng id ổn định để dedupe.
             let mid = stringID(postback["mid"])
-                ?? "postback-\(senderID)-\(Int(timestamp.timeIntervalSince1970 * 1000))-\(payload)"
+                ?? "postback-\(senderID)-\(timestamp.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0)-\(payload)"
             return SGFBWebhookEvent(
                 pageID: pageID,
                 senderPSID: senderID,
@@ -624,13 +625,14 @@ public enum SGFBRelayClient {
                   let messageID = item["message_id"] as? String, !messageID.isEmpty
             else { return nil }
             let ms = (item["timestamp_ms"] as? NSNumber)?.doubleValue ?? 0
+            let eventTimestamp: Date? = ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
             return SGFBRelayQueuedEvent(key: key, event: SGFBWebhookEvent(
                 pageID: pageID,
                 senderPSID: psid,
                 senderName: item["sender_name"] as? String ?? "",
                 messageID: messageID,
                 text: item["text"] as? String ?? "",
-                timestamp: Date(timeIntervalSince1970: ms / 1000),
+                timestamp: eventTimestamp,
                 kind: SGFBWebhookKind(rawValue: item["kind"] as? String ?? "message") ?? .message,
                 commentID: item["comment_id"] as? String,
                 isFromPage: item["is_from_page"] as? Bool ?? false

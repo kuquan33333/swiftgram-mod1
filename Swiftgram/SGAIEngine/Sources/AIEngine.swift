@@ -161,28 +161,48 @@ public enum SGAIReplyOutcome: Equatable, Sendable {
 
 /// Kiểm tra câu trả lời AI không bịa giá ngoài catalog.
 public enum SGAIReplyValidator {
-    /// Trích các số tiền VND trong văn bản: 250.000 / 250000 / 250k / 1,5 triệu.
+    /// Trích các số tiền VND: 250.000 / 250,000 / 250000 / 250k /
+    /// 1,5 triệu / hai trăm năm mươi nghìn. Dấu phẩy/chấm theo nhóm 3 số
+    /// là phân cách nghìn; một dấu với phần lẻ ngắn kèm đơn vị là thập phân.
     public static func extractAmountsVND(from text: String) -> [Int] {
         let normalized = text.lowercased()
         var amounts: [Int] = []
         var current = ""
         var index = normalized.startIndex
 
+        func numericValue(_ token: String, suffix: String) -> Double? {
+            let hasSuffix = !suffix.isEmpty
+            // 250,000 / 1.500.000: mọi nhóm sau nhóm đầu đúng 3 chữ số.
+            if token.range(of: #"^\d{1,3}([.,]\d{3})+$"#, options: .regularExpression) != nil {
+                return Double(token.replacingOccurrences(of: ".", with: "")
+                    .replacingOccurrences(of: ",", with: ""))
+            }
+            if hasSuffix {
+                // 1,5 triệu / 250.5k / 1.500k (nhóm nghìn đã xử lý ở trên).
+                return Double(token.replacingOccurrences(of: ",", with: "."))
+            }
+            if token.contains(".") || token.contains(",") {
+                // Số thập phân không đơn vị tiền không tự thành tiền.
+                return nil
+            }
+            return Double(token)
+        }
+
         func flush(suffix: String) {
             guard !current.isEmpty else { return }
-            let cleaned = current.replacingOccurrences(of: ".", with: "")
-                .replacingOccurrences(of: ",", with: ".")
-            if let value = Double(cleaned) {
+            let token = current.trimmingCharacters(in: CharacterSet(charactersIn: ".,"))
+            if let value = numericValue(token, suffix: suffix) {
                 switch suffix {
                 case "k", "nghìn", "ngàn":
-                    amounts.append(Int(value * 1_000))
+                    amounts.append(Int((value * 1_000).rounded()))
                 case "triệu", "tr":
-                    amounts.append(Int(value * 1_000_000))
+                    amounts.append(Int((value * 1_000_000).rounded()))
+                case "tỷ", "tỉ":
+                    amounts.append(Int((value * 1_000_000_000).rounded()))
                 default:
-                    // Chỉ coi là tiền khi đủ lớn hoặc có dấu phân cách nghìn,
-                    // tránh bắt nhầm số lượng/size.
-                    if value >= 10_000 || current.contains(".") {
-                        amounts.append(Int(value))
+                    if value >= 10_000
+                        || token.range(of: #"^\d{1,3}([.,]\d{3})+$"#, options: .regularExpression) != nil {
+                        amounts.append(Int(value.rounded()))
                     }
                 }
             }
@@ -199,7 +219,7 @@ public enum SGAIReplyValidator {
             if !current.isEmpty {
                 let rest = String(normalized[index...])
                 var suffix = ""
-                for candidate in ["triệu", "nghìn", "ngàn", "tr", "k"] {
+                for candidate in ["triệu", "nghìn", "ngàn", "tỷ", "tỉ", "tr", "k"] {
                     if rest.hasPrefix(candidate) || rest.hasPrefix(" " + candidate) {
                         suffix = candidate
                         break
@@ -210,7 +230,115 @@ public enum SGAIReplyValidator {
             index = normalized.index(after: index)
         }
         flush(suffix: "")
+        amounts.append(contentsOf: vietnameseWordAmounts(in: normalized))
         return amounts
+    }
+
+    /// Số tiền viết chữ tiếng Việt có/không dấu, chỉ nhận khi có đơn vị
+    /// nghìn/ngàn/triệu/tỷ hoặc chữ đồng để tránh bắt nhầm số lượng.
+    private static func vietnameseWordAmounts(in text: String) -> [Int] {
+        let words = SGAIIntentClassifier.normalize(text)
+            .split(separator: " ").map(String.init)
+        let units: [String: Int] = [
+            "khong": 0, "mot": 1, "hai": 2, "ba": 3, "bon": 4, "tu": 4,
+            "nam": 5, "lam": 5, "sau": 6, "bay": 7, "tam": 8, "chin": 9,
+        ]
+        let scales: [String: Int] = [
+            "nghin": 1_000, "ngan": 1_000, "trieu": 1_000_000, "ty": 1_000_000_000, "ti": 1_000_000_000,
+        ]
+        let numberWords = Set(units.keys).union([
+            "muoi", "tram", "le", "linh", "mot", "ruoi", "nghin", "ngan", "trieu", "ty", "ti",
+        ])
+        var result: [Int] = []
+        var i = 0
+        while i < words.count {
+            guard units[words[i]] != nil || words[i] == "muoi" else { i += 1; continue }
+            var j = i
+            var phrase: [String] = []
+            while j < words.count, numberWords.contains(words[j]) {
+                phrase.append(words[j]); j += 1
+            }
+            let hasScale = phrase.contains { scales[$0] != nil }
+            let hasDong = j < words.count && words[j] == "dong"
+            if hasScale || hasDong, let value = parseVietnameseNumber(phrase, units: units, scales: scales),
+               value >= 1_000 {
+                result.append(value)
+                i = hasDong ? j + 1 : j
+            } else {
+                i += 1
+            }
+        }
+        return result
+    }
+
+    private static func parseVietnameseNumber(
+        _ phrase: [String], units: [String: Int], scales: [String: Int]
+    ) -> Int? {
+        var total = 0
+        var section = 0
+        var lastScale = Int.max
+        var i = 0
+        var sawValue = false
+        while i < phrase.count {
+            let word = phrase[i]
+            if let scale = scales[word] {
+                guard scale < lastScale else { return nil }
+                let base = section == 0 ? 1 : section
+                total += base * scale
+                section = 0
+                lastScale = scale
+                sawValue = true
+                i += 1
+                // "hai trăm rưỡi nghìn" đã gồm rưỡi trước scale; dạng
+                // "một triệu rưỡi" = 1,5 triệu.
+                if i < phrase.count, phrase[i] == "ruoi" {
+                    total += scale / 2
+                    i += 1
+                }
+                continue
+            }
+            if word == "ruoi" {
+                // Chỉ hợp lệ ngay sau trăm/mươi hoặc scale (xử lý ở trên).
+                return nil
+            }
+            if word == "le" || word == "linh" {
+                guard i + 1 < phrase.count, let unit = units[phrase[i + 1]] else { return nil }
+                section += unit
+                sawValue = true
+                i += 2
+                continue
+            }
+            if word == "muoi" {
+                section += 10
+                sawValue = true
+                i += 1
+                if i < phrase.count, let unit = units[phrase[i]] {
+                    section += unit; i += 1
+                }
+                continue
+            }
+            guard let unit = units[word] else { return nil }
+            if i + 1 < phrase.count, phrase[i + 1] == "tram" {
+                section += unit * 100
+                i += 2
+                if i < phrase.count, phrase[i] == "ruoi" {
+                    section += 50; i += 1
+                }
+            } else if i + 1 < phrase.count, phrase[i + 1] == "muoi" {
+                section += unit * 10
+                i += 2
+                if i < phrase.count, phrase[i] == "ruoi" {
+                    section += 5; i += 1
+                } else if i < phrase.count, let tail = units[phrase[i]] {
+                    section += tail; i += 1
+                }
+            } else {
+                section += unit
+                i += 1
+            }
+            sawValue = true
+        }
+        return sawValue ? total + section : nil
     }
 
     public static func unknownAmounts(in reply: String, catalog: SGShopCatalog) -> [Int] {
@@ -247,18 +375,34 @@ public enum SGAIReplyValidator {
         }
 
         let normalized = SGAIIntentClassifier.normalize(reply)
-        let knownStocks = Set(catalog.products.compactMap { $0.stock })
-        for claim in stockClaims(in: reply) where !knownStocks.contains(claim) {
-            issues.append(Issue(kind: .stock, detail: "\(claim)"))
-        }
-        let anyInStock = catalog.products.contains { ($0.stock ?? 0) > 0 }
-        let allKnownOutOfStock = !catalog.products.isEmpty
-            && catalog.products.allSatisfy { $0.stock == 0 }
-        if containsAny(normalized, ["con hang", "co san", "san hang", "con san"]) && !anyInStock {
-            issues.append(Issue(kind: .availability, detail: "claimed-in-stock"))
-        }
-        if containsAny(normalized, ["het hang", "khong con hang", "tam het"]) && !allKnownOutOfStock {
-            issues.append(Issue(kind: .availability, detail: "claimed-out-of-stock"))
+        // Tồn kho phải khớp đúng sản phẩm được nhắc trong cùng mệnh đề;
+        // số tồn của sản phẩm khác trong catalog không cứu được khẳng định.
+        for clause in sentenceClauses(in: reply) {
+            let mentioned = mentionedProducts(in: clause, catalog: catalog)
+            for claim in stockClaims(in: clause) {
+                let allowed: Set<Int>
+                if !mentioned.isEmpty {
+                    allowed = Set(mentioned.compactMap { $0.stock })
+                } else if catalog.products.count == 1 {
+                    allowed = Set(catalog.products.compactMap { $0.stock })
+                } else {
+                    allowed = []
+                }
+                if !allowed.contains(claim) {
+                    let detail = mentioned.isEmpty ? "\(claim)" : "\(claim):\(mentioned.map { $0.id }.joined(separator: ","))"
+                    issues.append(Issue(kind: .stock, detail: detail))
+                }
+            }
+            let clauseNormalized = SGAIIntentClassifier.normalize(clause)
+            let scoped = mentioned.isEmpty ? catalog.products : mentioned
+            if containsAny(clauseNormalized, ["con hang", "co san", "san hang", "con san"]),
+               !scoped.contains(where: { ($0.stock ?? 0) > 0 }) {
+                issues.append(Issue(kind: .availability, detail: "claimed-in-stock"))
+            }
+            if containsAny(clauseNormalized, ["het hang", "khong con hang", "tam het"]),
+               scoped.isEmpty || !scoped.allSatisfy({ $0.stock == 0 }) {
+                issues.append(Issue(kind: .availability, detail: "claimed-out-of-stock"))
+            }
         }
 
         for clause in feeClauses(in: reply) {
@@ -292,6 +436,17 @@ public enum SGAIReplyValidator {
         return issues
     }
 
+    private static func mentionedProducts(in clause: String, catalog: SGShopCatalog) -> [SGProduct] {
+        let normalizedClause = " " + SGAIIntentClassifier.normalize(clause) + " "
+        return catalog.products.filter { product in
+            let names = [product.name] + product.keywords
+            return names.contains { name in
+                let normalizedName = SGAIIntentClassifier.normalize(name)
+                return normalizedName.count >= 3 && normalizedClause.contains(normalizedName)
+            }
+        }
+    }
+
     public static func stockClaims(in reply: String) -> [Int] {
         let patterns = [
             #"(?i)(?:còn|con|sẵn|san)\s*(\d{1,7})\s*(?:chiếc|cái|sản phẩm|hộp|bộ|đôi|chai|gói|sp)\b"#,
@@ -320,6 +475,27 @@ public enum SGAIReplyValidator {
                   let valueRange = Range(match.range(at: 1), in: reply) else { return nil }
             return Double(reply[valueRange].replacingOccurrences(of: ",", with: "."))
         }
+    }
+
+    /// Tách câu cho tồn kho: giữ dấu phẩy để tên sản phẩm và số tồn
+    /// trong cùng câu vẫn gắn với nhau.
+    private static func sentenceClauses(in reply: String) -> [String] {
+        var clauses: [String] = []
+        var current = ""
+        let characters = Array(reply)
+        for (index, character) in characters.enumerated() {
+            current.append(character)
+            if ";\n".contains(character) {
+                clauses.append(current); current = ""
+            } else if ".!?".contains(character) {
+                let next = index + 1 < characters.count ? characters[index + 1] : nil
+                if next == nil || next?.isWhitespace == true {
+                    clauses.append(current); current = ""
+                }
+            }
+        }
+        if !current.isEmpty { clauses.append(current) }
+        return clauses
     }
 
     /// Tách mệnh đề mà không cắt số tiền dạng 250.000.

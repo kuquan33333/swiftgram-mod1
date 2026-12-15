@@ -24,6 +24,9 @@ chủ dự án nghiệm thu trên iPhone thật.
   & Báo cáo; cầu nối mở từ Cài đặt Swiftgram (`SGBusinessApp` adapter link đủ module).
 - Proxy manager: gắn theo nick, fail-closed, không fallback IP thật, không xoay
   IP, health hết hạn/đổi hồ sơ thì về unknown; probe URLSession đã code.
+  Profiles/assignments/health/ghim IP thoát persist SQLite qua restart; chặn
+  xoá profile đang gắn; generation chống probe cũ ghi đè; IP thoát đổi thì
+  dừng nick; factory Zalo ở tầng app bắt buộc proxyGate HTTP/SOCKS5 healthy.
 - Zalo Web: máy trạng thái QR, chuẩn hoá tin, hàng đợi gửi, giới hạn, unknown
   không tự retry, **circuit breaker + giãn cách gửi** (957cde2).
   Transport giao thức thật là điểm nối riêng, chưa có.

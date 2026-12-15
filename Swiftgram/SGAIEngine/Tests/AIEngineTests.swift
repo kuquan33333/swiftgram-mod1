@@ -135,3 +135,28 @@ final class AIEngineTests: XCTestCase {
         XCTAssertTrue(SGAIReplyOutcome.needsHuman(reason: "x", draft: "nháp").bubbles.isEmpty)
     }
 }
+
+extension AIEngineTests {
+    func testExtractAmountsCommaAndVietnameseWords() {
+        XCTAssertEqual(SGAIReplyValidator.extractAmountsVND(from: "Giá 250,000đ"), [250_000])
+        XCTAssertEqual(SGAIReplyValidator.extractAmountsVND(from: "Giá 1,500,000đ"), [1_500_000])
+        XCTAssertEqual(SGAIReplyValidator.extractAmountsVND(from: "Giá hai trăm năm mươi nghìn"), [250_000])
+        XCTAssertEqual(SGAIReplyValidator.extractAmountsVND(from: "Giá mot trieu nam tram nghin dong"), [1_500_000])
+        XCTAssertEqual(SGAIReplyValidator.extractAmountsVND(from: "Giá hai trăm rưỡi nghìn"), [250_000])
+        XCTAssertTrue(SGAIReplyValidator.extractAmountsVND(from: "Lấy hai chiếc size ba mươi").isEmpty)
+    }
+
+    func testStockMustMatchMentionedProduct() {
+        let catalog = SGShopCatalog(products: [
+            SGProduct(id: "ao", name: "Áo thun đen", priceVND: 250_000, stock: 4, keywords: ["áo đen"]),
+            SGProduct(id: "quan", name: "Quần jean", priceVND: 400_000, stock: 50, keywords: ["quần"]),
+        ])
+        // 50 là tồn của quần, không được dùng cho áo.
+        let wrong = SGAIReplyValidator.validate(reply: "Áo đen còn 50 chiếc ạ", catalog: catalog)
+        XCTAssertTrue(wrong.contains { $0.kind == .stock }, "\(wrong)")
+        let right = SGAIReplyValidator.validate(reply: "Áo đen, còn 4 chiếc ạ", catalog: catalog)
+        XCTAssertFalse(right.contains { $0.kind == .stock }, "\(right)")
+        let outWrong = SGAIReplyValidator.validate(reply: "Áo đen hết hàng ạ", catalog: catalog)
+        XCTAssertTrue(outWrong.contains { $0.kind == .availability }, "\(outWrong)")
+    }
+}

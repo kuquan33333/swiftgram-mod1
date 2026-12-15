@@ -621,6 +621,10 @@ public struct SGAutomationView: View {
                     TextField("Địa chỉ API https://…", text: $endpoint)
                         .keyboardType(.URL)
                         .autocapitalization(.none)
+                    if let warning = SGAIHTTPRequestBuilder.endpointWarning(config: currentConfig()) {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline).foregroundColor(.orange)
+                    }
                 }
                 SecureField("API key", text: $apiKey)
                     .autocapitalization(.none)
@@ -719,7 +723,7 @@ public struct SGAutomationView: View {
             let raw = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = URL(string: raw)
             let isLocal = url?.host == "localhost" || url?.host == "127.0.0.1"
-            guard let url, url.scheme == "https" || (url.scheme == "http" && isLocal), url.host != nil else {
+            guard let url, url.scheme == "https" || (url.scheme == "http" && isLocal), url.host != nil, url.user == nil, url.password == nil else {
                 aiError = "Địa chỉ API tuỳ chỉnh phải là https:// hợp lệ để API key không lộ trên đường truyền."
                 return
             }

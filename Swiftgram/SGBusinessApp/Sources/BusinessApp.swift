@@ -18,7 +18,9 @@ public final class SGBusinessApp {
     /// (rate-limit/dedupe/takeover/cửa sổ Facebook/circuit) qua restart.
     public let sqliteStore: SGBusinessSQLiteStore
     public let inboxStore = SGUnifiedInboxStore()
-    public let proxyManager = SGProxyManager()
+    /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
+    /// restart không mất gắn proxy của nick (mất gắn = nguy cơ chạy IP thật).
+    public let proxyManager: SGProxyManager
     private let defaults: UserDefaults
     /// Page chờ chọn sau đăng nhập Facebook. Chứa token Page nên CHỈ ở bộ nhớ,
     /// hết hạn nhanh, không bao giờ ghi UserDefaults/SQLite/log.
@@ -38,6 +40,7 @@ public final class SGBusinessApp {
         // (dedupe/takeover/cửa sổ/sự kiện rate-limit) để DB không phình.
         try? sqliteStore.openAndMigrate()
         sqliteStore.pruneExpiredSafetyData(now: Date())
+        self.proxyManager = SGProxyManager(store: sqliteStore)
         // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
         // factory dưới đây cũng vậy, không còn trạng thái an toàn chỉ ở RAM.
         self.coordinator = SGBusinessCoordinator(flags: flags, store: sqliteStore)
@@ -51,8 +54,34 @@ public final class SGBusinessApp {
         SGZaloWebClient(accountKey: accountKey, safetyStore: sqliteStore, jobStore: sqliteStore)
     }
 
+    /// Factory transport Zalo duy nhất ở tầng app: proxyGate BẮT BUỘC,
+    /// fail-closed. Nick Zalo phải có proxy HTTP/SOCKS5 đang gắn, healthy
+    /// còn hạn mới qua cổng; chưa gắn/proxy lỗi/hết hạn/gắn MTProto/session
+    /// khác nick đều bị chặn trước mọi thao tác mạng, không fallback IP thật.
+    /// Cổng kiểm tra lại ở mỗi lần gọi transport, không chỉ lúc tạo.
+    public func makeZaloTransport(accountKey: SGAccountKey, session: SGZaloWebSession) -> SGZaloWebTransport {
+        let proxyManager = self.proxyManager
+        let store = self.coordinator.store
+        return SGZaloWebTransport(session: session, proxyGate: {
+            guard accountKey.platform == .zalo, session.account == accountKey else {
+                throw SGProxyError.proxyRequired(account: accountKey)
+            }
+            // Hồ sơ nick ghi proxy mà manager không có assignment khớp:
+            // chặn, không tự suy diễn chạy không proxy.
+            if let recordedProxyID = store.account(for: accountKey)?.proxyID,
+               proxyManager.profile(for: accountKey)?.id != recordedProxyID {
+                throw SGProxyError.proxyRequired(account: accountKey)
+            }
+            guard let profile = proxyManager.profile(for: accountKey),
+                  profile.kind == .http || profile.kind == .socks5 else {
+                throw SGProxyError.proxyRequired(account: accountKey)
+            }
+            try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
+        })
+    }
+
     public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {
-        SGFacebookPageClient(page: page, safetyStore: sqliteStore)
+        SGFacebookPageClient(page: page, safetyStore: sqliteStore, jobStore: sqliteStore)
     }
 
     public var flags: SGFeatureFlags {
@@ -78,7 +107,9 @@ public final class SGBusinessApp {
                     isHealthy: health.status == .healthy,
                     latencyMs: health.latencyMs,
                     exitIP: health.exitIP,
-                    accountNames: []
+                    accountNames: proxyManager.accounts(using: profile.id).map {
+                        coordinator.store.account(for: $0)?.displayName ?? $0.localAccountID
+                    }
                 )
             },
             campaigns: loadCampaignSummaries(),

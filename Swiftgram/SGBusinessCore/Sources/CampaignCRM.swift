@@ -197,14 +197,29 @@ public enum SGCampaignPlanner {
 
 /// Điểm nối duy nhất giữa hộp thư, CRM, automation và hàng đợi.
 /// Tầng app gọi coordinator, không gọi thẳng từng module rời rạc.
-public final class SGBusinessCoordinator {
-    public var flags: SGFeatureFlags
+public final class SGBusinessCoordinator: @unchecked Sendable {
+    /// Khoá đệ quy tối thiểu: UI, listener nền và worker gửi có thể gọi
+    /// coordinator đồng thời mà không data race trên flags/queue/limiter/
+    /// dedupe/takeover/audit. Đệ quy vì handleInbound gọi recordManualReply.
+    private let lock = NSRecursiveLock()
+    private var _flags: SGFeatureFlags
+    public var flags: SGFeatureFlags {
+        get { lock.lock(); defer { lock.unlock() }; return _flags }
+        set { lock.lock(); defer { lock.unlock() }; _flags = newValue }
+    }
     public let store: any SGBusinessStore
-    public var automation: SGAutomationEngine
+    private var _automation: SGAutomationEngine
+    public var automation: SGAutomationEngine {
+        get { lock.lock(); defer { lock.unlock() }; return _automation }
+        set { lock.lock(); defer { lock.unlock() }; _automation = newValue }
+    }
     public var queue = SGJobQueue()
     public var rateLimiter = SGRateLimiter()
     public var dedupe = SGDedupeRegistry()
-    public private(set) var auditTrail: [String] = []
+    private var _auditTrail: [String] = []
+    public var auditTrail: [String] {
+        lock.lock(); defer { lock.unlock() }; return _auditTrail
+    }
     /// Nơi persist rate-limit/dedupe/takeover. Mặc định tự lấy từ `store`
     /// nếu store hỗ trợ (bản SQLite), nên tầng app không cần nối thêm.
     public let safetyStore: (any SGSafetyStateStore)?
@@ -226,9 +241,9 @@ public final class SGBusinessCoordinator {
         safetyStore: (any SGSafetyStateStore)? = nil,
         jobStore: (any SGJobStore)? = nil
     ) {
-        self.flags = flags
+        self._flags = flags
         self.store = store
-        self.automation = automation
+        self._automation = automation
         self.safetyStore = safetyStore ?? (store as? any SGSafetyStateStore)
         self.jobStore = jobStore ?? (store as? any SGJobStore) ?? SGInMemoryJobStore()
         // Recovery lúc khởi động: job running của phiên trước (app bị giết
@@ -269,6 +284,7 @@ public final class SGBusinessCoordinator {
     /// Coordinator tự gọi sau mỗi thay đổi; tầng app chỉ cần gọi thêm nếu
     /// tự sửa trực tiếp `rateLimiter`/`dedupe` từ bên ngoài.
     public func persistSafetyState(now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
         guard let safetyStore else { return }
         safetyStore.setSafetyValue(rateLimiter.snapshot(now: now), forKey: SafetyKey.rateLimiter)
         safetyStore.setSafetyValue(dedupe.snapshot(), forKey: SafetyKey.dedupe)
@@ -283,6 +299,7 @@ public final class SGBusinessCoordinator {
     /// Người thật vừa trả lời tay trong hội thoại: AI dừng đủ cooldown,
     /// kể cả khi app bị giết và mở lại giữa chừng.
     public func recordManualReply(conversation: SGConversationKey, at date: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
         // Ghi khoá riêng theo hội thoại (đơn điệu, TTL 24 giờ) trước:
         // instance khác cùng DB đọc thấy ngay, không chờ snapshot.
         safetyStore?.recordSafetyTakeover(conversation: conversation, at: date)
@@ -292,6 +309,7 @@ public final class SGBusinessCoordinator {
     }
 
     public func lastManualReplyAt(for conversation: SGConversationKey) -> Date? {
+        lock.lock(); defer { lock.unlock() }
         let stored = safetyStore?.safetyTakeoverDate(conversation: conversation)
         switch (takeoverByConversation[conversation], stored) {
         case let (local?, stored?): return max(local, stored)
@@ -309,6 +327,7 @@ public final class SGBusinessCoordinator {
         lastManualReplyAt: Date? = nil,
         now: Date
     ) -> SGAutomationDecision {
+        lock.lock(); defer { lock.unlock() }
         let dedupeKey = "\(event.message.conversation)/\(event.message.remoteMessageID)"
         if let safetyStore {
             // Claim nguyên tử theo khoá riêng có TTL: hai coordinator cùng
@@ -334,7 +353,7 @@ public final class SGBusinessCoordinator {
             recordManualReply(conversation: event.message.conversation, at: lastManualReplyAt)
         }
         let context = SGAutomationContext(
-            flags: flags,
+            flags: _flags,
             account: account,
             customer: customer,
             consentRecords: consentRecords,
@@ -342,9 +361,9 @@ public final class SGBusinessCoordinator {
                 ?? self.lastManualReplyAt(for: event.message.conversation),
             now: now
         )
-        let decision = automation.decide(event: event, context: context)
-        auditTrail.append("\(dedupeKey) -> \(decision)")
-        if auditTrail.count > 500 { auditTrail.removeFirst(auditTrail.count - 500) }
+        let decision = _automation.decide(event: event, context: context)
+        _auditTrail.append("\(dedupeKey) -> \(decision)")
+        if _auditTrail.count > 500 { _auditTrail.removeFirst(_auditTrail.count - 500) }
         return decision
     }
 
@@ -354,7 +373,8 @@ public final class SGBusinessCoordinator {
         idempotencyKey: String, priority: SGJobPriority, now: Date,
         text: String? = nil, channel: SGJobChannel = .generic
     ) -> Bool {
-        if flags.killSwitch { return false }
+        lock.lock(); defer { lock.unlock() }
+        if _flags.killSwitch { return false }
         // Idempotency vĩnh viễn kiểm tra trước trần gửi: xếp lại khoá cũ
         // không tốn trần và không tạo job trùng kể cả sau restart.
         if jobStore.job(idempotencyKey: idempotencyKey) != nil { return false }
@@ -398,11 +418,12 @@ public final class SGBusinessCoordinator {
         proxyGate: (SGAccountKey) -> Bool = { _ in true },
         now: Date = Date()
     ) -> Int {
-        guard !flags.killSwitch, flags.campaigns else { return 0 }
+        lock.lock(); defer { lock.unlock() }
+        guard !_flags.killSwitch, _flags.campaigns else { return 0 }
         let policy = SGConsentPolicy()
         var enqueued = 0
         for job in plan.jobs {
-            guard flags.platformEnabled(job.account.platform),
+            guard _flags.platformEnabled(job.account.platform),
                   let record = store.account(for: job.account), record.canSend,
                   proxyGate(job.account),
                   let payload = job.payload,
