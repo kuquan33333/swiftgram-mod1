@@ -820,3 +820,5 @@
 "BusinessTools.InboxCRMOff" = "Bật CRM để mở hồ sơ khách hàng.";
 
 "BusinessCRM.ReviewedLinkUnavailable" = "Không mở được liên kết khách hàng đã xác minh. Liên kết có thể đã thay đổi; hãy quay lại Hộp thư và đồng bộ lại CRM.";
+
+"BusinessCRM.LinkBeforeChat" = "Hãy xác minh và liên kết username với hồ sơ trước khi mở hội thoại.";
