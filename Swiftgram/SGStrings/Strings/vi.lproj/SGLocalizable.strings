@@ -754,3 +754,18 @@
 "BusinessTools.InboxLoading" = "Đang tải hộp thư…";
 
 "BusinessTools.InboxNewReply" = "Tạo mẫu mới";
+
+"BusinessTools.InboxDeleteReply" = "Xóa mẫu đang chọn";
+"BusinessTools.InboxDeleteReplyConfirm" = "Chỉ xóa mẫu trả lời cục bộ đã chọn. Không ảnh hưởng tin nhắn đã gửi.";
+"BusinessTools.InboxReplyDeleted" = "Đã xóa mẫu trả lời.";
+"BusinessTools.InboxEditLabels" = "Sửa nhãn";
+"BusinessTools.InboxLabelsHint" = "Nhãn, phân cách bằng dấu phẩy";
+"BusinessTools.InboxFollowUp" = "Lịch chăm sóc";
+"BusinessTools.InboxDueOnly" = "Đến hạn chăm sóc";
+"BusinessTools.InboxTomorrow" = "Ngày mai";
+"BusinessTools.InboxNextWeek" = "Tuần sau";
+"BusinessTools.InboxClearFollowUp" = "Xóa lịch chăm sóc";
+"BusinessTools.InboxLocalFollowUp" = "Lịch cục bộ, chưa có thông báo hệ thống.";
+"BusinessTools.InboxSaved" = "Đã lưu thay đổi.";
+"BusinessTools.InboxCancel" = "Hủy";
+"BusinessTools.InboxSave" = "Lưu";
