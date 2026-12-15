@@ -861,3 +861,6 @@
 "BusinessTools.WorkspaceModuleDisabledShort" = "Chưa bật";
 "BusinessTools.WorkspaceReturnToModule" = "Quay lại module";
 "BusinessTools.InboxChooseDate" = "Chọn ngày và giờ";
+"BusinessTools.InboxSearchHint" = "Tìm tên, nhãn hoặc ID hội thoại";
+"BusinessTools.InboxSearchAction" = "Tìm hội thoại";
+"BusinessTools.InboxNoMatches" = "Không có hội thoại phù hợp với bộ lọc.";
