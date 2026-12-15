@@ -44,6 +44,7 @@ def check_engine_compatibility(root):
     controller = root / 'submodules/TelegramUI/Sources/SGBusinessToolsController.swift'
     source = controller.read_text(encoding='utf-8')
     obsolete = (
+        (r'\bmessage\.flags\.contains\(\.incoming\)', 'Use MessageFlags.Incoming (capital I)'),
         (r'\bPeerId\s*\(', 'Use EnginePeer.Id for stored peer IDs'),
         (r'handleIncomingMessage\(\s*_\s+message:\s*Message\b', 'Use EngineMessage'),
         (r'\bmessage\.author\s+as\?\s+TelegramUser\b', 'Match EnginePeer.user'),
