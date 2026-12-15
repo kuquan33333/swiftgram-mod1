@@ -5,10 +5,6 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 120
     inputs:
-      compile_only:
-        description: Optional diagnostics - compile TelegramUI only (no IPA)
-        type: boolean
-        default: false
       native_tests:
         description: Run additional native iOS XCTest (full QA, slower)
         type: boolean
@@ -31,24 +27,14 @@ workflows:
           bash ci/ensure-metal-toolchain.sh 2>&1 | tee ci-logs/metal.log
       - name: Run full core preflight
         script: bash ci/codemagic-business-suite.sh core
-      - name: Run device framework compile check
+      - name: Run native iOS XCTest (optional full QA)
         when:
-          condition: ${{ inputs.compile_only }}
-        script: bash ci/codemagic-business-suite.sh compile
-      - name: Run native iOS XCTest
-        script: |
-          if [[ "${{ inputs.compile_only }}" == "false" && "${{ inputs.native_tests }}" == "true" ]]; then
-            bash ci/codemagic-business-suite.sh native
-          else
-            echo 'Optional native XCTest not run; core tests still required. Internal QA only.'
-          fi
-      - name: Build and collect QA IPA
-        script: |
-          if [[ "${{ inputs.compile_only }}" == "false" ]]; then
-            bash ci/codemagic-business-suite.sh ipa
-          else
-            echo 'Compile-only mode: IPA packaging skipped.'
-          fi
+          condition: ${{ inputs.native_tests }}
+        script: bash ci/codemagic-business-suite.sh native
+      - name: Build and collect QA IPA (required)
+        script: bash ci/codemagic-business-suite.sh ipa
+      - name: Require IPA artifact
+        script: test -s build/artifacts/Swiftgram.ipa
     artifacts:
       - build/artifacts/Swiftgram.ipa
       - build/artifacts/Swiftgram.DSYMs.zip
