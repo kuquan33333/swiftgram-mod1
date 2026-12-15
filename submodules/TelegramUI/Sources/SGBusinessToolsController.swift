@@ -25,19 +25,17 @@ private final class SGAIRejectRedirects: NSObject, URLSessionTaskDelegate, @unch
     }
 }
 
-/// System viewer owns its data source for the lifetime of this presentation.
-private final class SGStudioMediaPreview: QLPreviewController, QLPreviewControllerDataSource {
+/// Quick Look uses weak data source/delegate references; retain the session
+/// separately instead of subclassing the system preview controller.
+private final class SGStudioMediaPreview: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     private let files: [URL]
-    init(files: [URL]) {
-        self.files = files
-        super.init(nibName: nil, bundle: nil)
-        self.dataSource = self
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    var onDismiss: (() -> Void)?
+    init(files: [URL]) { self.files = files; super.init() }
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { self.files.count }
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
         self.files[index] as NSURL
     }
+    func previewControllerDidDismiss(_ controller: QLPreviewController) { self.onDismiss?() }
 }
 
 /// Business tools: local task summary and native account/connectivity management.
@@ -233,6 +231,7 @@ final class SGBusinessToolsController: ViewController {
     private var contentMediaRefs: [String] = []
     private var mediaBusy = false
     private var mediaReviewRequest: UUID?
+    private var mediaPreviewSession: SGStudioMediaPreview?
     private var mediaSelectionID: UUID?
     private let storyHeading = UILabel()
     private let storyCaption = UITextField()
@@ -1606,7 +1605,7 @@ final class SGBusinessToolsController: ViewController {
     /// No message is enqueued; the user chooses the native sharing destination.
     private func reviewStudioMedia(forStory: Bool) {
         let refs = forStory ? self.storyMediaRefs : self.contentMediaRefs
-        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs) else { return }
+        guard self.mediaReviewRequest == nil, self.mediaPreviewSession == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs) else { return }
         let alert = UIAlertController(title: self.text("MediaReview"), message: self.text("MediaReviewNote"), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: self.text("MediaPreviewNative"), style: .default) { [weak self] _ in
@@ -1620,7 +1619,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func openStudioMedia(forStory: Bool, refs: [String], share: Bool) {
         let module: ToolsModule = forStory ? .story : .content
-        guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs),
+        guard self.mediaReviewRequest == nil, self.mediaPreviewSession == nil, self.studioMediaReviewIsActive(forStory: forStory, refs: refs),
               let flags = try? self.flagsStore() else { return }
         let request = UUID(), accountID = self.accountID, gate = self.accountGate
         self.mediaReviewRequest = request
@@ -1655,7 +1654,15 @@ final class SGBusinessToolsController: ViewController {
                             (forStory ? self.storyStatus : self.contentStatus).text = self.text("MediaPreviewPartial")
                             self.updateAccountTools()
                         }
-                        let preview = SGStudioMediaPreview(files: supported)
+                        let session = SGStudioMediaPreview(files: supported)
+                        session.onDismiss = { [weak self, weak session] in
+                            guard let self, let session, self.mediaPreviewSession === session else { return }
+                            self.mediaPreviewSession = nil
+                        }
+                        self.mediaPreviewSession = session
+                        let preview = QLPreviewController()
+                        preview.dataSource = session
+                        preview.delegate = session
                         self.present(preview, animated: true)
                     }
                 case .failure:
