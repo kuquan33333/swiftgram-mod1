@@ -814,7 +814,7 @@ final class SGBusinessToolsController: ViewController {
         panel.openChat = { [weak self] customer in
             guard let self, self.moduleEnabled(.crm) else { return }
             if let peerID = customer.peerID {
-                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: PeerId(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 self.present(chat, in: .window(.root))
                 return
             }
@@ -993,7 +993,7 @@ final class SGBusinessToolsController: ViewController {
             let url = try PrivateExportFile.create(data, fileExtension: "json")
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
-            self.present(share, in: .window(.root))
+            self.presentNativeShare(share)
         } catch {
             self.crmStatus.text = self.crmText("Error")
             self.updateAccountTools()
@@ -1030,7 +1030,7 @@ final class SGBusinessToolsController: ViewController {
                 }
                 let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
                 share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(fileURL) }
-                self.present(share, in: .window(.root))
+                self.presentNativeShare(share)
             }
         }
     }
@@ -1496,7 +1496,7 @@ final class SGBusinessToolsController: ViewController {
             let text = campaign.rendered(for: customer)
             let account = self.context.account
             self.groupDisposable?.dispose()
-            self.groupDisposable = (enqueueMessages(account: account, peerId: PeerId(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
+            self.groupDisposable = (enqueueMessages(account: account, peerId: EnginePeer.Id(peerID), messages: [EnqueueMessage.message(text: text, attributes: [], inlineStickers: [:], mediaReference: nil, threadId: nil, replyToMessageId: nil, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])])
                 |> deliverOnMainQueue).start(completed: { [weak self] in
                 guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
                 // Enqueue is local only: item becomes unknown pending server
@@ -1553,7 +1553,7 @@ final class SGBusinessToolsController: ViewController {
             let url = try PrivateExportFile.create(Data(csv.utf8), fileExtension: "csv")
             let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
-            self.present(share, in: .window(.root))
+            self.presentNativeShare(share)
         } catch {
             self.taskStatus.text = self.text("TasksUnavailable")
             self.updateAccountTools()
@@ -1751,6 +1751,16 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    /// UIKit share sheets use the native presentation overload, not Display.ViewController.
+    private func presentNativeShare(_ share: UIActivityViewController) {
+        if let popover = share.popoverPresentationController {
+            popover.sourceView = self.view
+            popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        self.present(share, animated: true)
+    }
+
     @objc private func previewBackup() {
         guard self.moduleEnabled(.account) else { self.backupNote.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.zip-archive"], completion: { [weak self] urls in
@@ -1795,12 +1805,12 @@ final class SGBusinessToolsController: ViewController {
             guard let self else { return }
             for (messages, _, _, _) in messageList {
                 for message in messages {
-                    self.handleIncomingMessage(message)
+                    self.handleIncomingMessage(EngineMessage(message))
                 }
             }
         })
     }
-    private func handleIncomingMessage(_ message: Message) {
+    private func handleIncomingMessage(_ message: EngineMessage) {
         let peerID = message.id.peerId.toInt64()
         guard message.flags.contains(.incoming) else { return }
         let messageID = Int64(message.id.id)
@@ -1814,7 +1824,7 @@ final class SGBusinessToolsController: ViewController {
         guard self.moduleEnabled(.automation), self.accountGate.allows(accountID: self.accountID),
               UIApplication.shared.applicationState == .active,
               message.id.peerId.namespace == Namespaces.Peer.CloudUser,
-              let author = message.author as? TelegramUser, author.botInfo == nil,
+              case let .user(author)? = message.author, author.botInfo == nil,
               author.id == message.id.peerId,
               !message.text.isEmpty, message.media.isEmpty,
               let customer = try? self.crmStore().customers().first(where: { $0.peerID == peerID }),
@@ -1884,7 +1894,7 @@ final class SGBusinessToolsController: ViewController {
                         button.titleLabel?.numberOfLines = 0
                         button.addAction(UIAction { [weak self] _ in
                             guard let self, self.toolsActive else { return }
-                            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: PeerId(entry.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
+                            let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(entry.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                             self.present(chat, in: .window(.root))
                         }, for: .touchUpInside)
                         self.inboxStack.addArrangedSubview(button)
@@ -2616,7 +2626,7 @@ final class SGBusinessToolsController: ViewController {
             let member: Bool
             switch peer {
             case let .channel(channel): member = channel.participationStatus == .member
-            case let .group(group): member = group.membership == .Member && !group.flags.contains(.deactivated)
+            case let .legacyGroup(group): member = group.membership == .Member && !group.flags.contains(.deactivated)
             default: member = false
             }
             guard member else {
@@ -2767,7 +2777,7 @@ final class SGBusinessToolsController: ViewController {
             case let .channel(channel):
                 allowed = channel.participationStatus == .member &&
                     (channel.flags.contains(.isCreator) || channel.adminRights?.rights.contains(.canInviteUsers) == true)
-            case let .group(group):
+            case let .legacyGroup(group):
                 if group.membership != .Member || group.flags.contains(.deactivated) { allowed = false }
                 else {
                     switch group.role {
@@ -2791,7 +2801,7 @@ final class SGBusinessToolsController: ViewController {
         self.withSearchedPeer { [weak self] peer in
             guard let self, self.moduleEnabled(.group) else { return }
             switch peer {
-            case .channel, .group: break
+            case .channel, .legacyGroup: break
             default:
                 self.groupStatus.text = self.text("GroupInvalidLink")
                 self.updateAccountTools()
@@ -2810,13 +2820,13 @@ final class SGBusinessToolsController: ViewController {
         self.withSearchedPeer { [weak self] peer in
             guard let self else { return }
             self.groupDisposable = (self.context.engine.peers.toggleChannelJoinRequest(peerId: peer.id, enabled: true, applyToInvites: true)
-                |> deliverOnMainQueue).start(completed: { [weak self] in
-                guard let self else { return }
-                self.groupStatus.text = self.text("GroupJoinRequestOn")
-                self.updateAccountTools()
-            }, error: { [weak self] _ in
+                |> deliverOnMainQueue).start(error: { [weak self] _ in
                 guard let self else { return }
                 self.groupStatus.text = self.text("GroupInviteFailed")
+                self.updateAccountTools()
+            }, completed: { [weak self] in
+                guard let self else { return }
+                self.groupStatus.text = self.text("GroupJoinRequestOn")
                 self.updateAccountTools()
             })
         }
