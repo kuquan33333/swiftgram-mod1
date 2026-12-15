@@ -174,6 +174,7 @@ final class SGBusinessToolsController: ViewController {
     private let automationHeading = UILabel()
     private let automationNote = UILabel()
     private let automationCreate = UIButton(type: .system)
+    private let automationNativeBusiness = UIButton(type: .system)
     private let automationStatus = UILabel()
     private let flagsHeading = UILabel()
     private let flagsStack = UIStackView()
@@ -904,6 +905,10 @@ final class SGBusinessToolsController: ViewController {
         self.botSetWebhook.addTarget(self, action: #selector(setBotWebhook), for: .touchUpInside)
         self.botDetach.addTarget(self, action: #selector(detachBot), for: .touchUpInside)
         self.ruleCreate.addTarget(self, action: #selector(createKeywordRule), for: .touchUpInside)
+        self.automationNativeBusiness.addTarget(self, action: #selector(openNativeBusinessSettings), for: .touchUpInside)
+        self.automationNativeBusiness.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.automationNativeBusiness.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.automationNativeBusiness.titleLabel?.numberOfLines = 0
         self.ruleTest.addTarget(self, action: #selector(testKeywordRule), for: .touchUpInside)
         for button in [self.ruleList, self.ruleDelete] {
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
@@ -2629,6 +2634,23 @@ final class SGBusinessToolsController: ViewController {
         guard matches.count == 1, let peer = matches.first?.peerID else { throw CRMError.invalid }
         return peer
     }
+    /// Keep Telegram's own Business feature eligibility and server-side
+    /// configuration in the official screen. Do not mirror or enable rules.
+    @objc private func openNativeBusinessSettings() {
+        guard self.moduleEnabled(.automation),
+              let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == .automation else { return }
+        let alert = UIAlertController(title: self.text("AutomationNativeBusiness"),
+            message: self.text("AutomationNativeBusinessNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("AutomationNativeOpen"), style: .default) { [weak self] _ in
+            guard let self, self.moduleEnabled(.automation),
+                  self.selectedModule == index else { return }
+            self.push(self.context.sharedContext.makeBusinessSetupScreen(context: self.context))
+        })
+        self.present(alert, animated: true)
+    }
+
     @objc private func createKeywordRule() {
         guard self.moduleEnabled(.automation) else { self.automationStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let keyword = (self.ruleKeyword.text ?? "").trimmingCharacters(in: .whitespaces)
@@ -4284,6 +4306,9 @@ final class SGBusinessToolsController: ViewController {
         self.automationCreate.tintColor = theme.list.itemAccentColor
         self.automationCreate.setTitle(self.text("AutomationCreate"), for: .normal)
         self.automationCreate.isEnabled = self.moduleEnabled(.automation) && self.ruleReviewRequest == nil
+        self.automationNativeBusiness.setTitle(self.text("AutomationNativeBusiness"), for: .normal)
+        self.automationNativeBusiness.tintColor = theme.list.itemAccentColor
+        self.automationNativeBusiness.isEnabled = self.moduleEnabled(.automation)
         self.flagsHeading.text = self.text("Flags")
         self.flagsHeading.textColor = theme.list.itemPrimaryTextColor
         self.flagsStatus.textColor = theme.list.itemSecondaryTextColor
@@ -5325,7 +5350,7 @@ final class SGBusinessToolsController: ViewController {
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskDetail, self.taskDetailExport, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
-            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleEdit, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
+            [self.automationHeading, self.automationNote, self.automationNativeBusiness, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleEdit, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
             [self.analyticsSummary, self.analyticsRefresh, self.taskExport, self.analyticsStatus],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
