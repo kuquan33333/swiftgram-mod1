@@ -31,4 +31,24 @@ final class CRMReviewedNavigationTests: XCTestCase {
             XCTAssertEqual($0 as? CRMError, .missing)
         }
     }
+
+    func testNativePeerLookupIsReadOnlyAndAccountScoped() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CRMStore(directory: directory, accountID: 1)
+        XCTAssertNil(try store.customerForPeer(10))
+        var linked = CRMCustomer(accountID: 1, name: "Native chat")
+        linked.peerID = 10
+        try store.insert([linked])
+        XCTAssertEqual(try store.customerForPeer(10), linked)
+        XCTAssertNil(try store.customerForPeer(20))
+        XCTAssertNil(try CRMStore(directory: directory, accountID: 2).customerForPeer(10))
+        XCTAssertThrowsError(try store.customerForPeer(0))
+        var duplicate = CRMCustomer(accountID: 1, name: "Duplicate")
+        duplicate.peerID = 10
+        XCTAssertThrowsError(try store.insert([duplicate]))
+        XCTAssertEqual(try store.customers(), [linked])
+        XCTAssertTrue(try XCTUnwrap(store.customerForPeer(10)).consent.isEmpty)
+    }
+
 }
