@@ -364,7 +364,7 @@
 /* Business Suite Phase 1 */
 "BusinessTools.Title" = "Tools";
 "BusinessTools.Enable" = "Business Tools (restart required)";
-"BusinessTools.Description" = "Local task summary for the current account. Sending and automation are not available in this phase.";
+"BusinessTools.Description" = "Manage customers, content and business tools for the current account. Some features are still in development.";
 "BusinessTools.Refresh" = "Refresh";
 "BusinessTools.Loading" = "Loading tasks…";
 "BusinessTools.Unavailable" = "Task data is unavailable. Refresh to try again; existing data is preserved.";
@@ -714,3 +714,30 @@
 "Settings.Pro.Reset" = "Reset Pro";
 "Settings.Pro.ResetDone" = "Status reset completed. You can now restore purchases.";
 "Settings.AppIcon.ChangeFailed" = "Could not change the app icon. Please try again. If the problem persists, check that the installed app supports alternate icons.";
+
+/* Business Suite workspace navigation */
+"BusinessTools.ScreenAccounts" = "Accounts";
+"BusinessTools.ScreenProxy" = "Proxy";
+"BusinessTools.ScreenCRM" = "CRM customers";
+"BusinessTools.ScreenInbox" = "Business inbox";
+"BusinessTools.ScreenGroups" = "Groups and channels";
+"BusinessTools.ScreenContent" = "Content studio";
+"BusinessTools.ScreenStory" = "Story studio";
+"BusinessTools.ScreenCampaign" = "Campaigns";
+"BusinessTools.ScreenTasks" = "Task center";
+"BusinessTools.ScreenAI" = "AI assistant";
+"BusinessTools.ScreenBot" = "Bot manager";
+"BusinessTools.ScreenAutomation" = "Automation";
+"BusinessTools.ScreenAnalytics" = "Analytics";
+"BusinessTools.ScreenSecurity" = "Settings & security";
+"BusinessTools.WorkspaceAccount" = "Current account";
+"BusinessTools.WorkspaceLocal" = "Local workspace · optional cloud";
+"BusinessTools.WorkspaceMasterOn" = "Master switch: On";
+"BusinessTools.WorkspaceMasterOff" = "Master switch: Off";
+"BusinessTools.WorkspaceEnableModule" = "Module off · Open settings";
+"BusinessTools.WorkspaceModuleOn" = "Module enabled";
+"BusinessTools.WorkspaceAccountPending" = "Account not ready";
+"BusinessTools.WorkspaceTools" = "Manage tools";
+"BusinessTools.WorkspaceTasks" = "Task overview";
+"BusinessTools.WorkspaceStopShort" = "Stop";
+"BusinessTools.WorkspaceBack" = "Tools";
