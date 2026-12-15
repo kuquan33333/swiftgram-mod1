@@ -1735,6 +1735,13 @@ final class SGBusinessToolsController: ViewController {
         }
     }
     @objc private func detachBot() {
+        guard self.moduleEnabled(.bot), self.botTask == nil else { return }
+        let entered = (self.botToken.text ?? "").trimmingCharacters(in: .whitespaces)
+        if let stored = self.botKeychainToken(), !entered.isEmpty, entered != stored {
+            self.botStatus.text = self.text("BotInvalid")
+            self.updateAccountTools()
+            return
+        }
         self.botRequest(method: .deleteWebhook) { [weak self] data in
             guard let self else { return }
             if data.map(BotAPI.parseOk) == true {
