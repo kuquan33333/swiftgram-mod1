@@ -706,9 +706,9 @@
 
 "BusinessTools.PublishSingleDestination" = "Enter one group/channel username";
 "BusinessTools.PublishMembershipRequired" = "Open a group or channel you already belong to.";
-"BusinessTools.PublishNativeReview" = "Open Telegram to select media, create a poll or compose a post. Local text is not transferred; Telegram verifies posting rights. Review before sending.";
+"BusinessTools.PublishNativeReview" = "Choose a group/channel and confirm text transfer or open chat only. Telegram handles media, polls, scheduling and posting permissions; review before sending.";
 "BusinessTools.PublishOpenNative" = "Open native composer";
-"BusinessTools.PublishLocalText" = "Local text note; not sent automatically";
+"BusinessTools.PublishLocalText" = "Text transferred to the composer after confirmation";
 
 "Settings.Calls.ForceTCP" = "Force TCP";
 "Settings.Pro.Reset" = "Reset Pro";
@@ -827,3 +827,5 @@
 "BusinessTools.StoryCaptionCopied" = "Caption copied. Paste it into the native Story editor.";
 "BusinessTools.StoryMediaImporting" = "Importing Story images/videos…";
 "BusinessTools.StoryMediaCount" = "Story media";
+
+"BusinessTools.ContentUpdateTemplate" = "Update selected template";
