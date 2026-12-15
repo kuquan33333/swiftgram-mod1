@@ -1,0 +1,158 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Dựng request + parse response Graph API thuần, test Linux không cần mạng.
+public enum SGFacebookGraphRequestBuilder {
+    public static func makeSendMessageRequest(
+        graphVersion: String,
+        pageID: String,
+        recipientPSID: String,
+        text: String,
+        pageAccessToken: String,
+        timeout: TimeInterval = 30
+    ) throws -> URLRequest {
+        try makeRequest(
+            graphVersion: graphVersion,
+            pageID: pageID,
+            recipient: ["id": recipientPSID],
+            text: text,
+            pageAccessToken: pageAccessToken,
+            timeout: timeout
+        )
+    }
+
+    public static func makePrivateReplyRequest(
+        graphVersion: String,
+        pageID: String,
+        commentID: String,
+        text: String,
+        pageAccessToken: String,
+        timeout: TimeInterval = 30
+    ) throws -> URLRequest {
+        try makeRequest(
+            graphVersion: graphVersion,
+            pageID: pageID,
+            recipient: ["comment_id": commentID],
+            text: text,
+            pageAccessToken: pageAccessToken,
+            timeout: timeout
+        )
+    }
+
+    private static func makeRequest(
+        graphVersion: String,
+        pageID: String,
+        recipient: [String: String],
+        text: String,
+        pageAccessToken: String,
+        timeout: TimeInterval
+    ) throws -> URLRequest {
+        guard !pageAccessToken.isEmpty else { throw SGFBTransportError.tokenExpired }
+        guard let url = URL(string: "https://graph.facebook.com/\(graphVersion)/\(pageID)/messages") else {
+            throw SGFBTransportError.rejected("invalid-graph-url")
+        }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // Token trong header, không để lộ trong URL/log.
+        request.setValue("Bearer \(pageAccessToken)", forHTTPHeaderField: "Authorization")
+        let body: [String: Any] = [
+            "recipient": recipient,
+            "messaging_type": "RESPONSE",
+            "message": ["text": text],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    /// Trả message_id khi thành công. Lỗi Meta mã 190 = token hết hạn.
+    public static func parseResponse(data: Data, statusCode: Int) throws -> String {
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if (200..<300).contains(statusCode), let messageID = json?["message_id"] as? String, !messageID.isEmpty {
+            return messageID
+        }
+        if let error = json?["error"] as? [String: Any] {
+            let code = error["code"] as? Int ?? 0
+            let message = String((error["message"] as? String ?? "graph-error").prefix(300))
+            if code == 190 || statusCode == 401 {
+                throw SGFBTransportError.tokenExpired
+            }
+            // Lỗi tạm thời phía Meta: kết quả không chắc chắn, không tự gửi lại.
+            if code == 1 || code == 2 || statusCode >= 500 {
+                throw SGFBTransportError.ambiguous(message)
+            }
+            throw SGFBTransportError.rejected(message)
+        }
+        if statusCode >= 500 {
+            throw SGFBTransportError.ambiguous("http-\(statusCode)")
+        }
+        throw SGFBTransportError.rejected("http-\(statusCode)")
+    }
+}
+
+/// Transport Graph API thật qua URLSession. Token Page lấy lúc chạy qua closure
+/// (Keychain ở tầng app), module không lưu token.
+public struct SGFacebookGraphTransport: SGFacebookPageTransport {
+    public typealias TokenProvider = @Sendable (String) async -> String?
+
+    public var graphVersion: String
+    public var timeout: TimeInterval
+    private let session: URLSession
+    private let tokenProvider: TokenProvider
+
+    public init(
+        graphVersion: String = "v21.0",
+        timeout: TimeInterval = 30,
+        session: URLSession = .shared,
+        tokenProvider: @escaping TokenProvider
+    ) {
+        self.graphVersion = graphVersion
+        self.timeout = timeout
+        self.session = session
+        self.tokenProvider = tokenProvider
+    }
+
+    public init(pageAccessToken: String, graphVersion: String = "v21.0", timeout: TimeInterval = 30, session: URLSession = .shared) {
+        self.init(graphVersion: graphVersion, timeout: timeout, session: session) { _ in pageAccessToken }
+    }
+
+    public func sendMessage(pageID: String, recipientPSID: String, text: String) async throws -> String {
+        let token = try await requireToken(pageID: pageID)
+        let request = try SGFacebookGraphRequestBuilder.makeSendMessageRequest(
+            graphVersion: graphVersion, pageID: pageID, recipientPSID: recipientPSID,
+            text: text, pageAccessToken: token, timeout: timeout
+        )
+        return try await perform(request)
+    }
+
+    public func sendPrivateReply(pageID: String, commentID: String, text: String) async throws -> String {
+        let token = try await requireToken(pageID: pageID)
+        let request = try SGFacebookGraphRequestBuilder.makePrivateReplyRequest(
+            graphVersion: graphVersion, pageID: pageID, commentID: commentID,
+            text: text, pageAccessToken: token, timeout: timeout
+        )
+        return try await perform(request)
+    }
+
+    private func requireToken(pageID: String) async throws -> String {
+        guard let token = await tokenProvider(pageID), !token.isEmpty else {
+            throw SGFBTransportError.tokenExpired
+        }
+        return token
+    }
+
+    private func perform(_ request: URLRequest) async throws -> String {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            // Mất mạng giữa chừng: tin có thể đã tới Meta, không tự gửi lại.
+            throw SGFBTransportError.ambiguous(String(describing: error))
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return try SGFacebookGraphRequestBuilder.parseResponse(data: data, statusCode: status)
+    }
+}

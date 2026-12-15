@@ -14,19 +14,19 @@ Cập nhật: 15/12/2026. Nhánh `swiftgram-muse`. Chủ dự án đã duyệt k
 - Facebook Fanpage: cửa sổ 24 giờ, chuẩn hoá webhook, private reply, chặn gửi ngoài cửa sổ. Relay/OAuth/Graph API là điểm nối riêng.
 - AI engine: cấu hình nhà cung cấp, catalog/giá/tồn kho, kho kiến thức, prompt tối thiểu, kiểm tra giá bịa. Gọi API thật là điểm nối riêng.
 
-Kiểm chứng: **40/40 XCTest Linux Swift 6.2.1, warnings-as-errors**. Giao diện SwiftUI và cầu nối điều hướng parse OK.
+Kiểm chứng: **54/54 XCTest Linux Swift 6.2.1, warnings-as-errors**, gồm transport AI/proxy/Facebook và nhập/xuất CSV/vCard. Giao diện SwiftUI và cầu nối điều hướng parse OK.
 
 ## Chưa chứng minh, không được báo là đã xong
 
 - Chưa build Bazel/iOS, chưa có IPA, chưa test iPhone thật.
-- Chưa nối giao thức Zalo Web thật, relay/webhook Facebook thật, API AI thật, probe proxy thật.
+- Chưa nối giao thức Zalo Web thật và relay/webhook Facebook thật. Transport AI HTTP, probe proxy URLSession và Facebook Graph đã code, cần test thiết bị/mạng thật.
 - Tab Chat gốc chưa bọc bộ lọc nền tảng trong TelegramUI; logic hộp thư chung đã có, điểm nối giao diện chat list cần build iOS để kiểm chứng an toàn.
 - Push/APNs/App Group/Keychain sau ký ESign chưa kiểm chứng.
 - Dung lượng IPA/RAM/pin chưa đo baseline.
 
 ## Việc tiếp theo theo thứ tự
 
-1. Build iOS trên nhánh `swiftgram-muse`, sửa lỗi typecheck/link nếu có, đo dung lượng IPA.
+1. Chủ dự án tự build Codemagic bằng `codemagic.yaml`, sửa lỗi typecheck/link theo log build, đo dung lượng IPA.
 2. Cài iPhone thật, kiểm tra Cài đặt → Business Suite và không phá tab cũ.
 3. Nối Zalo Web transport thật một nick + proxy, test với nick của chủ dự án.
 4. Bọc tab Chat bằng bộ lọc nền tảng sau khi build xanh.
