@@ -304,6 +304,7 @@ final class SGBusinessToolsController: ViewController {
     private var navButtons: [UIButton] = []
     private var dashboardGroupLabels: [(key: String, label: UILabel)] = []
     private var selectedModule: Int?
+    private var returnFromFlags: Int?
     // UI-only navigation: the root controller continues to own the account
     // gate, stores, subscriptions and existing native action handlers.
     private let screens: [(key: String, icon: String, module: ToolsModule?)] = [
@@ -4259,15 +4260,17 @@ final class SGBusinessToolsController: ViewController {
         }
         self.taskCard?.backgroundColor = primary.withAlphaComponent(0.045)
         let account = self.accounts.first(where: { $0.account.id.int64 == self.accountID })?.peer.debugDisplayTitle ?? self.text("WorkspaceAccountPending")
+        let masterActive = self.flags.masterEnabled && ((try? self.flagsStore().isStoppedInProcess()) == false)
         self.workspaceStatus.text = [self.text("WorkspaceAccount") + ": " + account,
                                      self.text("WorkspaceLocal"),
-                                     self.text(self.flags.masterEnabled ? "WorkspaceMasterOn" : "WorkspaceMasterOff")].joined(separator: "\n")
+                                     self.text(masterActive ? "WorkspaceMasterOn" : "WorkspaceMasterOff")].joined(separator: "\n")
         for (button, screen) in zip(self.navButtons, self.screens) {
             button.tintColor = accent
             button.backgroundColor = accent.withAlphaComponent(0.07)
-            button.setTitle(self.text(screen.key), for: .normal)
-            if let module = screen.module {
-                button.accessibilityValue = self.text(self.moduleEnabled(module) ? "WorkspaceModuleOn" : "WorkspaceEnableModule")
+            let enabled = screen.module.map { self.moduleEnabled($0) } ?? true
+            button.setTitle(self.text(screen.key) + (enabled ? "" : " · " + self.text("WorkspaceModuleDisabledShort")), for: .normal)
+            if screen.module != nil {
+                button.accessibilityValue = self.text(enabled ? "WorkspaceModuleOn" : "WorkspaceEnableModule")
             }
         }
         for views in self.moduleGroups() {
@@ -4281,7 +4284,7 @@ final class SGBusinessToolsController: ViewController {
             }
         }
         self.moduleBack.tintColor = accent
-        self.moduleBack.setTitle(self.text("WorkspaceBack"), for: .normal)
+        self.moduleBack.setTitle(self.text(self.returnFromFlags == nil ? "WorkspaceBack" : "WorkspaceReturnToModule"), for: .normal)
         self.moduleKill.tintColor = theme.list.itemDestructiveColor
         self.moduleKill.setTitle(self.text("WorkspaceStopShort"), for: .normal)
         self.moduleKill.accessibilityLabel = self.text("KillSwitch")
@@ -4297,9 +4300,11 @@ final class SGBusinessToolsController: ViewController {
             let screen = self.screens[index]
             self.moduleTitle.text = self.text(screen.key)
             self.moduleStatus.isHidden = screen.module == nil
+            self.moduleBody.isHidden = screen.module.map { !self.moduleEnabled($0) } ?? false
             if let module = screen.module {
                 let enabled = self.moduleEnabled(module)
-                self.moduleStatus.setTitle(self.text(enabled ? "WorkspaceModuleOn" : (self.toolsActive ? "WorkspaceEnableModule" : "WorkspaceAccountPending")), for: .normal)
+                let status = enabled ? "WorkspaceModuleOn" : (!self.toolsActive ? "WorkspaceAccountPending" : (masterActive ? "WorkspaceEnableModule" : "WorkspaceMasterRequired"))
+                self.moduleStatus.setTitle(self.text(status), for: .normal)
                 self.moduleStatus.tintColor = accent
                 self.moduleStatus.setTitleColor(secondary, for: .disabled)
                 self.moduleStatus.isEnabled = !enabled && self.toolsActive
@@ -4335,6 +4340,7 @@ final class SGBusinessToolsController: ViewController {
         guard self.nativeCRMMenuTitle(accountID: accountID) != nil,
               peerID.namespace == Namespaces.Peer.CloudUser, peerID != self.context.account.peerId,
               let index = self.screens.firstIndex(where: { $0.module == .crm }) else { return }
+        _ = self.view // Ensure the lazy workspace hierarchy exists before native navigation.
         self.closeCRM()
         self.showModule(index, nativeCRM: (id: peerID.toInt64(), name: displayName))
     }
@@ -4385,17 +4391,21 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func dashboardJump(_ sender: UIButton) {
         guard self.screens.indices.contains(sender.tag) else { return }
+        self.returnFromFlags = nil
         self.showModule(sender.tag)
     }
 
     @objc private func openWorkspaceSettings() {
         if let index = self.screens.firstIndex(where: { $0.module == nil }) {
+            self.returnFromFlags = self.selectedModule
             self.showModule(index)
         }
     }
 
     @objc private func moduleBackTapped() {
-        self.showModule(nil)
+        let target = self.returnFromFlags
+        self.returnFromFlags = nil
+        self.showModule(target)
     }
 
     /// User-driven native administration for the currently resolved group.
