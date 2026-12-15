@@ -841,3 +841,12 @@
 
 "BusinessCRM.NativeChatMenu" = "Hồ sơ khách hàng CRM";
 "BusinessCRM.NativePeerReview" = "Hồ sơ mới sẽ liên kết với hội thoại Telegram vừa chọn khi bạn nhấn Lưu. Không tự cấp quyền liên hệ hoặc gửi tin.";
+
+"BusinessTools.InboxAccountOverview" = "Tổng quan hộp thư các tài khoản";
+"BusinessTools.InboxOverviewScope" = "Chỉ đọc số liệu cục bộ của các tài khoản đang đăng nhập. Chọn tài khoản để chuyển sang hộp thư của tài khoản đó; không gộp tin nhắn.";
+"BusinessTools.InboxOverviewLimit" = "Hiển thị tối đa 20 tài khoản mỗi lượt.";
+"BusinessTools.InboxOverviewUnavailable" = "Không đọc được số liệu cục bộ.";
+"BusinessTools.InboxOverviewSwitch" = "Chuyển tài khoản Telegram?";
+"BusinessTools.InboxOverviewSwitchNote" = "Sau khi chuyển, mở Công cụ → Hộp thư để xử lý hội thoại của tài khoản đã chọn.";
+"BusinessTools.InboxOverviewSwitchAction" = "Chuyển tài khoản";
+"BusinessTools.InboxOverviewClose" = "Đóng tổng quan";
