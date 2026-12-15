@@ -906,3 +906,5 @@
 "BusinessTools.StoryNativeQuotaUnavailable" = "Telegram chưa xác nhận đủ hạn mức đăng Story. Luồng này chưa gửi nội dung.";
 "BusinessTools.StoryAttachmentUnavailable" = "Tệp bị thiếu hoặc không được hỗ trợ. Hãy chọn JPEG, PNG, HEIC, WebP, MP4, MOV hoặc M4V.";
 "BusinessTools.StoryNativeReview" = "Đã mở bản nháp trong trình soạn Telegram. Hãy kiểm tra và xác nhận tại đó.";
+"BusinessTools.PublishTransferScheduled" = "Soạn nội dung hẹn giờ trong Telegram";
+"BusinessTools.PublishTransferScheduledNote" = "Trình soạn bài hẹn giờ cho phép chọn thời điểm gửi thật trên Telegram. Lịch cục bộ không phải lịch máy chủ; chỉ mở trình soạn sẽ không gửi gì.";
