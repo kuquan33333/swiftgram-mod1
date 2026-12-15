@@ -871,3 +871,12 @@
 
 "BusinessCRM.NativeChatMenu" = "CRM customer profile";
 "BusinessCRM.NativePeerReview" = "Saving this new profile links it to the selected Telegram chat. No contact consent or messages are granted automatically.";
+
+"BusinessTools.InboxAccountOverview" = "All-account inbox overview";
+"BusinessTools.InboxOverviewScope" = "Read-only local counts for signed-in accounts. Select an account to switch to its inbox; messages are not merged.";
+"BusinessTools.InboxOverviewLimit" = "Up to 20 accounts per review.";
+"BusinessTools.InboxOverviewUnavailable" = "Local counts unavailable.";
+"BusinessTools.InboxOverviewSwitch" = "Switch Telegram account?";
+"BusinessTools.InboxOverviewSwitchNote" = "After switching, open Tools → Inbox to manage the selected account's conversations.";
+"BusinessTools.InboxOverviewSwitchAction" = "Switch account";
+"BusinessTools.InboxOverviewClose" = "Close overview";
