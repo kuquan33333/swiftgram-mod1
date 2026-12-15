@@ -1173,7 +1173,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
 
 /// Bí mật theo tài khoản/nhà cung cấp trong Keychain.
 /// Không lưu cookie, token, mật khẩu proxy hay API key trong SQLite/UserDefaults/log.
-public struct SGBusinessKeychain {
+public struct SGBusinessKeychain: Sendable {
     public var service: String
 
     public init(service: String = "app.swiftgram.mod.business") {

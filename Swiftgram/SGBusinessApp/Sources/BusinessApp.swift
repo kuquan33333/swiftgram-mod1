@@ -10,7 +10,7 @@ import SGAIEngine
 
 /// Adapter tầng app: điểm duy nhất link mọi module Business vào IPA
 /// và giữ coordinator dùng chung. UI không tự tạo dữ liệu mẫu.
-public final class SGBusinessApp {
+public final class SGBusinessApp: @unchecked Sendable {
     public static let shared = SGBusinessApp()
 
     public let coordinator: SGBusinessCoordinator
@@ -121,9 +121,6 @@ public final class SGBusinessApp {
         })
         return SGZaloWebTransport(
             session: session,
-            httpClient: urlSessionClient,
-            webSocketClient: urlSessionClient,
-            secretStore: SGZaloKeychainSecretStore(),
             proxyGate: {
             guard accountKey.platform == .zalo, session.account == accountKey else {
                 throw SGProxyError.proxyRequired(account: accountKey)
@@ -139,7 +136,10 @@ public final class SGBusinessApp {
                 throw SGProxyError.proxyRequired(account: accountKey)
             }
             try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
-            })
+            },
+            httpClient: urlSessionClient,
+            webSocketClient: urlSessionClient,
+            secretStore: SGZaloKeychainSecretStore())
     }
 
     public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {
@@ -571,8 +571,8 @@ public final class SGBusinessApp {
             },
             onCheckProxy: { [weak self] profileID in
                 guard let self else { return nil }
-                let health = await self.proxyManager.checkHealth(profileID: profileID, transport: SGProxyURLSessionProbe(passwordProvider: { ref in
-                    guard let ref, let data = try? SGBusinessKeychain().get(account: ref) else { return nil }
+                let health = await self.proxyManager.checkHealth(profileID: profileID, transport: SGProxyURLSessionProbe(passwordProvider: { profile in
+                    guard let ref = profile.secretRef, let data = try? SGBusinessKeychain().get(account: ref) else { return nil }
                     return String(data: data, encoding: .utf8)
                 }))
                 _ = health
@@ -917,7 +917,7 @@ public final class SGBusinessApp {
                     if !item.event.isFromPage {
                         _ = await pushNotifications.scheduleLocalNotification(
                             pageID: pageID,
-                            pageName: summary.pageName ?? pageID,
+                            pageName: page.name,
                             senderPSID: item.event.senderPSID,
                             senderName: item.event.senderName,
                             messageID: item.event.messageID,
