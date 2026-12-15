@@ -258,7 +258,7 @@
 "BusinessTools.TasksRefresh" = "Làm mới tác vụ";
 "BusinessTools.TasksUnavailable" = "Không đọc được dữ liệu tác vụ.";
 "BusinessTools.Automation" = "Bot và tự động hóa";
-"BusinessTools.AutomationNote" = "Tự động hóa trên máy chạy khi app mở và không đảm bảo 24/7. Cloud tắt mặc định. AI chỉ soạn nháp trừ khi anh bật tự gửi rõ ràng.";
+"BusinessTools.AutomationNote" = "Quy tắc trả lời kịch bản chỉ chạy khi ứng dụng đang mở, sau khi vào Công cụ, với liên hệ riêng tư đã đồng ý. Bản nháp AI cần duyệt thủ công; tự động hóa đám mây chưa hoạt động.";
 "BusinessTools.AutomationCreate" = "Tạo rule chào (mặc định tắt)";
 "BusinessTools.AutomationRuleName" = "Chào khách";
 "BusinessTools.AutomationWelcomeText" = "Xin chào, cảm ơn anh/chị đã nhắn tin.";
@@ -868,7 +868,7 @@
 "BusinessTools.InboxOverviewConversationScope" = "Chỉ dữ liệu xử lý cục bộ: tối đa 50 hội thoại gần đây mỗi tài khoản, tối đa 20 tài khoản. Bộ lọc áp dụng trong phạm vi này. Chọn hội thoại của tài khoản khác để chuyển và mở đúng chat gốc; không sao chép tin nhắn.";
 "BusinessTools.StoryOpenChannel" = "Mở trình đăng Story của kênh";
 "BusinessTools.StoryChannelTitle" = "Chọn kênh";
-"BusinessTools.StoryChannelNote" = "Tối đa 20 kênh từ danh sách Story hiện tại của Telegram. Trình soạn thảo gốc kiểm tra điều kiện và quyền đăng. Media và quyền riêng tư cục bộ không tự chuyển sang.";
+"BusinessTools.StoryChannelNote" = "Tối đa 20 kênh từ danh sách Story hiện tại của Telegram. Chọn một tệp đã lưu kèm chú thích hoặc mở camera. Kiểm tra quyền riêng tư và thời hạn trong trình soạn gốc.";
 "BusinessTools.PublishChooseChat" = "Chọn nhóm hoặc kênh hiện có";
 "BusinessTools.PublishOpenScheduled" = "Mở bài đã lên lịch trong Telegram";
 "BusinessTools.GroupChooseExisting" = "Chọn nhóm hoặc kênh đã tham gia";
@@ -909,10 +909,11 @@
 "BusinessTools.PublishTransferScheduled" = "Soạn nội dung hẹn giờ trong Telegram";
 "BusinessTools.PublishTransferScheduledNote" = "Trình soạn bài hẹn giờ cho phép chọn thời điểm gửi thật trên Telegram. Lịch cục bộ không phải lịch máy chủ; chỉ mở trình soạn sẽ không gửi gì.";
 "BusinessTools.ContentMediaTelegram" = "Mở tệp trong Telegram";
-"BusinessTools.ContentMediaTelegramNote" = "Chọn một tệp cục bộ. Nội dung bản nháp được điền sẵn; chọn nơi nhận và xác nhận trong Telegram. Chỉ mở màn hình sẽ không gửi gì.";
+"BusinessTools.ContentMediaTelegramNote" = "Chọn một tệp đính kèm để chia sẻ dưới dạng tệp kèm nội dung bản nháp. Kiểm tra chú thích và nơi nhận trong Telegram trước khi xác nhận. Giữ tệp cho đến khi tải lên xong.";
 "BusinessTools.ContentMediaTelegramReview" = "Đã mở màn hình xác nhận chia sẻ của Telegram; chưa xác minh việc gửi.";
 "BusinessTools.RuleEditSelected" = "Sửa quy tắc đã chọn";
 "BusinessTools.RuleEditNote" = "Chỉ sửa từ khóa và câu trả lời kịch bản. Giữ nguyên người nhận đã đồng ý và trạng thái bật/tắt. Tin nhắn đã gửi không thay đổi.";
 "BusinessTools.RuleEditSave" = "Lưu thay đổi";
 "BusinessTools.RuleEditDone" = "Đã lưu thay đổi quy tắc.";
 "BusinessTools.BackupNativeUnavailable" = "Trình sao lưu gốc chưa khả dụng với quyền truy cập hiện tại. Chưa thực hiện khôi phục.";
+"BusinessTools.ContentMediaCaptionTooLong" = "Nội dung bản nháp quá dài để chuyển kèm tệp. Hãy rút ngắn trước khi tiếp tục.";
