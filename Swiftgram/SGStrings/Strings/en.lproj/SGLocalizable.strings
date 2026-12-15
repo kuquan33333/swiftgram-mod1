@@ -815,3 +815,15 @@
 "BusinessTools.AccountMetaSaved" = "Account label and group saved.";
 "BusinessTools.AccountNoMatches" = "No accounts match the search.";
 "BusinessTools.AccountMetaFailed" = "Could not save label and group. Review the values and try again.";
+
+"BusinessTools.ContentUseDraftText" = "Use draft text for post";
+"BusinessTools.PublishTransferTitle" = "Transfer text to Telegram?";
+"BusinessTools.PublishTransferNote" = "Text will be placed in the selected chat composer and may replace its existing draft. Review, attach media, schedule and send yourself in Telegram.";
+"BusinessTools.PublishTransfer" = "Transfer text";
+"BusinessTools.PublishOpenWithoutText" = "Open chat only";
+"BusinessTools.PublishTextReady" = "Text prepared. Nothing posted.";
+"BusinessTools.StoryPickMedia" = "Choose images/videos from Files";
+"BusinessTools.StoryCopyCaption" = "Copy Story caption";
+"BusinessTools.StoryCaptionCopied" = "Caption copied. Paste it into the native Story editor.";
+"BusinessTools.StoryMediaImporting" = "Importing Story images/videos…";
+"BusinessTools.StoryMediaCount" = "Story media";
