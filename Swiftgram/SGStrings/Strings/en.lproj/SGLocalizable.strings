@@ -845,3 +845,7 @@
 "BusinessTools.GroupOperationUnknown" = "Request tracking stopped. Check Telegram before retrying.";
 "BusinessTools.GroupCopyInvite" = "Copy created invite link";
 "BusinessTools.GroupInviteCopied" = "Invite link copied.";
+
+"BusinessTools.InboxOpenCRM" = "Open CRM profile";
+"BusinessTools.InboxCRMOff" = "Enable CRM to open the customer profile.";
+"BusinessTools.InboxCRMStale" = "The customer link changed or the record no longer exists. Sync CRM again.";
