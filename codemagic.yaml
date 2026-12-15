@@ -13,7 +13,7 @@ workflows:
       # cấp ảnh mặc định mới hơn và máy có thể không có Xcode 27.1.
       xcode: 27.1
       groups:
-        - telegram
+        - telegram_api
       vars:
         BUILD_CONFIG: release_arm64
     cache:
