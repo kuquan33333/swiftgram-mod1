@@ -737,3 +737,18 @@
 "BusinessCRM.FollowUpSaveDate" = "Lưu lịch chăm sóc đã chọn";
 "BusinessCRM.FollowUpSaved" = "Đã lưu lịch chăm sóc cục bộ.";
 "BusinessCRM.FollowUpFuture" = "Chọn thời gian trong tương lai.";
+
+"BusinessTools.InboxFilterAll" = "Tất cả hội thoại";
+"BusinessTools.InboxUnanswered" = "Chưa phản hồi";
+"BusinessTools.InboxInProgress" = "Đang xử lý";
+"BusinessTools.InboxDone" = "Hoàn thành";
+"BusinessTools.InboxPrevious" = "Trang trước";
+"BusinessTools.InboxNext" = "Trang sau";
+"BusinessTools.InboxPage" = "Trang";
+"BusinessTools.InboxStatusChange" = "Đổi trạng thái";
+"BusinessTools.InboxQuickReplies" = "Mẫu trả lời đã lưu";
+"BusinessTools.InboxQuickReplyCopy" = "Sao chép nội dung mẫu";
+"BusinessTools.InboxQuickReplyCopied" = "Đã sao chép mẫu. Bạn có thể dán và chỉnh sửa trong chat.";
+"BusinessTools.InboxLocalScope" = "Hộp thư cục bộ của tài khoản hiện tại; không sao chép lịch sử chat.";
+"BusinessTools.InboxRefreshError" = "Không tải hoặc lưu được hộp thư. Làm mới để kiểm tra lại.";
+"BusinessTools.InboxLoading" = "Đang tải hộp thư…";
