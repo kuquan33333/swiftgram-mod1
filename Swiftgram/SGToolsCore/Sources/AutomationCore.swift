@@ -219,6 +219,31 @@ public final class AutomationStore {
             return true
         }
     }
+    /// Admit only the exact enabled rule still stored for this account and peer.
+    /// Atomically persist the claim and its audit entry. A stale or disabled rule
+    /// never consumes the event, and a failed write cannot authorize an action.
+    public func claimReviewedDelivery(_ reviewed: AutomationRule, peerID: Int64, namespace: Int64,
+                                      messageID: Int64, eventDate: Date, now: Date = Date()) throws -> Bool {
+        guard reviewed.accountID == accountID, reviewed.enabled,
+              reviewed.trigger == .keyword, reviewed.replyMode == .scripted,
+              !reviewed.allowAllPrivateChats, reviewed.peerScope.contains(peerID) else { return false }
+        return try locked {
+            var snapshot = try load()
+            guard snapshot.mode == .foreground, !snapshot.cloudEnabled,
+                  snapshot.rules.contains(reviewed) else { return false }
+            var claims = snapshot.deliveryClaims ?? AutomationDeliveryClaims()
+            guard claims.claim(peerID: peerID, namespace: namespace, messageID: messageID,
+                               eventDate: eventDate, now: now) else { return false }
+            snapshot.deliveryClaims = claims
+            var entry = AutomationLogEntry(ruleID: reviewed.id, peerID: peerID, outcome: "claimed")
+            entry.date = now
+            snapshot.log.append(entry)
+            if snapshot.log.count > 1000 { snapshot.log.removeFirst(snapshot.log.count - 1000) }
+            try save(snapshot)
+            return true
+        }
+    }
+
     /// Disable or remove only the exact version reviewed by the operator.
     /// Never enable a rule or expand its scope through this management API.
     public func stopReviewedRule(_ reviewed: AutomationRule, delete: Bool) throws {
