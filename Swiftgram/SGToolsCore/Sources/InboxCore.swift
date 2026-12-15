@@ -117,6 +117,40 @@ public final class InboxStore {
             return entry
         }
     }
+    /// Sync reviewed CRM links with one bounded read and at most one atomic write.
+    /// Missing CRM links are detached without deleting conversation workflow metadata.
+    /// No incoming/outgoing event, consent or chat history is synthesized.
+    public func syncCustomers(_ customers: [CRMCustomer], now: Date = Date()) throws {
+        guard customers.allSatisfy({ $0.accountID == accountID }) else { throw CRMError.wrongAccount }
+        var links: [Int64: UUID] = [:]
+        for customer in customers {
+            guard let peer = customer.peerID else { continue }
+            guard links[peer] == nil else { throw CRMError.duplicate }
+            links[peer] = customer.id
+        }
+        try locked {
+            var snapshot = try load()
+            let existing = Set(snapshot.entries.map(\.peerID))
+            let newPeers = links.keys.filter { !existing.contains($0) }.sorted()
+            guard newPeers.count <= Self.maximumEntries - snapshot.entries.count else { throw CRMError.tooLarge }
+            var changed = false
+            for index in snapshot.entries.indices {
+                let target = links[snapshot.entries[index].peerID]
+                if snapshot.entries[index].customerID != target {
+                    snapshot.entries[index].customerID = target
+                    snapshot.entries[index].touch(now: now)
+                    changed = true
+                }
+            }
+            for peer in newPeers {
+                var entry = InboxEntry(accountID: accountID, peerID: peer, customerID: links[peer], now: now)
+                entry.status = .inProgress
+                snapshot.entries.append(entry)
+                changed = true
+            }
+            if changed { try save(snapshot) }
+        }
+    }
     /// Record a REAL inbound Telegram message, deduplicated by message ID.
     /// Returns nil when the message was already processed.
     @discardableResult public func recordInbound(peerID: Int64, messageID: Int64, customerID: UUID? = nil, at date: Date = Date()) throws -> InboxEntry? {
