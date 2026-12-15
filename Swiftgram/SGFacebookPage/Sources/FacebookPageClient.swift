@@ -108,6 +108,10 @@ public enum SGFBSendOutcome: Equatable, Sendable {
     case sent(messageID: String)
     /// Ngoài cửa sổ 24h: không gửi thường, cần private reply/mẫu được duyệt.
     case outsideWindow
+    /// Bình luận này đã private reply rồi: Meta chỉ cho một lần.
+    case alreadyReplied
+    /// Token hết hạn: Page cần kết nối lại, mọi gửi tự động đã dừng.
+    case needsLogin
     case failed(reason: String)
     case unknown(reason: String)
 }
@@ -118,10 +122,52 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     public let page: SGFacebookPage
     private var windows: [String: SGFBMessageWindow] = [:]
     private var dedupe = SGDedupeRegistry()
+    /// Bình luận đã private reply (kể cả kết quả không rõ) để không gửi lần hai.
+    private var privateRepliedCommentIDs: Set<String> = []
+    private var privateReplyInFlight: Set<String> = []
+    /// Token hết hạn: dừng mọi gửi cho tới khi kết nối lại Page.
+    public private(set) var needsLogin = false
     private let lock = NSLock()
 
     public init(page: SGFacebookPage) {
         self.page = page
+    }
+
+    public func hasPrivateReplied(commentID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return privateRepliedCommentIDs.contains(commentID)
+    }
+
+    /// Gọi sau khi OAuth/kết nối lại Page thành công để mở gửi trở lại.
+    public func markReconnected() {
+        lock.lock(); defer { lock.unlock() }
+        needsLogin = false
+    }
+
+    private var isNeedsLogin: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return needsLogin
+    }
+
+    private func claimPrivateReply(commentID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if needsLogin { return false }
+        if privateRepliedCommentIDs.contains(commentID) || privateReplyInFlight.contains(commentID) {
+            return false
+        }
+        privateReplyInFlight.insert(commentID)
+        return true
+    }
+
+    private func finishPrivateReply(commentID: String, markReplied: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        privateReplyInFlight.remove(commentID)
+        if markReplied { privateRepliedCommentIDs.insert(commentID) }
+    }
+
+    private func markNeedsLogin() {
+        lock.lock(); defer { lock.unlock() }
+        needsLogin = true
     }
 
     public func window(forPSID psid: String) -> SGFBMessageWindow {
@@ -170,6 +216,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         transport: SGFacebookPageTransport,
         now: Date = Date()
     ) async -> SGFBSendOutcome {
+        if isNeedsLogin { return .needsLogin }
         guard window(forPSID: psid).canReply(now: now) else {
             return .outsideWindow
         }
@@ -180,7 +227,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             switch error {
             case .rejected(let reason): return .failed(reason: reason)
             case .ambiguous(let reason): return .unknown(reason: reason)
-            case .tokenExpired: return .failed(reason: "token-expired")
+            case .tokenExpired: markNeedsLogin(); return .needsLogin
             }
         } catch {
             return .unknown(reason: String(describing: error))
@@ -193,16 +240,31 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         text: String,
         transport: SGFacebookPageTransport
     ) async -> SGFBSendOutcome {
+        // Chiếm quyền gửi nguyên tử: hai luồng cùng bấm cũng chỉ một lần đi.
+        guard claimPrivateReply(commentID: commentID) else {
+            return isNeedsLogin ? .needsLogin : .alreadyReplied
+        }
         do {
             let messageID = try await transport.sendPrivateReply(pageID: page.id, commentID: commentID, text: text)
+            finishPrivateReply(commentID: commentID, markReplied: true)
             return .sent(messageID: messageID)
         } catch let error as SGFBTransportError {
             switch error {
-            case .rejected(let reason): return .failed(reason: reason)
-            case .ambiguous(let reason): return .unknown(reason: reason)
-            case .tokenExpired: return .failed(reason: "token-expired")
+            case .rejected(let reason):
+                // Chắc chắn chưa gửi: cho phép thử lại sau khi sửa nguyên nhân.
+                finishPrivateReply(commentID: commentID, markReplied: false)
+                return .failed(reason: reason)
+            case .ambiguous(let reason):
+                // Có thể đã gửi: khoá comment này, không private reply lần hai.
+                finishPrivateReply(commentID: commentID, markReplied: true)
+                return .unknown(reason: reason)
+            case .tokenExpired:
+                finishPrivateReply(commentID: commentID, markReplied: false)
+                markNeedsLogin()
+                return .needsLogin
             }
         } catch {
+            finishPrivateReply(commentID: commentID, markReplied: true)
             return .unknown(reason: String(describing: error))
         }
     }

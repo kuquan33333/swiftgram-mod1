@@ -23,7 +23,10 @@ public final class SGBusinessApp {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let flags = Self.loadFlags(defaults: defaults, key: flagsKey)
-        self.coordinator = SGBusinessCoordinator(flags: flags)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let dbPath = support?.appendingPathComponent("sg-business.sqlite").path ?? NSTemporaryDirectory() + "sg-business.sqlite"
+        if let support { try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
+        self.coordinator = SGBusinessCoordinator(flags: flags, store: SGBusinessSQLiteStore(path: dbPath))
         restoreBackup()
     }
 

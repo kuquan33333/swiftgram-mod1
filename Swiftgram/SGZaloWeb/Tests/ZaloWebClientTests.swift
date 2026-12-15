@@ -67,7 +67,88 @@ final class ZaloWebClientTests: XCTestCase {
 
         _ = client.enqueueSend(conversationID: "c1", text: "Tin 2", idempotencyKey: "k2", now: now)
         let ambiguous = StubTransport(sendResult: .failure(SGZaloTransportError.ambiguous("timeout")))
-        let unknown = await client.processNext(transport: ambiguous, now: now)
+        let unknown = await client.processNext(transport: ambiguous, now: now.addingTimeInterval(30))
         XCTAssertEqual(unknown?.state, .unknown)
+    }
+
+    private func authorizedClient(rateLimiter: SGRateLimiter = SGRateLimiter()) -> SGZaloWebClient {
+        let client = SGZaloWebClient(
+            accountKey: SGAccountKey(platform: .zalo, localAccountID: "shop1"),
+            rateLimiter: rateLimiter
+        )
+        let now = Date()
+        _ = client.apply(.qrIssued(payload: "x", expiresAt: now.addingTimeInterval(60)), now: now)
+        _ = client.apply(.authorized(remoteAccountID: "zalo-1"), now: now)
+        return client
+    }
+
+    func testTransientFailureDoesNotKillAuthorizedSession() {
+        let client = authorizedClient()
+        XCTAssertFalse(client.apply(.failed(reason: "network-blip")))
+        XCTAssertTrue(client.qrState.isAuthorized)
+        XCTAssertEqual(client.degradedReason, "network-blip")
+        XCTAssertTrue(client.apply(.authFailed(reason: "session-expired")))
+        XCTAssertFalse(client.qrState.isAuthorized)
+    }
+
+    func testSpacingDelayBoundsAndEnforcement() async {
+        XCTAssertGreaterThanOrEqual(SGZaloWebClient.spacingDelay(textLength: 0, jitterUnit: 0), 8)
+        XCTAssertLessThanOrEqual(SGZaloWebClient.spacingDelay(textLength: 500, jitterUnit: 1), 25)
+
+        let client = authorizedClient()
+        let now = Date()
+        _ = client.enqueueSend(conversationID: "c1", text: "Tin 1", idempotencyKey: "s1", now: now)
+        _ = client.enqueueSend(conversationID: "c1", text: "Tin 2", idempotencyKey: "s2", now: now)
+        let first = await client.processNext(transport: StubTransport(), now: now, jitterUnit: 0)
+        XCTAssertEqual(first?.state, .succeeded)
+        // Ngay lập tức: bị giãn cách chặn.
+        let tooSoon = await client.processNext(transport: StubTransport(), now: now.addingTimeInterval(1), jitterUnit: 0)
+        XCTAssertNil(tooSoon)
+        let later = await client.processNext(transport: StubTransport(), now: now.addingTimeInterval(30), jitterUnit: 0)
+        XCTAssertEqual(later?.state, .succeeded)
+    }
+
+    func testRateLimitCountsAttempts() async {
+        let client = authorizedClient(rateLimiter: SGRateLimiter(perMinute: 1, perDay: 100))
+        let now = Date()
+        _ = client.enqueueSend(conversationID: "c1", text: "Tin 1", idempotencyKey: "r1", now: now)
+        _ = client.enqueueSend(conversationID: "c1", text: "Tin 2", idempotencyKey: "r2", now: now)
+        let failing = StubTransport(sendResult: .failure(SGZaloTransportError.rejected("no")))
+        let first = await client.processNext(transport: failing, now: now, jitterUnit: 0)
+        XCTAssertEqual(first?.state, .failed)
+        // Lần thử lỗi đã tính trần 1/phút: tin 2 sau giãn cách vẫn bị chặn.
+        let second = await client.processNext(transport: StubTransport(), now: now.addingTimeInterval(30), jitterUnit: 0)
+        XCTAssertNil(second)
+    }
+
+    func testCircuitBreakerThreeFailuresStops30Minutes() async {
+        let client = authorizedClient()
+        let now = Date()
+        let failing = StubTransport(sendResult: .failure(SGZaloTransportError.rejected("no")))
+        for i in 0..<4 {
+            _ = client.enqueueSend(conversationID: "c1", text: "Tin \(i)", idempotencyKey: "cb\(i)", now: now)
+        }
+        for i in 0..<3 {
+            let job = await client.processNext(
+                transport: failing,
+                now: now.addingTimeInterval(Double(i) * 30),
+                jitterUnit: 0
+            )
+            XCTAssertEqual(job?.state, .failed)
+        }
+        XCTAssertEqual(client.consecutiveSendFailures, 3)
+        XCTAssertTrue(client.isCircuitOpen(now: now.addingTimeInterval(90)))
+        // Trong 30 phút: không gửi nữa dù hàng đợi còn tin.
+        let blocked = await client.processNext(transport: StubTransport(), now: now.addingTimeInterval(120), jitterUnit: 0)
+        XCTAssertNil(blocked)
+        // Sau 30 phút: chạy lại, thành công thì reset bộ đếm.
+        let resumed = await client.processNext(
+            transport: StubTransport(),
+            now: now.addingTimeInterval(60 + 30 * 60 + 1),
+            jitterUnit: 0
+        )
+        XCTAssertEqual(resumed?.state, .succeeded)
+        XCTAssertEqual(client.consecutiveSendFailures, 0)
+        XCTAssertFalse(client.isCircuitOpen(now: now.addingTimeInterval(60 + 30 * 60 + 2)))
     }
 }

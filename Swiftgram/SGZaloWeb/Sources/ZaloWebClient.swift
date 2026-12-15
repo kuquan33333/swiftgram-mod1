@@ -29,7 +29,10 @@ public enum SGZaloQREvent: Equatable, Sendable {
     case scanned
     case authorized(remoteAccountID: String)
     case expired
+    /// Lỗi tạm thời (mạng/poll): KHÔNG giết phiên đã authorized.
     case failed(reason: String)
+    /// Lỗi xác thực rõ ràng: phiên không còn dùng được, phải đăng nhập lại.
+    case authFailed(reason: String)
     case reset
 }
 
@@ -98,6 +101,30 @@ public final class SGZaloWebClient: @unchecked Sendable {
     private var dedupe = SGDedupeRegistry()
     private var pendingTexts: [UUID: (conversationID: String, text: String)] = [:]
     private let lock = NSLock()
+    /// Circuit breaker: 3 lỗi gửi liên tiếp thì dừng nick 30 phút.
+    public private(set) var consecutiveSendFailures = 0
+    public private(set) var circuitOpenUntil: Date?
+    /// Giãn cách như người thật: thời điểm sớm nhất được gửi tin tiếp theo.
+    public private(set) var nextAllowedSendAt: Date?
+    /// Lỗi tạm thời gần nhất khi phiên vẫn authorized (degraded, chưa chết).
+    public private(set) var degradedReason: String?
+
+    public static let circuitFailureThreshold = 3
+    public static let circuitOpenDuration: TimeInterval = 30 * 60
+
+    public func isCircuitOpen(now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let until = circuitOpenUntil else { return false }
+        return now < until
+    }
+
+    /// Giãn cách gửi automation: gõ phím theo độ dài + jitter, tổng 8–25 giây.
+    /// `jitterUnit` 0...1 để test xác định; mặc định ngẫu nhiên thật.
+    public static func spacingDelay(textLength: Int, jitterUnit: Double) -> TimeInterval {
+        let typing = min(12, max(3, 2 + Double(max(0, textLength)) * 0.08))
+        let jitter = 5 + min(1, max(0, jitterUnit)) * 8
+        return min(25, max(8, typing + jitter))
+    }
 
     public init(accountKey: SGAccountKey, rateLimiter: SGRateLimiter = SGRateLimiter()) {
         precondition(accountKey.platform == .zalo, "SGZaloWebClient chỉ dùng cho tài khoản Zalo")
@@ -129,8 +156,16 @@ public final class SGZaloWebClient: @unchecked Sendable {
         case (.scanned, .authorized(let remoteAccountID)),
              (.waitingScan, .authorized(let remoteAccountID)):
             qrState = .authorized(remoteAccountID: remoteAccountID)
+            degradedReason = nil
+        case (.authorized, .failed(let reason)):
+            // Lỗi poll/mạng tạm thời không giết phiên tốt: chỉ đánh dấu degraded.
+            degradedReason = reason
+            return false
         case (_, .failed(let reason)):
             qrState = .failed(reason: reason)
+        case (_, .authFailed(let reason)):
+            qrState = .failed(reason: reason)
+            degradedReason = nil
         default:
             return false
         }
@@ -152,8 +187,17 @@ public final class SGZaloWebClient: @unchecked Sendable {
     }
 
     public func pollQRLogin(transport: SGZaloTransport) async throws {
-        let event = try await transport.pollQR()
-        apply(event)
+        do {
+            let event = try await transport.pollQR()
+            apply(event)
+        } catch SGZaloTransportError.sessionExpired {
+            apply(.authFailed(reason: "session-expired"))
+            throw SGZaloTransportError.sessionExpired
+        } catch {
+            // Lỗi mạng tạm thời: giữ nguyên trạng thái, chỉ ghi degraded.
+            apply(.failed(reason: String(describing: error)))
+            throw error
+        }
     }
 
     // MARK: - Chuẩn hoá tin đến
@@ -220,9 +264,27 @@ public final class SGZaloWebClient: @unchecked Sendable {
         return body()
     }
 
+    /// Ghi một lỗi gửi; đủ ngưỡng thì mở circuit breaker 30 phút. Gọi trong lock.
+    private func recordSendFailureLocked(now: Date) {
+        consecutiveSendFailures += 1
+        if consecutiveSendFailures >= Self.circuitFailureThreshold {
+            circuitOpenUntil = now.addingTimeInterval(Self.circuitOpenDuration)
+        }
+    }
+
     @discardableResult
-    public func processNext(transport: SGZaloTransport, now: Date = Date()) async -> SGJob? {
+    public func processNext(
+        transport: SGZaloTransport,
+        now: Date = Date(),
+        jitterUnit: Double = Double.random(in: 0...1)
+    ) async -> SGJob? {
         let claimed: (job: SGJob, conversationID: String, text: String)? = withLock {
+            if let until = circuitOpenUntil {
+                if now < until { return nil }
+                circuitOpenUntil = nil
+                consecutiveSendFailures = 0
+            }
+            if let next = nextAllowedSendAt, now < next { return nil }
             guard qrState.isAuthorized,
                   rateLimiter.canSend(account: accountKey, now: now),
                   var job = queue.nextReady(account: accountKey, now: now),
@@ -230,6 +292,12 @@ public final class SGZaloWebClient: @unchecked Sendable {
             else { return nil }
             _ = job.transition(to: .running)
             job.attempts += 1
+            // Tính trần theo lần THỬ gửi, không chỉ lần thành công:
+            // lỗi liên tục cũng không được bắn dồn dập.
+            rateLimiter.record(account: accountKey, now: now)
+            nextAllowedSendAt = now.addingTimeInterval(
+                Self.spacingDelay(textLength: pending.text.count, jitterUnit: jitterUnit)
+            )
             queue.update(job)
             return (job, pending.conversationID, pending.text)
         }
@@ -240,7 +308,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
             _ = try await transport.sendText(conversationID: claimed.conversationID, text: claimed.text)
             withLock {
                 _ = job.transition(to: .succeeded)
-                rateLimiter.record(account: accountKey, now: now)
+                consecutiveSendFailures = 0
+                degradedReason = nil
                 pendingTexts.removeValue(forKey: job.id)
                 queue.update(job)
             }
@@ -265,10 +334,12 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 job.lastError = "not-connected"
                 pendingTexts.removeValue(forKey: job.id)
             }
+            recordSendFailureLocked(now: now)
             queue.update(job)
             }
         } catch {
             withLock {
+                recordSendFailureLocked(now: now)
                 _ = job.transition(to: .unknown)
                 job.lastError = String(describing: error)
                 queue.update(job)

@@ -172,14 +172,14 @@ public enum SGCampaignPlanner {
 /// Tầng app gọi coordinator, không gọi thẳng từng module rời rạc.
 public final class SGBusinessCoordinator {
     public var flags: SGFeatureFlags
-    public let store: SGInMemoryBusinessStore
+    public let store: any SGBusinessStore
     public var automation: SGAutomationEngine
     public var queue = SGJobQueue()
     public var rateLimiter = SGRateLimiter()
     public var dedupe = SGDedupeRegistry()
     public private(set) var auditTrail: [String] = []
 
-    public init(flags: SGFeatureFlags = SGFeatureFlags(), store: SGInMemoryBusinessStore = SGInMemoryBusinessStore(), automation: SGAutomationEngine = SGAutomationEngine()) {
+    public init(flags: SGFeatureFlags = SGFeatureFlags(), store: any SGBusinessStore = SGInMemoryBusinessStore(), automation: SGAutomationEngine = SGAutomationEngine()) {
         self.flags = flags
         self.store = store
         self.automation = automation

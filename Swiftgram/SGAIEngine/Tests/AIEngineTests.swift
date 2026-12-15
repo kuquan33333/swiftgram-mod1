@@ -51,4 +51,87 @@ final class AIEngineTests: XCTestCase {
             XCTFail("expected needsHuman, got \(invented)")
         }
     }
+
+    func testIntentHandoffClassification() {
+        let catalog = makeEngine().catalog
+        XCTAssertEqual(
+            SGAIIntentClassifier.classify(message: "Hàng lỗi, tôi muốn khiếu nại", catalog: catalog).intent,
+            .complaint
+        )
+        XCTAssertTrue(SGAIIntentClassifier.classify(message: "Giảm giá thêm được không shop?", catalog: catalog).shouldHandoff)
+        XCTAssertTrue(SGAIIntentClassifier.classify(message: "Cho gặp nhân viên thật", catalog: catalog).shouldHandoff)
+        XCTAssertTrue(SGAIIntentClassifier.classify(message: "200k được không?", catalog: catalog).shouldHandoff)
+        XCTAssertEqual(
+            SGAIIntentClassifier.classify(message: "Bảo hành bao lâu?", catalog: catalog).intent,
+            .missingData
+        )
+        XCTAssertFalse(SGAIIntentClassifier.classify(message: "Áo màu đen giá bao nhiêu?", catalog: catalog).shouldHandoff)
+    }
+
+    func testHandoffDoesNotCallTransport() async {
+        final class CountingTransport: SGAIChatTransport, @unchecked Sendable {
+            var calls = 0
+            func complete(config: SGAIConfig, prompt: String) async throws -> String {
+                calls += 1
+                return "Dạ em xử lý ạ"
+            }
+        }
+        let transport = CountingTransport()
+        let outcome = await makeEngine().suggestReply(
+            customerMessage: "Giao sai hàng rồi, shop xử lý sao?",
+            transport: transport
+        )
+        XCTAssertEqual(transport.calls, 0)
+        if case .needsHuman(let reason, _) = outcome {
+            XCTAssertEqual(reason, "intent-complaint")
+        } else {
+            XCTFail("expected handoff, got \(outcome)")
+        }
+    }
+
+    func testStockFeeDiscountValidation() async {
+        let engine = makeEngine()
+        let inventedStock = await engine.suggestReply(
+            customerMessage: "Áo đen còn hàng không?",
+            transport: StubTransport(reply: "Dạ còn 50 chiếc, giá 250.000đ ạ")
+        )
+        if case .needsHuman(let reason, _) = inventedStock {
+            XCTAssertTrue(reason.contains("stock:50"), reason)
+        } else { XCTFail("expected stock handoff, got \(inventedStock)") }
+
+        let inventedFee = await engine.suggestReply(
+            customerMessage: "Áo đen ship sao?",
+            transport: StubTransport(reply: "Dạ áo 250.000đ, ship 250.000đ ạ")
+        )
+        if case .needsHuman(let reason, _) = inventedFee {
+            XCTAssertTrue(reason.contains("fee:250000"), reason)
+        } else { XCTFail("expected fee handoff, got \(inventedFee)") }
+
+        let inventedDiscount = await engine.suggestReply(
+            customerMessage: "Áo đen giá?",
+            transport: StubTransport(reply: "Dạ áo 250.000đ, hôm nay giảm 30% ạ")
+        )
+        if case .needsHuman(let reason, _) = inventedDiscount {
+            XCTAssertTrue(reason.contains("discount:30%"), reason)
+        } else { XCTFail("expected discount handoff, got \(inventedDiscount)") }
+
+        let valid = await engine.suggestReply(
+            customerMessage: "Áo đen còn hàng không, ship sao?",
+            transport: StubTransport(reply: "Dạ còn 4 chiếc, giá 250.000đ, ship 25k ạ")
+        )
+        if case .ok = valid {} else { XCTFail("expected ok, got \(valid)") }
+    }
+
+    func testBubbleSplitting() {
+        let bubbles = SGAIReplyBubbleSplitter.split(
+            "Dạ áo thun đen còn 4 chiếc ạ. Giá 250.000đ, ship 25k.\nAnh lấy size nào để em giữ hàng nhé?",
+            maxCharacters: 60,
+            maxBubbles: 4
+        )
+        XCTAssertGreaterThan(bubbles.count, 1)
+        XCTAssertLessThanOrEqual(bubbles.count, 4)
+        XCTAssertTrue(bubbles.allSatisfy { !$0.text.isEmpty && $0.delaySeconds > 0 })
+        XCTAssertTrue(bubbles.map { $0.text }.joined(separator: " ").contains("250.000đ"))
+        XCTAssertTrue(SGAIReplyOutcome.needsHuman(reason: "x", draft: "nháp").bubbles.isEmpty)
+    }
 }

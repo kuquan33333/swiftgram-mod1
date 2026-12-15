@@ -10,6 +10,7 @@ public enum SGAIHTTPError: Error, Equatable, Sendable {
     case emptyResponse
     case malformedResponse(String)
     case network(String)
+    case noChatModels
 }
 
 /// Dựng request + parse response thuần, tách khỏi URLSession để test Linux.
@@ -116,6 +117,134 @@ public enum SGAIHTTPRequestBuilder {
         return text
     }
 
+    // MARK: - Danh sách model
+
+    public static func modelsEndpointURL(config: SGAIConfig) throws -> URL {
+        if let custom = config.endpoint, !custom.isEmpty {
+            return try normalizedModelsEndpoint(custom, provider: config.provider)
+        }
+        switch config.provider {
+        case .openAI:
+            return URL(string: "https://api.openai.com/v1/models")!
+        case .openRouter:
+            return URL(string: "https://openrouter.ai/api/v1/models")!
+        case .deepSeek:
+            return URL(string: "https://api.deepseek.com/models")!
+        case .claude:
+            return URL(string: "https://api.anthropic.com/v1/models?limit=1000")!
+        case .gemini:
+            return URL(string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000")!
+        case .custom:
+            throw SGAIHTTPError.invalidEndpoint("custom endpoint is required")
+        }
+    }
+
+    private static func normalizedModelsEndpoint(_ endpoint: String, provider: SGAIProviderKind) throws -> URL {
+        var value = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.hasSuffix("/") { value.removeLast() }
+        if provider == .gemini {
+            if let range = value.range(of: "/models/") {
+                value = String(value[..<range.lowerBound]) + "/models?pageSize=1000"
+            } else if value.hasSuffix("/models") {
+                value += "?pageSize=1000"
+            } else {
+                value += "/models?pageSize=1000"
+            }
+        } else if value.hasSuffix("/chat/completions") {
+            value = String(value.dropLast("/chat/completions".count)) + "/models"
+        } else if value.hasSuffix("/models") {
+            // Đã đúng endpoint danh sách model.
+        } else {
+            value += "/models"
+        }
+        guard let url = URL(string: value),
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
+            throw SGAIHTTPError.invalidEndpoint(endpoint)
+        }
+        return url
+    }
+
+    public static func makeModelsRequest(config: SGAIConfig, apiKey: String, timeout: TimeInterval = 30) throws -> URLRequest {
+        guard !apiKey.isEmpty else { throw SGAIHTTPError.missingAPIKey }
+        var request = URLRequest(url: try modelsEndpointURL(config: config), timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        switch config.provider {
+        case .gemini:
+            request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        case .claude:
+            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        case .openAI, .openRouter, .deepSeek, .custom:
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if config.provider == .openRouter {
+                request.setValue("Swiftgram Muse", forHTTPHeaderField: "X-Title")
+            }
+        }
+        return request
+    }
+
+    public static func parseModels(provider: SGAIProviderKind, data: Data, statusCode: Int) throws -> [SGAIModelDescriptor] {
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if !(200..<300).contains(statusCode) {
+            throw SGAIHTTPError.httpStatus(statusCode, providerErrorMessage(json) ?? String(data: data.prefix(300), encoding: .utf8) ?? "")
+        }
+        guard let json else { throw SGAIHTTPError.malformedResponse("models-not-json") }
+
+        if provider == .gemini {
+            guard let models = json["models"] as? [[String: Any]] else {
+                throw SGAIHTTPError.malformedResponse("models-missing")
+            }
+            return models.compactMap { item in
+                guard let rawName = item["name"] as? String else { return nil }
+                let id = rawName.hasPrefix("models/") ? String(rawName.dropFirst("models/".count)) : rawName
+                return SGAIModelDescriptor(
+                    id: id,
+                    displayName: item["displayName"] as? String,
+                    provider: provider,
+                    supportedMethods: item["supportedGenerationMethods"] as? [String] ?? [],
+                    contextLength: item["inputTokenLimit"] as? Int
+                )
+            }
+        }
+
+        guard let models = json["data"] as? [[String: Any]] else {
+            throw SGAIHTTPError.malformedResponse("models-missing")
+        }
+        return models.compactMap { item in
+            guard let id = item["id"] as? String else { return nil }
+            let architecture = item["architecture"] as? [String: Any]
+            var inputModalities = architecture?["input_modalities"] as? [String] ?? []
+            var outputModalities = architecture?["output_modalities"] as? [String] ?? []
+            if let modality = architecture?["modality"] as? String {
+                let sides = modality.components(separatedBy: "->")
+                if inputModalities.isEmpty, let first = sides.first {
+                    inputModalities = first.components(separatedBy: "+")
+                }
+                if outputModalities.isEmpty, sides.count > 1 {
+                    outputModalities = sides[1].components(separatedBy: "+")
+                }
+            }
+            let pricing = item["pricing"] as? [String: Any]
+            return SGAIModelDescriptor(
+                id: id,
+                displayName: (item["display_name"] as? String) ?? (item["name"] as? String),
+                provider: provider,
+                inputModalities: inputModalities,
+                outputModalities: outputModalities,
+                contextLength: (item["context_length"] as? Int) ?? (item["contextLength"] as? Int),
+                promptPriceUSD: doubleValue(pricing?["prompt"]),
+                completionPriceUSD: doubleValue(pricing?["completion"])
+            )
+        }
+    }
+
+    private static func doubleValue(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        if let string = value as? String { return Double(string) }
+        return nil
+    }
+
     private static func providerErrorMessage(_ json: [String: Any]?) -> String? {
         guard let json else { return nil }
         if let error = json["error"] as? [String: Any], let message = error["message"] as? String {
@@ -131,18 +260,33 @@ public enum SGAIHTTPRequestBuilder {
 public struct SGAIHTTPTransport: SGAIChatTransport {
     public typealias APIKeyProvider = @Sendable (SGAIConfig) async -> String?
 
+    /// Cho phép test bằng dữ liệu giả và tầng app gắn proxy riêng nếu cần.
+    public typealias DataLoader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
     private let session: URLSession
     private let apiKeyProvider: APIKeyProvider
+    private let dataLoader: DataLoader?
     public var timeout: TimeInterval
 
-    public init(session: URLSession = .shared, timeout: TimeInterval = 60, apiKeyProvider: @escaping APIKeyProvider) {
+    public init(
+        session: URLSession = .shared,
+        timeout: TimeInterval = 60,
+        dataLoader: DataLoader? = nil,
+        apiKeyProvider: @escaping APIKeyProvider
+    ) {
         self.session = session
         self.timeout = timeout
+        self.dataLoader = dataLoader
         self.apiKeyProvider = apiKeyProvider
     }
 
-    public init(apiKey: String, session: URLSession = .shared, timeout: TimeInterval = 60) {
-        self.init(session: session, timeout: timeout) { _ in apiKey }
+    public init(
+        apiKey: String,
+        session: URLSession = .shared,
+        timeout: TimeInterval = 60,
+        dataLoader: DataLoader? = nil
+    ) {
+        self.init(session: session, timeout: timeout, dataLoader: dataLoader) { _ in apiKey }
     }
 
     public func complete(config: SGAIConfig, prompt: String) async throws -> String {
@@ -150,14 +294,112 @@ public struct SGAIHTTPTransport: SGAIChatTransport {
             throw SGAIHTTPError.missingAPIKey
         }
         let request = try SGAIHTTPRequestBuilder.makeRequest(config: config, prompt: prompt, apiKey: apiKey, timeout: timeout)
-        let data: Data
-        let response: URLResponse
+        let (data, response) = try await load(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return try SGAIHTTPRequestBuilder.parseResponse(provider: config.provider, data: data, statusCode: status)
+    }
+
+    /// Hỏi danh sách model thật của hãng rồi lọc model chat và xếp hạng.
+    public func listModels(config: SGAIConfig) async throws -> [SGAIModelDescriptor] {
+        guard let apiKey = await apiKeyProvider(config), !apiKey.isEmpty else {
+            throw SGAIHTTPError.missingAPIKey
+        }
+        let request = try SGAIHTTPRequestBuilder.makeModelsRequest(
+            config: config,
+            apiKey: apiKey,
+            timeout: min(timeout, 30)
+        )
+        let (data, response) = try await load(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let models = try SGAIHTTPRequestBuilder.parseModels(provider: config.provider, data: data, statusCode: status)
+        return SGAIModelCatalog.rankedChatModels(
+            from: models,
+            provider: config.provider,
+            preferredModel: config.model
+        )
+    }
+
+    /// Nhập key là tự nhận model đang hoạt động và tự chọn model phù hợp.
+    /// Model hiện tại còn dùng được thì giữ nguyên, không đổi bất ngờ.
+    public func discoverModels(config: SGAIConfig) async throws -> SGAIModelDiscoveryResult {
+        let models = try await listModels(config: config)
+        guard let selected = models.first?.id else { throw SGAIHTTPError.noChatModels }
+        return SGAIModelDiscoveryResult(chatModels: models, selectedModel: selected)
+    }
+
+    /// Kiểm tra kết nối thật: lấy model, tự chọn, gửi câu thử ngắn.
+    /// Trả kết quả ✅/❌ kèm lỗi thật thay vì ném lỗi lên UI.
+    public func testConnection(config: SGAIConfig) async -> SGAIConnectionTestResult {
+        let started = Date()
+        var selectedModel: String?
+        var available: [String] = []
         do {
-            (data, response) = try await session.data(for: request)
+            let discovery = try await discoverModels(config: config)
+            selectedModel = discovery.selectedModel
+            available = discovery.chatModels.map { $0.id }
+            guard let selectedModel else { throw SGAIHTTPError.noChatModels }
+            var testConfig = config
+            testConfig.model = selectedModel
+            testConfig.temperature = 0
+            testConfig.maxTokens = 32
+            let reply = try await complete(
+                config: testConfig,
+                prompt: "Trả lời đúng một từ: OK"
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            return SGAIConnectionTestResult(
+                isSuccess: true,
+                provider: config.provider,
+                selectedModel: selectedModel,
+                availableChatModels: available,
+                responsePreview: String(reply.prefix(80)),
+                latencyMs: Int(Date().timeIntervalSince(started) * 1000),
+                errorMessage: nil
+            )
+        } catch {
+            return SGAIConnectionTestResult(
+                isSuccess: false,
+                provider: config.provider,
+                selectedModel: selectedModel,
+                availableChatModels: available,
+                responsePreview: nil,
+                latencyMs: Int(Date().timeIntervalSince(started) * 1000),
+                errorMessage: Self.errorMessage(error)
+            )
+        }
+    }
+
+    private func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            if let dataLoader {
+                return try await dataLoader(request)
+            }
+            return try await session.data(for: request)
+        } catch let error as SGAIHTTPError {
+            throw error
         } catch {
             throw SGAIHTTPError.network(String(describing: error))
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return try SGAIHTTPRequestBuilder.parseResponse(provider: config.provider, data: data, statusCode: status)
+    }
+
+    private static func errorMessage(_ error: Error) -> String {
+        guard let aiError = error as? SGAIHTTPError else {
+            return String(describing: error)
+        }
+        switch aiError {
+        case .missingAPIKey:
+            return "Chưa nhập API key"
+        case .invalidEndpoint(let value):
+            return "Địa chỉ API không hợp lệ: \(value)"
+        case .httpStatus(let status, let message):
+            return message.isEmpty ? "Nhà cung cấp trả lỗi HTTP \(status)" : "HTTP \(status): \(message)"
+        case .emptyResponse:
+            return "Nhà cung cấp trả câu trả lời rỗng"
+        case .malformedResponse(let detail):
+            return "Dữ liệu nhà cung cấp không đúng định dạng: \(detail)"
+        case .network(let detail):
+            return "Lỗi mạng: \(detail)"
+        case .noChatModels:
+            return "API key không có model chat đang hoạt động"
+        }
     }
 }
