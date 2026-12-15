@@ -231,6 +231,7 @@ final class SGBusinessToolsController: ViewController {
     private let analyticsRefresh = UIButton(type: .system)
     private var moduleScrolls: [UIScrollView] = []
     private var navButtons: [UIButton] = []
+    private var dashboardGroupLabels: [(key: String, label: UILabel)] = []
     private var selectedModule: Int?
     // UI-only navigation: the root controller continues to own the account
     // gate, stores, subscriptions and existing native action handlers.
@@ -695,7 +696,17 @@ final class SGBusinessToolsController: ViewController {
         self.quickReplySave.addTarget(self, action: #selector(saveQuickReply), for: .touchUpInside)
         self.dashboardNav.axis = .vertical
         self.dashboardNav.spacing = 8
+        let groupStarts = [0: "WorkspaceGroupCustomers", 4: "WorkspaceGroupOperations", 9: "WorkspaceGroupAutomation", 12: "WorkspaceGroupSystem"]
         for index in self.screens.indices {
+            if let key = groupStarts[index] {
+                let label = UILabel()
+                label.font = .preferredFont(forTextStyle: .subheadline)
+                label.adjustsFontForContentSizeCategory = true
+                label.numberOfLines = 0
+                label.accessibilityTraits.insert(.header)
+                self.dashboardGroupLabels.append((key, label))
+                self.dashboardNav.addArrangedSubview(label)
+            }
             let button = UIButton(type: .system)
             button.tag = index
             button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
@@ -2801,7 +2812,7 @@ final class SGBusinessToolsController: ViewController {
         taskCard.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
         taskCard.layer.cornerRadius = 12
         self.taskCard = taskCard
-        self.installStack(UIStackView(arrangedSubviews: [self.heading, self.workspaceStatus, self.descriptionLabel, taskCard, self.toolsHeading, self.dashboardNav, self.killButton]), in: self.scroll)
+        self.installStack(UIStackView(arrangedSubviews: [self.heading, self.workspaceStatus, self.descriptionLabel, taskCard, self.killButton, self.toolsHeading, self.dashboardNav]), in: self.scroll)
 
         self.moduleBack.titleLabel?.font = .preferredFont(forTextStyle: .body)
         self.moduleBack.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -2881,6 +2892,10 @@ final class SGBusinessToolsController: ViewController {
         self.analyticsSummary.textColor = primary
         self.toolsHeading.text = self.text("WorkspaceTools")
         self.tasksHeading.text = self.text("WorkspaceTasks")
+        for entry in self.dashboardGroupLabels {
+            entry.label.text = self.text(entry.key)
+            entry.label.textColor = secondary
+        }
         self.taskCard?.backgroundColor = primary.withAlphaComponent(0.045)
         let account = self.accounts.first(where: { $0.account.id.int64 == self.accountID })?.peer.debugDisplayTitle ?? self.text("WorkspaceAccountPending")
         self.workspaceStatus.text = [self.text("WorkspaceAccount") + ": " + account,
