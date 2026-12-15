@@ -1681,8 +1681,13 @@ final class SGBusinessToolsController: ViewController {
     private func openTelegramAttachment(reference: String, refs: [String], caption: String, index: Int) {
         guard self.mediaReviewRequest == nil, self.studioMediaReviewIsActive(forStory: false, refs: refs),
               refs.indices.contains(index), refs[index] == reference,
-              (self.contentBody.text ?? "") == caption, caption.utf8.count <= 8192,
+              (self.contentBody.text ?? "") == caption,
               let flags = try? self.flagsStore() else { return }
+        guard caption.utf8.count <= 8192 else {
+            self.contentStatus.text = self.text("ContentMediaCaptionTooLong")
+            self.updateAccountTools()
+            return
+        }
         let request = UUID(), accountID = self.accountID, gate = self.accountGate
         self.mediaReviewRequest = request
         self.updateAccountTools()
