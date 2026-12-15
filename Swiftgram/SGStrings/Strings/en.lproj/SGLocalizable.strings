@@ -916,3 +916,16 @@
 "BusinessTools.MediaShareNative" = "Share files…";
 "BusinessTools.MediaPreviewUnavailable" = "One or more files are missing or cannot be previewed. Re-select the attachments if necessary.";
 "BusinessTools.MediaPreviewPartial" = "Only supported files are shown in the native preview.";
+"BusinessTools.AITaskSelect" = "AI task";
+"BusinessTools.AITask_draft" = "Write draft";
+"BusinessTools.AITask_rewrite" = "Rewrite";
+"BusinessTools.AITask_translate" = "Translate";
+"BusinessTools.AITask_caption" = "Write caption";
+"BusinessTools.AITask_hashtags" = "Suggest hashtags";
+"BusinessTools.AITask_bio" = "Write profile bio";
+"BusinessTools.AITask_customerReply" = "Draft customer reply";
+"BusinessTools.AITask_labelSuggestion" = "Suggest CRM labels";
+"BusinessTools.AITask_contentPlan" = "Plan content";
+"BusinessTools.AITask_reportSummary" = "Summarize report";
+"BusinessTools.AccountAddNative" = "Add Telegram account";
+"BusinessTools.AccountAddNativeNote" = "Continue to Telegram's official sign-in using the current environment. No credentials or session files are imported.";
