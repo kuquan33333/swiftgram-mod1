@@ -780,3 +780,8 @@
 "BusinessTools.TaskFilterAll" = "Tất cả trạng thái";
 "BusinessTools.TaskSelected" = "Đang chọn";
 "BusinessTools.TaskStopRequested" = "Đã cập nhật trạng thái dừng cục bộ.";
+
+"BusinessTools.AccountEditProfile" = "Chỉnh sửa hồ sơ Telegram";
+"BusinessTools.AccountMetaSaved" = "Đã lưu nhãn và nhóm tài khoản.";
+"BusinessTools.AccountNoMatches" = "Không có tài khoản phù hợp với tìm kiếm.";
+"BusinessTools.AccountMetaFailed" = "Không lưu được nhãn và nhóm. Kiểm tra dữ liệu rồi thử lại.";
