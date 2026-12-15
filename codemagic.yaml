@@ -137,13 +137,24 @@ workflows:
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           export APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')
           export BUILD_NUMBER=$(( $(git rev-list --count HEAD) + BUILD_NUMBER_OFFSET ))
+          # Giới hạn song song: máy m2 ít RAM, td/CMake + Bazel chạy hết lõi dễ OOM (exit 2).
+          printf '\nbuild --jobs=4\nbuild --local_resources=memory=6144\n' >> .bazelrc
+          export CMAKE_BUILD_PARALLEL_LEVEL=2
+          set +e
           python3 -u build-system/Make/Make.py \
             build \
             --configurationPath="build-system/ci-configuration.json" \
             --codesigningInformationPath=build-system/fake-codesigning \
             --configuration="$BUILD_CONFIG" \
             --buildNumber="$BUILD_NUMBER" \
-            --outputBuildArtifactsPath="build/artifacts" 2>&1 | tee build.log | tail -200
+            --outputBuildArtifactsPath="build/artifacts" > build.log 2>&1
+          BUILD_RC=$?
+          set -e
+          echo "=== Dòng lỗi gốc (nếu có) ==="
+          grep -n -i -E "error:|fatal|killed|out of memory|no space|exit 2" build.log | head -60 || true
+          echo "=== 120 dòng cuối ==="
+          tail -120 build.log
+          if [ "$BUILD_RC" -ne 0 ]; then exit "$BUILD_RC"; fi
           ls -la build/artifacts/
           test -f build/artifacts/Swiftgram.ipa
           du -h build/artifacts/Swiftgram.ipa
