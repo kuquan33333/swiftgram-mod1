@@ -102,10 +102,17 @@ public class SGLocalizationManager {
             sanitizedLocale = "no"
         }
 
+        if sanitizedLocale.lowercased().replacingOccurrences(of: "_", with: "-").split(separator: "-").first == "vi" {
+            return "vi"
+        }
         return sanitizedLocale
     }
 
     private func findLocalizedString(forKey key: String, inLocale locale: String) -> String? {
+        // Keep reviewed Vietnamese translations authoritative over upstream downloads.
+        if locale == "vi", let string = self.localizations[locale]?[key], !string.isEmpty {
+            return string
+        }
         if let string = self.webLocalizations[locale]?[key], !string.isEmpty {
             return string
         }
