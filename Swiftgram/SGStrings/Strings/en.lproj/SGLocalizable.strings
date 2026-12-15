@@ -929,3 +929,10 @@
 "BusinessTools.AITask_reportSummary" = "Summarize report";
 "BusinessTools.AccountAddNative" = "Add Telegram account";
 "BusinessTools.AccountAddNativeNote" = "Continue to Telegram's official sign-in using the current environment. No credentials or session files are imported.";
+"BusinessTools.StoryUseAttachment" = "Use a saved attachment";
+"BusinessTools.StoryUseAttachmentNote" = "Choose one saved image or video. The caption is transferred; review privacy, duration and destination in Telegram's editor before posting.";
+"BusinessTools.StoryCameraOnly" = "Open camera without draft";
+"BusinessTools.StoryAttachment" = "Attachment";
+"BusinessTools.StoryNativeQuotaUnavailable" = "Telegram could not confirm sufficient Story posting allowance. Nothing was submitted by this handoff.";
+"BusinessTools.StoryAttachmentUnavailable" = "This attachment is missing or unsupported. Choose a JPEG, PNG, HEIC, WebP, MP4, MOV or M4V file.";
+"BusinessTools.StoryNativeReview" = "Draft opened in Telegram's editor. Review and confirm there.";
