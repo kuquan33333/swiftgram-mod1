@@ -752,3 +752,5 @@
 "BusinessTools.InboxLocalScope" = "Hộp thư cục bộ của tài khoản hiện tại; không sao chép lịch sử chat.";
 "BusinessTools.InboxRefreshError" = "Không tải hoặc lưu được hộp thư. Làm mới để kiểm tra lại.";
 "BusinessTools.InboxLoading" = "Đang tải hộp thư…";
+
+"BusinessTools.InboxNewReply" = "Tạo mẫu mới";
