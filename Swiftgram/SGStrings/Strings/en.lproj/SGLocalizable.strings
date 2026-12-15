@@ -767,3 +767,18 @@
 "BusinessCRM.FollowUpSaveDate" = "Save selected follow-up";
 "BusinessCRM.FollowUpSaved" = "Local follow-up saved.";
 "BusinessCRM.FollowUpFuture" = "Choose a future date and time.";
+
+"BusinessTools.InboxFilterAll" = "All conversations";
+"BusinessTools.InboxUnanswered" = "Unanswered";
+"BusinessTools.InboxInProgress" = "In progress";
+"BusinessTools.InboxDone" = "Done";
+"BusinessTools.InboxPrevious" = "Previous page";
+"BusinessTools.InboxNext" = "Next page";
+"BusinessTools.InboxPage" = "Page";
+"BusinessTools.InboxStatusChange" = "Change status";
+"BusinessTools.InboxQuickReplies" = "Saved quick replies";
+"BusinessTools.InboxQuickReplyCopy" = "Copy reply text";
+"BusinessTools.InboxQuickReplyCopied" = "Template copied. Paste and edit it in chat.";
+"BusinessTools.InboxLocalScope" = "Local inbox for the current account; no copied chat history.";
+"BusinessTools.InboxRefreshError" = "Could not load or save inbox. Refresh to review.";
+"BusinessTools.InboxLoading" = "Loading inbox…";
