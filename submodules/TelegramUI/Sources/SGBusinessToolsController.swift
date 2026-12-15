@@ -1935,12 +1935,13 @@ final class SGBusinessToolsController: ViewController {
                 return
             }
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let prepared = try? gate.withLocalAccess(accountID: accountID) {
+                let url = try? gate.withLocalAccess(accountID: accountID) {
                     guard flags.isEnabled(.story) else { throw ToolsStoreError.authorizationRequired }
                     let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
                     let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
-                    return try SGStoryDraftMedia.prepare(url: library.resolve(reference))
+                    return try library.resolve(reference)
                 }
+                let prepared = url.flatMap { try? SGStoryDraftMedia.prepare(url: $0) }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.storyTargetRequest == request else { return }
                     self.clearStoryTargetLookup()
@@ -4632,7 +4633,9 @@ final class SGBusinessToolsController: ViewController {
                     }
                     self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
                         navigationController: root, context: self.context, chatLocation: .peer(peer),
-                        updateTextInputState: ChatTextInputState(inputText: NSAttributedString(string: reviewedText))))
+                        subject: scheduled ? .scheduledMessages : nil,
+                        updateTextInputState: ChatTextInputState(inputText: NSAttributedString(string: reviewedText)),
+                        activateInput: .text, useExisting: !scheduled))
                 } else if scheduled {
                     let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: .scheduledMessages, botStart: nil, mode: .standard(.default), params: nil)
                     self.push(chat)
@@ -4646,12 +4649,13 @@ final class SGBusinessToolsController: ViewController {
             self.publishStatus.text = self.text("PublishNativeReview")
             self.updateAccountTools()
             let alert = UIAlertController(title: self.text("PublishTransferTitle"),
-                message: peer.debugDisplayTitle + "\n\n" + self.text("PublishTransferNote"), preferredStyle: .alert)
+                message: peer.debugDisplayTitle + "\n\n" + self.text("PublishTransferNote") + "\n\n" + self.text("PublishTransferScheduledNote"), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
             alert.addAction(UIAlertAction(title: self.text("PublishOpenWithoutText"), style: .default) { _ in openChat(false, false) })
             alert.addAction(UIAlertAction(title: self.text("PublishOpenScheduled"), style: .default) { _ in openChat(false, true) })
             if !reviewedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 alert.addAction(UIAlertAction(title: self.text("PublishTransfer"), style: .default) { _ in openChat(true, false) })
+                alert.addAction(UIAlertAction(title: self.text("PublishTransferScheduled"), style: .default) { _ in openChat(true, true) })
             }
             self.present(alert, animated: true)
         }
