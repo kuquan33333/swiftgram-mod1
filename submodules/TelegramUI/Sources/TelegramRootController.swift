@@ -324,6 +324,20 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
     }
     
+    func nativeCRMMenuTitle(accountID: Int64) -> String? {
+        self.businessToolsController?.nativeCRMMenuTitle(accountID: accountID)
+    }
+
+    func openCRMFromNativeChat(accountID: Int64, peerID: EnginePeer.Id, displayName: String) {
+        guard let tools = self.businessToolsController,
+              tools.nativeCRMMenuTitle(accountID: accountID) != nil,
+              let tabs = self.rootTabController,
+              let index = tabs.controllers.firstIndex(where: { $0 === tools }) else { return }
+        self.popToRoot(animated: false)
+        tabs.selectedIndex = index
+        tools.openNativeCRM(accountID: accountID, peerID: peerID, displayName: displayName)
+    }
+
     /// Stop only the local tools owner. Native account operations are not
     /// modified, and no automatic data purge or remote revocation occurs.
     func stopBusinessToolsForAccountExit() {
