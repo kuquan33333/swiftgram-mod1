@@ -865,7 +865,7 @@
 "BusinessTools.InboxSearchAction" = "Tìm hội thoại";
 "BusinessTools.InboxNoMatches" = "Không có hội thoại phù hợp với bộ lọc.";
 "BusinessTools.InboxAllAccounts" = "Tất cả tài khoản đang đăng nhập";
-"BusinessTools.InboxOverviewConversationScope" = "Chỉ dữ liệu xử lý cục bộ: tối đa 50 hội thoại gần đây mỗi tài khoản, tối đa 20 tài khoản. Bộ lọc áp dụng trong phạm vi này. Chọn hội thoại của tài khoản khác để chuyển tài khoản; không sao chép tin nhắn.";
+"BusinessTools.InboxOverviewConversationScope" = "Chỉ dữ liệu xử lý cục bộ: tối đa 50 hội thoại gần đây mỗi tài khoản, tối đa 20 tài khoản. Bộ lọc áp dụng trong phạm vi này. Chọn hội thoại của tài khoản khác để chuyển và mở đúng chat gốc; không sao chép tin nhắn.";
 "BusinessTools.StoryOpenChannel" = "Mở trình đăng Story của kênh";
 "BusinessTools.StoryChannelTitle" = "Chọn kênh";
 "BusinessTools.StoryChannelNote" = "Tối đa 20 kênh từ danh sách Story hiện tại của Telegram. Trình soạn thảo gốc kiểm tra điều kiện và quyền đăng. Media và quyền riêng tư cục bộ không tự chuyển sang.";
@@ -877,3 +877,6 @@
 "BusinessTools.TaskReportUnverified" = "Có biên nhận, chưa xác minh";
 "BusinessTools.TaskReportNoEvidence" = "Chưa ghi nhận biên nhận";
 "BusinessTools.TaskReportDisclaimer" = "Chỉ dữ liệu ghi nhận cục bộ; chưa xác minh việc gửi đến hoặc đọc. CSV không chứa người nhận, nội dung tin nhắn và biên nhận gốc.";
+"BusinessTools.InboxOverviewOpenChatNote" = "Telegram sẽ chuyển sang đúng tài khoản đang đăng nhập và mở hội thoại này. Không gửi tin nhắn.";
+"BusinessTools.InboxOverviewOpenChatAction" = "Chuyển và mở hội thoại";
+"BusinessTools.BackupPreviewOnly" = "Chỉ xem trước (20 mục đầu). Chưa giải nén hoặc khôi phục dữ liệu.";
