@@ -899,3 +899,10 @@
 "BusinessTools.AITask_reportSummary" = "Tóm tắt báo cáo";
 "BusinessTools.AccountAddNative" = "Thêm tài khoản Telegram";
 "BusinessTools.AccountAddNativeNote" = "Chuyển đến màn hình đăng nhập chính thức của Telegram trong môi trường hiện tại. Không nhập tệp phiên hoặc thông tin xác thực từ bên ngoài.";
+"BusinessTools.StoryUseAttachment" = "Sử dụng tệp đã lưu";
+"BusinessTools.StoryUseAttachmentNote" = "Chọn một ảnh hoặc video đã lưu. Chú thích sẽ được chuyển sang; hãy kiểm tra quyền riêng tư, thời hạn và nơi đăng trong trình soạn Telegram trước khi đăng.";
+"BusinessTools.StoryCameraOnly" = "Mở camera không kèm bản nháp";
+"BusinessTools.StoryAttachment" = "Tệp đính kèm";
+"BusinessTools.StoryNativeQuotaUnavailable" = "Telegram chưa xác nhận đủ hạn mức đăng Story. Luồng này chưa gửi nội dung.";
+"BusinessTools.StoryAttachmentUnavailable" = "Tệp bị thiếu hoặc không được hỗ trợ. Hãy chọn JPEG, PNG, HEIC, WebP, MP4, MOV hoặc M4V.";
+"BusinessTools.StoryNativeReview" = "Đã mở bản nháp trong trình soạn Telegram. Hãy kiểm tra và xác nhận tại đó.";
