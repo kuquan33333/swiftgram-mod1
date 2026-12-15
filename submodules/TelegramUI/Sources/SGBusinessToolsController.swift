@@ -85,6 +85,12 @@ final class SGBusinessToolsController: ViewController {
     private let taskStatus = UILabel()
     private let taskReviewRows = UILabel()
     private let taskReviewNext = UIButton(type: .system)
+    private let taskReviewPrevious = UIButton(type: .system)
+    private let taskSelection = UIButton(type: .system)
+    private let taskFilter = UIButton(type: .system)
+    private var taskJobs: [ToolsJob] = []
+    private var selectedTask: ToolsJob?
+    private var taskFilterState: ToolsState?
     private var taskReviewPage = 0
     private var taskReviewRequest: UUID?
     private let automationHeading = UILabel()
@@ -562,6 +568,9 @@ final class SGBusinessToolsController: ViewController {
         self.taskReviewNext.titleLabel?.font = .preferredFont(forTextStyle: .body)
         self.taskReviewNext.titleLabel?.adjustsFontForContentSizeCategory = true
         self.taskReviewNext.addTarget(self, action: #selector(nextTaskReviewPage), for: .touchUpInside)
+        self.taskReviewPrevious.addTarget(self, action: #selector(previousTaskReviewPage), for: .touchUpInside)
+        self.taskSelection.showsMenuAsPrimaryAction = true
+        self.taskFilter.showsMenuAsPrimaryAction = true
         self.taskReviewNext.isHidden = true
         self.automationHeading.font = .preferredFont(forTextStyle: .headline)
         self.automationHeading.accessibilityTraits.insert(.header)
@@ -1584,20 +1593,39 @@ final class SGBusinessToolsController: ViewController {
     @objc private func pauseLatestTask() { self.actOnLatestTask(pause: true) }
     @objc private func cancelLatestTask() { self.actOnLatestTask(pause: false) }
     private func actOnLatestTask(pause: Bool) {
-        guard self.moduleEnabled(.task) else { self.taskStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
-        do {
-            let ledger = try self.ledger()
-            guard let job = try ledger.jobs().last(where: { $0.state.isActive }) else {
-                self.taskStatus.text = self.text("TaskNoneActive")
-                self.updateAccountTools()
-                return
+        guard self.moduleEnabled(.task), self.taskReviewRequest == nil,
+              let job = self.selectedTask, job.accountID == self.accountID else { return }
+        let alert = UIAlertController(title: self.text("TaskReviewedStop"), message: self.taskTitle(job) + "\n" + self.text("TaskLocalStopNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text(pause ? "TaskPause" : "TaskCancel"), style: pause ? .default : .destructive) { [weak self] _ in
+            guard let self, self.moduleEnabled(.task), self.taskReviewRequest == nil,
+                  self.selectedTask?.id == job.id, self.selectedTask?.revision == job.revision,
+                  let ledger = try? self.ledger(), let flags = try? self.flagsStore() else { return }
+            let request = UUID()
+            let gate = self.accountGate
+            let accountID = self.accountID
+            self.taskReviewRequest = request
+            self.updateTaskControls()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = Result {
+                    try gate.withLocalAccess(accountID: accountID) {
+                        guard flags.isEnabled(.task) else { throw ToolsStoreError.authorizationRequired }
+                        return try ledger.stopReviewedJob(id: job.id, revision: job.revision, pause: pause)
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.taskReviewRequest == request else { return }
+                    self.taskReviewRequest = nil
+                    guard self.moduleEnabled(.task) else { self.clearTaskReview(); return }
+                    self.selectedTask = nil
+                    switch result {
+                    case .success: self.refreshTaskCenter(notice: self.text("TaskStopRequested"))
+                    case .failure: self.refreshTaskCenter(notice: self.text("TaskChanged"))
+                    }
+                }
             }
-            if pause { try ledger.pauseJob(id: job.id) } else { try ledger.cancelJob(id: job.id); try ledger.confirmCancelJob(id: job.id) }
-            self.refreshTaskCenter()
-        } catch {
-            self.taskStatus.text = self.text("TasksUnavailable")
-            self.updateAccountTools()
-        }
+        })
+        self.present(alert, animated: true)
     }
     @objc private func retryLatestFailedTask() {
         // A local failure is not proof that the server did not accept it.
@@ -2327,67 +2355,141 @@ final class SGBusinessToolsController: ViewController {
     private func clearTaskReview() {
         self.taskReviewRequest = nil
         self.taskReviewPage = 0
+        self.taskJobs.removeAll()
+        self.selectedTask = nil
+        self.taskFilterState = nil
+        self.taskSelection.menu = nil
+        self.taskFilter.menu = nil
         self.taskReviewRows.text = nil
         self.taskReviewNext.isHidden = true
+        self.taskReviewPrevious.isHidden = true
         self.taskStatus.text = nil
     }
+
+    private func taskTitle(_ job: ToolsJob) -> String {
+        self.text("TaskKind_" + job.kind.rawValue) + " · " + String(job.id.uuidString.prefix(8)) + " · " + self.text("TaskState_" + job.state.rawValue)
+    }
+
+    private func filteredTaskJobs() -> [ToolsJob] {
+        self.taskJobs.filter { self.taskFilterState == nil || $0.state == self.taskFilterState }
+    }
+
+    private func updateTaskControls() {
+        let enabled = self.moduleEnabled(.task) && self.taskReviewRequest == nil
+        let theme = self.presentationData.theme
+        for button in [self.taskSelection, self.taskFilter, self.taskReviewPrevious, self.taskReviewNext] {
+            button.tintColor = theme.list.itemAccentColor
+            button.isEnabled = enabled
+        }
+        self.taskSelection.setTitle(self.selectedTask.map { self.text("TaskSelected") + ": " + self.taskTitle($0) } ?? self.text("TaskSelect"), for: .normal)
+        self.taskFilter.setTitle(self.taskFilterState.map { self.text("TaskState_" + $0.rawValue) } ?? self.text("TaskFilterAll"), for: .normal)
+        self.taskReviewPrevious.setTitle(self.text("TaskPrevious"), for: .normal)
+        let state = self.selectedTask?.state
+        self.taskPause.isEnabled = enabled && (state == .queued || state == .scheduled || state == .running)
+        self.taskCancel.isEnabled = enabled && (state == .queued || state == .scheduled || state == .running || state == .paused)
+        self.taskRefresh.isEnabled = enabled
+    }
+
     @objc private func nextTaskReviewPage() {
         guard self.moduleEnabled(.task), self.taskReviewRequest == nil else { return }
         self.taskReviewPage += 1
-        self.refreshTaskCenter()
+        self.selectedTask = nil
+        self.renderTaskReview()
     }
-    @objc private func refreshTaskCenter() {
-        guard self.moduleEnabled(.task) else { self.clearTaskReview(); self.updateAccountTools(); return }
+    @objc private func previousTaskReviewPage() {
+        guard self.moduleEnabled(.task), self.taskReviewRequest == nil, self.taskReviewPage > 0 else { return }
+        self.taskReviewPage -= 1
+        self.selectedTask = nil
+        self.renderTaskReview()
+    }
+    @objc private func refreshTaskCenter() { self.refreshTaskCenter(notice: nil) }
+    private func refreshTaskCenter(notice: String?) {
+        guard self.moduleEnabled(.task), self.taskReviewRequest == nil,
+              let ledger = try? self.ledger(), let flags = try? self.flagsStore() else { return }
         let requestID = UUID()
         self.taskReviewRequest = requestID
+        self.selectedTask = nil
         self.taskReviewRows.text = nil
         self.taskStatus.text = self.text("TaskReviewLoading")
         self.taskReviewNext.isHidden = true
+        self.taskReviewPrevious.isHidden = true
         self.updateAccountTools()
         let accountID = self.accountID
+        let gate = self.accountGate
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result: [ToolsJob]?
-            do {
-                let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false).appendingPathComponent("SGToolsLedger-v1", isDirectory: true)
-                // Read only. No job state changes, enqueue or reconciliation.
-                result = try ToolsLedger(directory: directory, accountID: accountID).jobs()
-            } catch { result = nil }
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.task) else { throw ToolsStoreError.authorizationRequired }
+                    return try ledger.jobs().sorted {
+                        if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                        return $0.id.uuidString < $1.id.uuidString
+                    }
+                }
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.taskReviewRequest == requestID else { return }
                 self.taskReviewRequest = nil
-                guard self.moduleEnabled(.task) else { self.clearTaskReview(); self.updateAccountTools(); return }
-                guard let jobs = result else {
+                guard self.moduleEnabled(.task) else { self.clearTaskReview(); return }
+                switch result {
+                case let .success(jobs):
+                    self.taskJobs = jobs
+                    self.renderTaskReview()
+                    if let notice { self.taskStatus.text = notice + "\n" + (self.taskStatus.text ?? "") }
+                case .failure:
+                    self.taskJobs.removeAll()
+                    self.taskSelection.menu = nil
                     self.taskStatus.text = self.text("TasksUnavailable")
-                    self.updateAccountTools()
-                    return
                 }
-                let ordered = jobs.sorted {
-                    if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
-                    return $0.id.uuidString < $1.id.uuidString
-                }
-                let pages = max(1, (ordered.count + 19) / 20)
-                self.taskReviewPage %= pages
-                let lower = self.taskReviewPage * 20
-                var lines: [String] = []
-                for job in ordered[lower..<min(ordered.count, lower + 20)] {
-                    let uncertain = job.state == .unknown || job.items.contains(where: { $0.state == .unknown })
-                    let recorded = job.items.filter { $0.state == .succeeded }.count
-                    let missingReceipt = job.items.filter { $0.state == .succeeded && ($0.remoteReceipt?.isEmpty ?? true) }.count
-                    let kind = self.text("TaskKind_" + job.kind.rawValue)
-                    let state = self.text("TaskState_" + job.state.rawValue)
-                    lines.append(kind + " · " + String(job.id.uuidString.prefix(8)) + " · " + state
-                        + "\n" + self.text("TaskReviewItems") + ": " + String(job.items.count)
-                        + " · " + self.text("TaskReviewRecorded") + ": " + String(recorded)
-                        + " · " + self.text("TaskReviewNoReceipt") + ": " + String(missingReceipt)
-                        + (uncertain ? "\n" + self.text("TaskReviewUnknown") : ""))
-                }
-                self.taskReviewRows.text = lines.isEmpty ? self.text("TaskReviewEmpty") : lines.joined(separator: "\n\n")
-                self.taskReviewNext.isHidden = pages <= 1
-                self.taskStatus.text = self.text("Tasks") + ": " + String(ordered.count) + " · " + String(self.taskReviewPage + 1) + "/" + String(pages)
-                    + "\n" + self.text("TaskReviewLocalOnly")
                 self.updateAccountTools()
             }
         }
+    }
+
+    private func renderTaskReview() {
+        let ordered = self.filteredTaskJobs()
+        let pages = max(1, (ordered.count + 19) / 20)
+        self.taskReviewPage = min(max(0, self.taskReviewPage), pages - 1)
+        let lower = self.taskReviewPage * 20
+        let jobs = Array(ordered[lower..<min(ordered.count, lower + 20)])
+        var lines: [String] = []
+        for job in jobs {
+            let uncertain = job.state == .unknown || job.items.contains(where: { $0.state == .unknown })
+            let recorded = job.items.filter { $0.state == .succeeded }.count
+            let missingReceipt = job.items.filter { $0.state == .succeeded && ($0.remoteReceipt?.isEmpty ?? true) }.count
+            lines.append(self.taskTitle(job) + "\n" + self.text("TaskReviewItems") + ": " + String(job.items.count)
+                + " · " + self.text("TaskReviewRecorded") + ": " + String(recorded)
+                + " · " + self.text("TaskReviewNoReceipt") + ": " + String(missingReceipt)
+                + (uncertain ? "\n" + self.text("TaskReviewUnknown") : ""))
+        }
+        self.taskReviewRows.text = lines.isEmpty ? self.text("TaskReviewEmpty") : lines.joined(separator: "\n\n")
+        self.taskReviewRows.isHidden = false
+        self.taskReviewNext.isHidden = self.taskReviewPage + 1 >= pages
+        self.taskReviewPrevious.isHidden = self.taskReviewPage == 0
+        self.taskStatus.text = self.text("Tasks") + ": " + String(ordered.count) + " · " + String(self.taskReviewPage + 1) + "/" + String(pages) + "\n" + self.text("TaskReviewLocalOnly")
+        self.taskSelection.menu = UIMenu(children: jobs.map { job in
+            UIAction(title: self.taskTitle(job)) { [weak self] _ in
+                guard let self, self.moduleEnabled(.task), self.taskReviewRequest == nil else { return }
+                self.selectedTask = job
+                self.updateTaskControls()
+            }
+        })
+        let all = UIAction(title: self.text("TaskFilterAll")) { [weak self] _ in
+            guard let self, self.moduleEnabled(.task), self.taskReviewRequest == nil else { return }
+            self.taskFilterState = nil
+            self.taskReviewPage = 0
+            self.selectedTask = nil
+            self.renderTaskReview()
+        }
+        self.taskFilter.menu = UIMenu(children: [all] + ToolsState.allCases.map { state in
+            UIAction(title: self.text("TaskState_" + state.rawValue)) { [weak self] _ in
+                guard let self, self.moduleEnabled(.task), self.taskReviewRequest == nil else { return }
+                self.taskFilterState = state
+                self.taskReviewPage = 0
+                self.selectedTask = nil
+                self.renderTaskReview()
+            }
+        })
+        self.updateTaskControls()
     }
 
     private func flagsStore() throws -> ToolsFlagsStore {
@@ -2826,6 +2928,7 @@ final class SGBusinessToolsController: ViewController {
         self.taskRetry.tintColor = theme.list.itemAccentColor
         self.taskRetry.setTitle(self.text("TaskRetryUnavailable"), for: .normal)
         self.taskRetry.isEnabled = false
+        self.updateTaskControls()
         self.updateWorkspacePresentation()
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
@@ -3350,7 +3453,7 @@ final class SGBusinessToolsController: ViewController {
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
-            [self.taskHeading, self.taskRefresh, self.taskStatus, self.taskReviewRows, self.taskReviewNext, self.taskPause, self.taskCancel, self.taskRetry],
+            [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
             [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
@@ -3382,6 +3485,7 @@ final class SGBusinessToolsController: ViewController {
             self.updateInboxControls()
             if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
         }
+        if let selected, self.screens[selected].module == .task, self.moduleEnabled(.task) { self.refreshTaskCenter() }
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
     }
