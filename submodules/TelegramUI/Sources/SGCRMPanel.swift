@@ -35,6 +35,7 @@ final class SGCRMPanel: UIStackView {
     private var sortOrder: CRMListSort = .original
     var onPageChanged: (() -> Void)?
     private var selection: CRMCustomer?
+    private var pendingNativePeerID: Int64?
     private var selectedStage: CRMStage = .new
     private var records: [CRMCustomer] = []
     private var page = 0
@@ -296,6 +297,7 @@ final class SGCRMPanel: UIStackView {
         }); stage.showsMenuAsPrimaryAction = true
     }
     private func edit(_ customer: CRMCustomer?) {
+        pendingNativePeerID = nil
         reviewedLink = nil; confirmLink.isHidden = true; consentEvidence.text = nil
         if selection?.id != customer?.id {
             historyInput.text = nil
@@ -351,6 +353,20 @@ final class SGCRMPanel: UIStackView {
         }
     }
 
+    /// The owning native chat has already verified the private peer identity.
+    /// Reading an existing profile or preparing a new form does not write.
+    func openNativeCustomer(peerID: Int64, displayName: String) {
+        perform({ try $0.customerForPeer(peerID) }, errorKey: "ReviewedLinkUnavailable") { [weak self] customer in
+            guard let self else { return }
+            self.beginEdit(customer)
+            if customer == nil {
+                self.pendingNativePeerID = peerID
+                self.name.text = displayName
+                self.setStatus(self.text("NativePeerReview"))
+            }
+        }
+    }
+
     func reload() {
         let search = query.text ?? ""
         perform({ try $0.customers(query: search) }) { [weak self] value in
@@ -391,10 +407,26 @@ final class SGCRMPanel: UIStackView {
         customer.labels = (labels.text ?? "").components(separatedBy: ","); customer.notes = notes.text ?? ""; customer.stage = selectedStage
         let enteredSource = (source.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         customer.source = enteredSource.isEmpty ? (existing?.source ?? "manual") : enteredSource
+        if existing == nil, let peer = pendingNativePeerID {
+            customer.peerID = peer
+        }
         let candidate = customer
+        let nativePeer = pendingNativePeerID
         perform({ store in
-            if existing == nil { try store.insert([candidate]) } else { _ = try store.update(candidate) }
-        }) { [weak self] _ in self?.showList(); self?.reload() }
+            if existing == nil {
+                // The current private chat was explicitly selected. Duplicate
+                // peer validation in insert rejects concurrent bindings.
+                try store.insert([candidate])
+                return try nativePeer.flatMap { try store.customerForPeer($0) }
+            } else {
+                _ = try store.update(candidate)
+                return nil
+            }
+        }) { [weak self] saved in
+            guard let self else { return }
+            if let saved { self.beginEdit(saved) }
+            else { self.showList(); self.reload() }
+        }
     }
     private func renderDetail() {
         guard let customer = selection else { detail.text = nil; return }
