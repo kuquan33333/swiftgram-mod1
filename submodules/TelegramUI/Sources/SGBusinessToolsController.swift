@@ -292,6 +292,7 @@ final class SGBusinessToolsController: ViewController {
     private let storyPrevious = UIButton(type: .system)
     private var storyDeleteArmed = false
     var openNativeStory: ((EnginePeer.Id?) -> Bool)?
+    var openReviewedNativeStory: ((EnginePeer.Id?, SGStoryDraftMedia, String, Int32) -> Bool)?
     private let storyStatus = UILabel()
     private let campaignHeading = UILabel()
     private let campaignPurpose = UITextField()
@@ -1869,8 +1870,8 @@ final class SGBusinessToolsController: ViewController {
         self.presentNativeStoryTarget(nil)
     }
 
-    private func presentNativeStoryTarget(_ peerID: EnginePeer.Id?) {
-        guard self.storyTargetSelectionIsActive() else { return }
+    private func openStoryCameraOnly(_ peerID: EnginePeer.Id?) {
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil else { return }
         self.displayNode.view.endEditing(true)
         self.storyStatus.text = self.text("StoryManualHandoff")
         self.updateAccountTools()
@@ -1878,6 +1879,89 @@ final class SGBusinessToolsController: ViewController {
             self.storyStatus.text = self.text("TasksUnavailable")
             self.updateAccountTools()
         }
+    }
+
+    private func presentNativeStoryTarget(_ peerID: EnginePeer.Id?) {
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil else { return }
+        let refs = self.storyMediaRefs
+        let caption = self.storyCaption.text ?? ""
+        guard !refs.isEmpty, self.openReviewedNativeStory != nil else {
+            self.openStoryCameraOnly(peerID)
+            return
+        }
+        let alert = UIAlertController(title: self.text("StoryUseAttachment"), message: self.text("StoryUseAttachmentNote"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: self.text("StoryCameraOnly"), style: .default) { [weak self] _ in
+            self?.openStoryCameraOnly(peerID)
+        })
+        for (index, reference) in refs.prefix(10).enumerated() {
+            let ext = URL(fileURLWithPath: reference).pathExtension.uppercased()
+            let title = self.text("StoryAttachment") + " " + String(index + 1) + (ext.isEmpty ? "" : " · " + ext)
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                guard let self, self.storyMediaRefs == refs, (self.storyCaption.text ?? "") == caption else { return }
+                self.prepareReviewedStory(peerID: peerID, reference: reference, refs: refs, caption: caption)
+            })
+        }
+        self.present(alert, animated: true)
+    }
+
+    private func prepareReviewedStory(peerID: EnginePeer.Id?, reference: String, refs: [String], caption: String) {
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil,
+              refs.contains(reference), self.storyMediaRefs == refs, (self.storyCaption.text ?? "") == caption,
+              caption.utf16.count <= Int(self.context.userLimits.maxStoryCaptionLength),
+              let flags = try? self.flagsStore() else {
+            self.storyStatus.text = self.text("StoryInvalid")
+            self.updateAccountTools()
+            return
+        }
+        let request = UUID(), accountID = self.accountID, gate = self.accountGate
+        let disposable = MetaDisposable()
+        self.storyTargetRequest = request
+        self.storyTargetDisposable = disposable
+        self.storyStatus.text = self.text("Loading")
+        self.updateAccountTools()
+        let target: Stories.PendingTarget = peerID.map { .peer($0) } ?? .myStories
+        disposable.set((self.context.engine.messages.checkStoriesUploadAvailability(target: target)
+            |> take(1)
+            |> timeout(20.0, queue: .mainQueue(), alternate: .single(.unknownLimit))
+            |> deliverOnMainQueue).start(next: { [weak self] availability in
+            guard let self, self.storyTargetRequest == request else { return }
+            guard case let .available(remaining) = availability, remaining > 0,
+                  self.storyTargetSelectionIsActive(), self.storyMediaRefs == refs,
+                  (self.storyCaption.text ?? "") == caption else {
+                self.clearStoryTargetLookup()
+                self.storyStatus.text = self.text("StoryNativeQuotaUnavailable")
+                self.updateAccountTools()
+                return
+            }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let prepared = try? gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.story) else { throw ToolsStoreError.authorizationRequired }
+                    let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    let library = AccountMediaLibrary(base: base.appendingPathComponent("SGToolsMedia-v1", isDirectory: true), accountID: accountID)
+                    return try SGStoryDraftMedia.prepare(url: library.resolve(reference))
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.storyTargetRequest == request else { return }
+                    self.clearStoryTargetLookup()
+                    guard self.storyTargetSelectionIsActive(), self.storyMediaRefs == refs,
+                          (self.storyCaption.text ?? "") == caption else { self.updateAccountTools(); return }
+                    guard let prepared, self.openReviewedNativeStory?(peerID, prepared, caption, remaining) == true else {
+                        self.storyStatus.text = self.text("StoryAttachmentUnavailable")
+                        self.updateAccountTools()
+                        return
+                    }
+                    self.storyStatus.text = self.text("StoryNativeReview")
+                    self.updateAccountTools()
+                }
+            }
+        }))
+    }
+
+    func storyNativeHandoffFailed() {
+        guard self.moduleEnabled(.story) else { return }
+        self.storyStatus.text = self.text("StoryNativeQuotaUnavailable")
+        self.updateAccountTools()
     }
 
     @objc private func openChannelStoryComposer() {
