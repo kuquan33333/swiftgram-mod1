@@ -47,14 +47,15 @@ enum SGStoryDraftMedia {
 
     static func prepare(url: URL) throws -> SGStoryDraftMedia {
         let ext = url.pathExtension.lowercased()
+        let options: [String: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways as String: true,
+            kCGImageSourceCreateThumbnailWithTransform as String: true,
+            kCGImageSourceThumbnailMaxPixelSize as String: 2048,
+            kCGImageSourceShouldCacheImmediately as String: true
+        ]
         if ["jpg", "jpeg", "png", "heic", "heif", "webp"].contains(ext),
            let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-               kCGImageSourceCreateThumbnailFromImageAlways: true,
-               kCGImageSourceCreateThumbnailWithTransform: true,
-               kCGImageSourceThumbnailMaxPixelSize: 2048,
-               kCGImageSourceShouldCacheImmediately: true
-           ] as CFDictionary) {
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
             return .image(UIImage(cgImage: image))
         }
         if ["mp4", "mov", "m4v"].contains(ext) {
@@ -384,7 +385,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     }
 
     /// Business Suite hands off to the existing user-driven Story editor.
-    /// No media or privacy setting is silently transferred or uploaded.
+    /// A saved attachment and caption are transferred only after explicit selection; privacy and posting remain native user decisions.
     private func makeBusinessToolsController() -> SGBusinessToolsController {
         let tools = SGBusinessToolsController(context: self.context)
         tools.openNativeStory = { [weak self, weak tools] peerID in
