@@ -799,3 +799,5 @@
 "BusinessTools.InboxSaved" = "Changes saved.";
 "BusinessTools.InboxCancel" = "Cancel";
 "BusinessTools.InboxSave" = "Save";
+
+"BusinessTools.BotStorageFailed" = "Telegram may have processed the request, but local secure storage could not be updated. Review before retrying.";
