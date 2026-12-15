@@ -84,6 +84,13 @@ workflows:
           set -euo pipefail
           xcodebuild -downloadComponent MetalToolchain || true
           xcrun -sdk iphoneos metal --version
+      - name: Shim ccache/sysctl cho genrule td (PATH hẹp)
+        script: |
+          set -euo pipefail
+          printf '#!/bin/sh\nexec "$@"\n' | sudo tee /usr/local/bin/ccache >/dev/null
+          printf '#!/bin/sh\necho 4\n' | sudo tee /usr/local/bin/sysctl >/dev/null
+          sudo chmod +x /usr/local/bin/ccache /usr/local/bin/sysctl
+          /usr/local/bin/ccache /usr/bin/true && /usr/local/bin/sysctl -n hw.ncpu
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |
           set -euo pipefail
