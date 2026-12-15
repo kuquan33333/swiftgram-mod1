@@ -237,6 +237,27 @@ public final class AutomationStore {
         }
     }
 
+    /// Update an existing reviewed scripted keyword without expanding its
+    /// recipients, changing activation state or replacing delivery claims.
+    public func editReviewedKeywordRule(_ reviewed: AutomationRule, keyword: String, reply: String) throws {
+        guard reviewed.accountID == accountID else { throw CRMError.wrongAccount }
+        guard reviewed.trigger == .keyword, reviewed.replyMode == .scripted,
+              reviewed.peerScope.count == 1, reviewed.keywords.count == 1,
+              !reviewed.allowAllPrivateChats else { throw CRMError.invalid }
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.rules.firstIndex(where: { $0.id == reviewed.id }) else { throw CRMError.missing }
+            guard snapshot.rules[index] == reviewed else { throw CRMError.stale }
+            var updated = reviewed
+            let normalized = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            updated.keywords = [normalized]
+            updated.name = normalized
+            updated.replyText = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            snapshot.rules[index] = try updated.validated()
+            try save(snapshot)
+        }
+    }
+
     public func deleteRule(id: UUID) throws {
         try locked {
             var snapshot = try load()
