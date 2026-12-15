@@ -153,6 +153,7 @@ final class SGBusinessToolsController: ViewController {
     private let contentPrevious = UIButton(type: .system)
     private let contentSave = UIButton(type: .system)
     private let contentTemplate = UIButton(type: .system)
+    private let contentUpdateTemplate = UIButton(type: .system)
     private let contentMedia = UIButton(type: .system)
     private let contentClearMedia = UIButton(type: .system)
     private let contentMediaCount = UILabel()
@@ -645,6 +646,7 @@ final class SGBusinessToolsController: ViewController {
         }
         self.contentSave.addTarget(self, action: #selector(saveContentDraft), for: .touchUpInside)
         self.contentTemplate.addTarget(self, action: #selector(saveContentTemplate), for: .touchUpInside)
+        self.contentUpdateTemplate.addTarget(self, action: #selector(updateSelectedContentTemplate), for: .touchUpInside)
         self.contentMedia.addTarget(self, action: #selector(pickContentMedia), for: .touchUpInside)
         self.contentClearMedia.addTarget(self, action: #selector(clearContentMedia), for: .touchUpInside)
         self.contentPlan.addTarget(self, action: #selector(planContentDraft), for: .touchUpInside)
@@ -1149,10 +1151,44 @@ final class SGBusinessToolsController: ViewController {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
         return ContentStore(directory: directory, accountID: self.accountID)
     }
+    /// Local store writes only; do not hold the account gate across network
+    /// operations, presentation or callbacks. Reject obsolete UI results.
+    private func performStudioWrite<T>(module: ToolsModule, operation: @escaping () throws -> T, onSuccess: @escaping (T) -> Void) {
+        let story = module == .story
+        guard self.moduleEnabled(module), !self.mediaBusy,
+              (story ? self.storyRequest : self.contentRequest) == nil else { return }
+        let status = story ? self.storyStatus : self.contentStatus
+        guard let flags = try? self.flagsStore() else {
+            status.text = self.text("TasksUnavailable"); self.updateAccountTools(); return
+        }
+        let request = UUID(), accountID = self.accountID, gate = self.accountGate
+        if story { self.storyRequest = request } else { self.contentRequest = request }
+        status.text = self.text("Loading")
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(module) else { throw ToolsStoreError.authorizationRequired }
+                    return try operation()
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, (story ? self.storyRequest : self.contentRequest) == request else { return }
+                if story { self.storyRequest = nil } else { self.contentRequest = nil }
+                guard self.moduleEnabled(module) else { self.updateAccountTools(); return }
+                switch result {
+                case let .success(value): onSuccess(value)
+                case .failure: (story ? self.storyStatus : self.contentStatus).text = self.text("ContentReviewError")
+                }
+                self.updateAccountTools()
+            }
+        }
+    }
+
     private func currentDraft(plannedAt: Date?) -> ContentDraft? {
         let title = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let text = (self.contentBody.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard self.moduleEnabled(.content), !self.mediaBusy, !title.isEmpty, !text.isEmpty || !self.contentMediaRefs.isEmpty else { return nil }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil, !title.isEmpty, !text.isEmpty || !self.contentMediaRefs.isEmpty else { return nil }
         var draft = self.reviewedDraft ?? ContentDraft(accountID: self.accountID, title: title, text: text)
         draft.title = title
         draft.text = text
@@ -1167,35 +1203,65 @@ final class SGBusinessToolsController: ViewController {
     }
     @objc private func unplanContentDraft() { self.saveContent(plannedAt: nil) }
     private func saveContent(plannedAt: Date?) {
-        guard let draft = self.currentDraft(plannedAt: plannedAt) else {
+        guard let draft = self.currentDraft(plannedAt: plannedAt), let store = try? self.contentStore() else {
             self.contentStatus.text = self.text("ContentInvalid")
             self.updateAccountTools()
             return
         }
-        do {
-            self.reviewedDraft = try self.contentStore().saveReviewedDraft(draft, replacing: self.reviewedDraft)
+        let baseline = self.reviewedDraft
+        self.performStudioWrite(module: .content, operation: {
+            try store.saveReviewedDraft(draft, replacing: baseline)
+        }, onSuccess: { [weak self] saved in
+            guard let self else { return }
+            self.reviewedDraft = saved
             self.reviewedTemplate = nil
             self.contentDeleteArmed = false
-            self.contentStatus.text = draft.preview + "\n" + self.text(plannedAt == nil ? "ContentSaved" : "ContentLocalPlan")
-        } catch {
-            self.contentStatus.text = self.text("ContentReviewError")
-        }
-        self.updateAccountTools()
+            if var snapshot = self.contentSnapshot {
+                snapshot.drafts.removeAll { $0.id == saved.id }
+                snapshot.drafts.insert(saved, at: 0)
+                self.contentSnapshot = snapshot
+                self.renderContentSnapshot()
+            }
+            self.contentStatus.text = self.text(plannedAt == nil ? "ContentSaved" : "ContentLocalPlan")
+        })
     }
-    @objc private func saveContentTemplate() {
-        guard self.moduleEnabled(.content) else { return }
+    @objc private func saveContentTemplate() { self.writeContentTemplate(update: false) }
+    @objc private func updateSelectedContentTemplate() { self.writeContentTemplate(update: true) }
+    private func writeContentTemplate(update: Bool) {
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil,
+              let store = try? self.contentStore() else { return }
         let name = (self.contentTitle.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let text = self.contentBody.text ?? ""
-        guard !name.isEmpty, !text.isEmpty else { self.contentStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return }
-        do {
-            // Saving a template is explicitly a new copy; no silent overwrite.
-            try self.contentStore().saveTemplate(ContentTemplate(name: name, text: text))
+        guard !name.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            self.contentStatus.text = self.text("ContentInvalid"); self.updateAccountTools(); return
+        }
+        let baseline = update ? self.reviewedTemplate : nil
+        if update && baseline == nil { return }
+        var template = baseline ?? ContentTemplate(name: name, text: text)
+        template.name = name
+        template.text = text
+        let candidate = template
+        self.performStudioWrite(module: .content, operation: {
+            if let baseline { return try store.saveReviewedTemplate(candidate, replacing: baseline) }
+            try store.saveTemplate(candidate)
+            return candidate
+        }, onSuccess: { [weak self] saved in
+            guard let self else { return }
+            self.reviewedDraft = nil
+            self.reviewedTemplate = saved
+            self.contentDeleteArmed = false
+            if var snapshot = self.contentSnapshot {
+                if let index = snapshot.templates.firstIndex(where: { $0.id == saved.id }) {
+                    snapshot.templates[index] = saved
+                } else { snapshot.templates.append(saved) }
+                self.contentSnapshot = snapshot
+                self.renderContentSnapshot()
+            }
             self.contentStatus.text = self.text("ContentTemplateSaved")
-        } catch { self.contentStatus.text = self.text("TasksUnavailable") }
-        self.updateAccountTools()
+        })
     }
     @objc private func newContentDraft() {
-        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
         self.mediaSelectionID = nil
         self.reviewedDraft = nil
         self.reviewedTemplate = nil
@@ -1208,7 +1274,8 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func deleteSelectedContent() {
-        guard self.moduleEnabled(.content), !self.mediaBusy, self.reviewedDraft != nil || self.reviewedTemplate != nil else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil,
+              self.reviewedDraft != nil || self.reviewedTemplate != nil else { return }
         guard self.contentDeleteArmed else {
             self.contentDeleteArmed = true
             self.contentStatus.text = self.text("ContentDeleteReview")
@@ -1216,20 +1283,26 @@ final class SGBusinessToolsController: ViewController {
             return
         }
         self.contentDeleteArmed = false
-        do {
-            let store = try self.contentStore()
-            if let draft = self.reviewedDraft { try store.deleteReviewedDraft(draft) }
-            else if let template = self.reviewedTemplate { try store.deleteReviewedTemplate(template) }
+        guard let store = try? self.contentStore() else { return }
+        let draft = self.reviewedDraft, template = self.reviewedTemplate
+        self.performStudioWrite(module: .content, operation: {
+            if let draft { try store.deleteReviewedDraft(draft) }
+            else if let template { try store.deleteReviewedTemplate(template) }
+        }, onSuccess: { [weak self] _ in
+            guard let self else { return }
             self.newContentDraft()
-            self.contentPage = 0
-            self.listContent()
+            if var snapshot = self.contentSnapshot {
+                snapshot.drafts.removeAll { $0.id == draft?.id }
+                snapshot.templates.removeAll { $0.id == template?.id }
+                self.contentSnapshot = snapshot
+                self.renderContentSnapshot()
+            }
             self.contentStatus.text = self.text("ContentDeleted")
-        } catch { self.contentStatus.text = self.text("ContentReviewError") }
-        self.updateAccountTools()
+        })
     }
 
     @objc private func clearContentMedia() {
-        guard self.moduleEnabled(.content), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.content), !self.mediaBusy, self.contentRequest == nil else { return }
         self.mediaSelectionID = nil
         // Detach only from the editor. Other drafts may reference these files.
         self.contentMediaRefs.removeAll()
@@ -1246,12 +1319,12 @@ final class SGBusinessToolsController: ViewController {
     private func pickStudioMedia(forStory: Bool) {
         let module: ToolsModule = forStory ? .story : .content
         let existing = forStory ? self.storyMediaRefs.count : self.contentMediaRefs.count
-        guard self.moduleEnabled(module), !self.mediaBusy, existing < 10 else { return }
+        guard self.moduleEnabled(module), !self.mediaBusy, (forStory ? self.storyRequest : self.contentRequest) == nil, existing < 10 else { return }
         let selectionID = UUID()
         self.mediaSelectionID = selectionID
         let types = forStory ? ["public.image", "public.movie"] : ["public.image", "public.movie", "public.data"]
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: types, completion: { [weak self] urls in
-            guard let self, self.mediaSelectionID == selectionID, self.moduleEnabled(module), !self.mediaBusy else { return }
+            guard let self, self.mediaSelectionID == selectionID, self.moduleEnabled(module), !self.mediaBusy, (forStory ? self.storyRequest : self.contentRequest) == nil else { return }
             let current = forStory ? self.storyMediaRefs.count : self.contentMediaRefs.count
             let capacity = max(0, 10 - current)
             guard !urls.isEmpty, capacity > 0, let flags = try? self.flagsStore() else { self.mediaSelectionID = nil; return }
@@ -1457,18 +1530,27 @@ final class SGBusinessToolsController: ViewController {
         return StoryPlanStore(directory: directory, accountID: self.accountID)
     }
     @objc private func saveStoryDraft() {
-        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
-        let plan = self.currentStoryPlan()
-        do {
-            try self.storyStore().saveReviewed(plan, replacing: self.reviewedStory)
-            self.reviewedStory = plan
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil,
+              let store = try? self.storyStore() else { return }
+        let plan = self.currentStoryPlan(), baseline = self.reviewedStory
+        self.performStudioWrite(module: .story, operation: {
+            try store.saveReviewed(plan, replacing: baseline)
+            return plan
+        }, onSuccess: { [weak self] saved in
+            guard let self else { return }
+            self.reviewedStory = saved
             self.storyDeleteArmed = false
+            if var snapshot = self.storySnapshot {
+                if let index = snapshot.firstIndex(where: { $0.id == saved.id }) { snapshot[index] = saved }
+                else { snapshot.append(saved) }
+                self.storySnapshot = snapshot
+                self.renderStorySnapshot()
+            }
             self.storyStatus.text = self.text("StorySaved") + "\n" + self.text("StoryManualHandoff")
-        } catch { self.storyStatus.text = self.text("ContentReviewError") }
-        self.updateAccountTools()
+        })
     }
     @objc private func newStoryDraft() {
-        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
         self.mediaSelectionID = nil
         self.reviewedStory = nil
         self.storyMediaRefs = []
@@ -1480,19 +1562,19 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func attachStoryMedia() {
-        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
         self.storyMediaRefs = self.contentMediaRefs
         self.storyStatus.text = self.text("ContentMediaCount") + ": " + String(self.storyMediaRefs.count)
         self.updateAccountTools()
     }
     @objc private func clearStoryMedia() {
-        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
         self.storyMediaRefs = []
         self.storyStatus.text = self.text("ContentMediaCount") + ": 0"
         self.updateAccountTools()
     }
     @objc private func deleteStoryDraft() {
-        guard self.moduleEnabled(.story), !self.mediaBusy, let reviewed = self.reviewedStory else { return }
+        guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil, let reviewed = self.reviewedStory else { return }
         if !self.storyDeleteArmed {
             self.storyDeleteArmed = true
             self.storyStatus.text = self.text("ContentDeleteReview")
@@ -1500,12 +1582,19 @@ final class SGBusinessToolsController: ViewController {
             return
         }
         self.storyDeleteArmed = false
-        do {
-            try self.storyStore().deleteReviewed(reviewed)
+        guard let store = try? self.storyStore() else { return }
+        self.performStudioWrite(module: .story, operation: {
+            try store.deleteReviewed(reviewed)
+        }, onSuccess: { [weak self] _ in
+            guard let self else { return }
             self.newStoryDraft()
-            self.listStoryDrafts()
-        } catch { self.storyStatus.text = self.text("ContentReviewError") }
-        self.updateAccountTools()
+            if var snapshot = self.storySnapshot {
+                snapshot.removeAll { $0.id == reviewed.id }
+                self.storySnapshot = snapshot
+                self.renderStorySnapshot()
+            }
+            self.storyStatus.text = self.text("ContentDeleted")
+        })
     }
     @objc private func nextStoryPage() {
         guard self.moduleEnabled(.story), !self.mediaBusy, self.storyRequest == nil else { return }
@@ -2969,7 +3058,7 @@ final class SGBusinessToolsController: ViewController {
         self.publishText.isEditable = self.moduleEnabled(.content) && self.publishLookupID == nil
         self.contentUseDraft.setTitle(self.text("ContentUseDraftText"), for: .normal)
         self.contentUseDraft.tintColor = theme.list.itemAccentColor
-        self.contentUseDraft.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.publishLookupID == nil
+        self.contentUseDraft.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil && self.publishLookupID == nil
         self.publishText.accessibilityLabel = self.text("PublishLocalText")
         if self.moduleEnabled(.content), self.publishStatus.text == nil { self.publishStatus.text = self.text("PublishNativeReview") }
         self.publishStatus.isHidden = self.publishStatus.text == nil
@@ -3022,7 +3111,7 @@ final class SGBusinessToolsController: ViewController {
         self.contentDraftRows.isUserInteractionEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
         self.contentStatus.textColor = theme.list.itemSecondaryTextColor
         self.contentStatus.isHidden = self.contentStatus.text == nil
-        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentMedia, "ContentMedia"), (self.contentClearMedia, "ContentClearMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext"), (self.contentPrevious, "TaskPrevious")] {
+        for (button, key) in [(self.contentSave, "ContentSave"), (self.contentTemplate, "ContentTemplate"), (self.contentUpdateTemplate, "ContentUpdateTemplate"), (self.contentMedia, "ContentMedia"), (self.contentClearMedia, "ContentClearMedia"), (self.contentPlan, "ContentPlan"), (self.contentList, "ContentList"), (self.contentNew, "ContentEditorNew"), (self.contentUnplan, "ContentUnplan"), (self.contentDelete, self.contentDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete"), (self.contentNext, "ContentNext"), (self.contentPrevious, "TaskPrevious")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil
@@ -3032,6 +3121,7 @@ final class SGBusinessToolsController: ViewController {
         self.contentMedia.isEnabled = self.moduleEnabled(.content) && !self.mediaBusy && self.contentRequest == nil && self.contentMediaRefs.count < 10
         self.contentClearMedia.isHidden = self.contentMediaRefs.isEmpty
         self.contentDelete.isHidden = self.reviewedDraft == nil && self.reviewedTemplate == nil
+        self.contentUpdateTemplate.isHidden = self.reviewedTemplate == nil
         self.contentUnplan.isHidden = self.reviewedDraft?.plannedAt == nil
         self.storyHeading.text = self.text("Story")
         self.storyHeading.textColor = theme.list.itemPrimaryTextColor
@@ -3701,7 +3791,7 @@ final class SGBusinessToolsController: ViewController {
             [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
             [self.inboxHeading, self.inboxScope, self.inboxSync, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
