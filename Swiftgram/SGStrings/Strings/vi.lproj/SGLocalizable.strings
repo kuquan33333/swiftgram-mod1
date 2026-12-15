@@ -864,3 +864,5 @@
 "BusinessTools.InboxSearchHint" = "Tìm tên, nhãn hoặc ID hội thoại";
 "BusinessTools.InboxSearchAction" = "Tìm hội thoại";
 "BusinessTools.InboxNoMatches" = "Không có hội thoại phù hợp với bộ lọc.";
+"BusinessTools.InboxAllAccounts" = "Tất cả tài khoản đang đăng nhập";
+"BusinessTools.InboxOverviewConversationScope" = "Chỉ dữ liệu xử lý cục bộ: tối đa 50 hội thoại gần đây mỗi tài khoản, tối đa 20 tài khoản. Bộ lọc áp dụng trong phạm vi này. Chọn hội thoại của tài khoản khác để chuyển tài khoản; không sao chép tin nhắn.";
