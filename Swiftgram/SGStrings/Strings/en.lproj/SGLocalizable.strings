@@ -741,3 +741,18 @@
 "BusinessTools.WorkspaceTasks" = "Task overview";
 "BusinessTools.WorkspaceStopShort" = "Stop";
 "BusinessTools.WorkspaceBack" = "Tools";
+
+/* Business Suite CRM workspace */
+"BusinessCRM.ListTitle" = "Customer list";
+"BusinessCRM.ProfileTitle" = "Customer profile";
+"BusinessCRM.BackToList" = "Back to list (discard unsaved changes)";
+"BusinessCRM.FilterAll" = "All stages";
+"BusinessCRM.SortDefault" = "Default order";
+"BusinessCRM.SortAZ" = "Name A–Z";
+"BusinessCRM.SortZA" = "Name Z–A";
+"BusinessCRM.EmptyCustomers" = "No matching customers. Add a customer or change the filters.";
+"BusinessCRM.DetailsSection" = "Customer information";
+"BusinessCRM.ConsentSection" = "Contact permissions";
+"BusinessCRM.FollowUpSection" = "Follow-up & history";
+"BusinessCRM.LinkSection" = "Chat link & duplicates";
+"BusinessCRM.DeleteSection" = "Delete profile";
