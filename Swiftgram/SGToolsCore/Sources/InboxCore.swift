@@ -106,6 +106,28 @@ public final class InboxStore {
         }
     }
 
+    /// Counts and a bounded list from the same local snapshot.
+    public func overviewSnapshot() throws -> (counts: (total: Int, unanswered: Int, inProgress: Int, done: Int), conversations: [InboxOverviewConversation]) {
+        try locked {
+            let entries = try load().entries
+            var unanswered = 0, inProgress = 0, done = 0
+            var rows: [InboxOverviewConversation] = []
+            rows.reserveCapacity(entries.count)
+            for entry in entries {
+                switch entry.status {
+                case .unanswered: unanswered += 1
+                case .inProgress: inProgress += 1
+                case .done: done += 1
+                }
+                rows.append(InboxOverviewConversation(accountID: accountID, peerID: entry.peerID,
+                    status: entry.status, activity: max(entry.lastInboundAt ?? entry.updatedAt, entry.updatedAt),
+                    followUp: entry.followUp))
+            }
+            return ((entries.count, unanswered, inProgress, done),
+                    Array(InboxOverviewProjection.recent(rows).prefix(InboxOverviewProjection.perAccountLimit)))
+        }
+    }
+
     public func entries(status: InboxStatus? = nil, label: String? = nil) throws -> [InboxEntry] {
         try locked {
             try load().entries.filter { entry in
