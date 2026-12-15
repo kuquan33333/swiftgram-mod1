@@ -273,6 +273,33 @@ public final class ContentStore {
         try data.write(to: file, options: .atomic)
         #endif
     }
+    /// One consistent read of the local workspace, with deterministic ordering.
+    public func workspaceSnapshot() throws -> (drafts: [ContentDraft], templates: [ContentTemplate]) {
+        try locked {
+            let snapshot = try load()
+            let drafts = snapshot.drafts.sorted {
+                if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return (drafts, snapshot.templates)
+        }
+    }
+
+    /// Modify a selected template without silently replacing a newer edit.
+    @discardableResult public func saveReviewedTemplate(_ template: ContentTemplate, replacing baseline: ContentTemplate) throws -> ContentTemplate {
+        guard template.id == baseline.id, !template.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !template.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              template.name.utf8.count <= 128, template.text.utf8.count <= 65536 else { throw CRMError.invalid }
+        return try locked {
+            var snapshot = try load()
+            guard let index = snapshot.templates.firstIndex(where: { $0.id == baseline.id }),
+                  snapshot.templates[index] == baseline else { throw CRMError.stale }
+            snapshot.templates[index] = template
+            try save(snapshot)
+            return template
+        }
+    }
+
     public func drafts() throws -> [ContentDraft] { try locked { try load().drafts.sorted { $0.updatedAt > $1.updatedAt } } }
     public func calendar(from: Date, to: Date) throws -> [ContentDraft] {
         try drafts().filter { draft in draft.plannedAt.map { $0 >= from && $0 <= to } ?? false }
