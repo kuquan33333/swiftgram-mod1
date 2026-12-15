@@ -210,6 +210,9 @@ final class SGBusinessToolsController: ViewController {
     private let storyCheck = UIButton(type: .system)
     private let storySave = UIButton(type: .system)
     private let storyOpen = UIButton(type: .system)
+    private let storyChannelOpen = UIButton(type: .system)
+    private var storyTargetRequest: UUID?
+    private var storyTargetDisposable: MetaDisposable?
     private let storyNew = UIButton(type: .system)
     private let storyList = UIButton(type: .system)
     private let storyNext = UIButton(type: .system)
@@ -227,7 +230,7 @@ final class SGBusinessToolsController: ViewController {
     private var storySnapshot: [StoryPlan]?
     private let storyPrevious = UIButton(type: .system)
     private var storyDeleteArmed = false
-    var openNativeStory: (() -> Bool)?
+    var openNativeStory: ((EnginePeer.Id?) -> Bool)?
     private let storyStatus = UILabel()
     private let campaignHeading = UILabel()
     private let campaignPurpose = UITextField()
@@ -386,6 +389,7 @@ final class SGBusinessToolsController: ViewController {
         self.botTask?.cancel()
         self.botSession?.invalidateAndCancel()
         self.publishLookupDisposable?.dispose()
+        self.storyTargetDisposable?.dispose()
     }
 
     /// Stop new local work for this controller/account. Does not delay native
@@ -459,6 +463,7 @@ final class SGBusinessToolsController: ViewController {
         self.clearTaskReview()
         self.clearInboxView()
         self.clearStudioSnapshots()
+        self.clearStoryTargetLookup()
         self.state = .disabled
         if self.isNodeLoaded {
             self.closeCRM()
@@ -758,6 +763,7 @@ final class SGBusinessToolsController: ViewController {
         self.storyCheck.addTarget(self, action: #selector(checkStory), for: .touchUpInside)
         self.storySave.addTarget(self, action: #selector(saveStoryDraft), for: .touchUpInside)
         self.storyOpen.addTarget(self, action: #selector(openStoryComposer), for: .touchUpInside)
+        self.storyChannelOpen.addTarget(self, action: #selector(openChannelStoryComposer), for: .touchUpInside)
         self.storyNew.addTarget(self, action: #selector(newStoryDraft), for: .touchUpInside)
         self.storyList.addTarget(self, action: #selector(listStoryDrafts), for: .touchUpInside)
         self.storyNext.addTarget(self, action: #selector(nextStoryPage), for: .touchUpInside)
@@ -1672,15 +1678,82 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
+    private func clearStoryTargetLookup() {
+        self.storyTargetRequest = nil
+        self.storyTargetDisposable?.dispose()
+        self.storyTargetDisposable = nil
+    }
+
+    private func storyTargetSelectionIsActive() -> Bool {
+        guard let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == .story else { return false }
+        return self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
+    }
+
     @objc private func openStoryComposer() {
-        guard self.moduleEnabled(.story), !self.mediaBusy else { return }
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil else { return }
+        self.presentNativeStoryTarget(nil)
+    }
+
+    private func presentNativeStoryTarget(_ peerID: EnginePeer.Id?) {
+        guard self.storyTargetSelectionIsActive() else { return }
         self.displayNode.view.endEditing(true)
         self.storyStatus.text = self.text("StoryManualHandoff")
         self.updateAccountTools()
-        if self.openNativeStory?() != true {
+        if self.openNativeStory?(peerID) != true {
             self.storyStatus.text = self.text("TasksUnavailable")
             self.updateAccountTools()
         }
+    }
+
+    @objc private func openChannelStoryComposer() {
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil else { return }
+        self.loadStoryTargets(confirming: nil)
+    }
+
+    /// Use the existing engine list, not guessed Premium/boost rights. Recheck
+    /// the selected peer before presenting the original Telegram Story editor.
+    private func loadStoryTargets(confirming peerID: EnginePeer.Id?) {
+        guard self.storyTargetSelectionIsActive(), self.storyTargetRequest == nil else { return }
+        let request = UUID()
+        let disposable = MetaDisposable()
+        self.storyTargetRequest = request
+        self.storyTargetDisposable = disposable
+        self.storyStatus.text = self.text("Loading")
+        self.updateAccountTools()
+        disposable.set((self.context.engine.peers.channelsForStories()
+            |> take(1)
+            |> deliverOnMainQueue).start(next: { [weak self] peers in
+            guard let self, self.storyTargetRequest == request else { return }
+            self.clearStoryTargetLookup()
+            guard self.storyTargetSelectionIsActive() else { self.updateAccountTools(); return }
+            if let peerID {
+                guard peers.contains(where: { $0.id == peerID }) else {
+                    self.storyStatus.text = self.text("StoryNeedsRights")
+                    self.updateAccountTools()
+                    return
+                }
+                self.presentNativeStoryTarget(peerID)
+                return
+            }
+            guard !peers.isEmpty else {
+                self.storyStatus.text = self.text("GroupNoStoryChannels")
+                self.updateAccountTools()
+                return
+            }
+            self.storyStatus.text = self.text("StoryManualHandoff")
+            self.updateAccountTools()
+            let alert = UIAlertController(title: self.text("StoryChannelTitle"),
+                message: self.text("StoryChannelNote"), preferredStyle: .alert)
+            for peer in peers.prefix(20) {
+                let id = peer.id
+                alert.addAction(UIAlertAction(title: peer.debugDisplayTitle, style: .default) { [weak self] _ in
+                    self?.loadStoryTargets(confirming: id)
+                })
+            }
+            alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+            self.present(alert, animated: true)
+        }))
     }
     private func storyStore() throws -> StoryPlanStore {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
@@ -3439,7 +3512,7 @@ final class SGBusinessToolsController: ViewController {
                 self.proxyStatusKey = nil
             }
             if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.publishStatus.text = nil }
-            if module == .story { self.mediaSelectionID = nil }
+            if module == .story { self.mediaSelectionID = nil; self.clearStoryTargetLookup() }
             if module == .crm {
                 self.closeCRM()
                 self.cancelCRMWriteReview()
@@ -3473,6 +3546,7 @@ final class SGBusinessToolsController: ViewController {
         self.clearInboxView()
         self.clearTaskReview()
         self.clearStudioSnapshots()
+        self.clearStoryTargetLookup()
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
         self.accountMetaLoadGeneration += 1
@@ -3594,7 +3668,7 @@ final class SGBusinessToolsController: ViewController {
             self.clearPublishLookup(); self.publishStatus.text = nil
             self.contentRequest = nil; self.contentSnapshot = nil; self.clearContentRows()
         }
-        if !self.moduleEnabled(.story) { self.storyRequest = nil; self.storySnapshot = nil; self.clearStoryRows() }
+        if !self.moduleEnabled(.story) { self.clearStoryTargetLookup(); self.storyRequest = nil; self.storySnapshot = nil; self.clearStoryRows() }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
         if !self.moduleEnabled(.crm) {
@@ -3759,12 +3833,13 @@ final class SGBusinessToolsController: ViewController {
         self.storyRows.isUserInteractionEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
         self.storyStatus.textColor = theme.list.itemSecondaryTextColor
         self.storyStatus.isHidden = self.storyStatus.text == nil
-        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative"), (self.storyNew, "StoryNew"), (self.storyList, "StoryList"), (self.storyNext, "ContentNext"), (self.storyPrevious, "TaskPrevious"), (self.storyAttach, "StoryAttach"), (self.storyPickMedia, "StoryPickMedia"), (self.storyCopyCaption, "StoryCopyCaption"), (self.storyClearMedia, "StoryClearMedia"), (self.storyDelete, self.storyDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete")] {
+        for (button, key) in [(self.storyCheck, "StoryCheck"), (self.storySave, "StorySave"), (self.storyOpen, "StoryOpenNative"), (self.storyChannelOpen, "StoryOpenChannel"), (self.storyNew, "StoryNew"), (self.storyList, "StoryList"), (self.storyNext, "ContentNext"), (self.storyPrevious, "TaskPrevious"), (self.storyAttach, "StoryAttach"), (self.storyPickMedia, "StoryPickMedia"), (self.storyCopyCaption, "StoryCopyCaption"), (self.storyClearMedia, "StoryClearMedia"), (self.storyDelete, self.storyDeleteArmed ? "ContentDeleteConfirm" : "ContentDelete")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
             button.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil
         }
-        self.storyOpen.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.openNativeStory != nil
+        self.storyOpen.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.storyTargetRequest == nil && self.openNativeStory != nil
+        self.storyChannelOpen.isEnabled = self.storyOpen.isEnabled
         self.storyPickMedia.isEnabled = self.moduleEnabled(.story) && !self.mediaBusy && self.storyRequest == nil && self.storyMediaRefs.count < 10
         self.storyMediaCount.text = self.text("StoryMediaCount") + ": " + String(self.storyMediaRefs.count) + "/10"
         self.storyMediaCount.textColor = theme.list.itemSecondaryTextColor
@@ -4579,7 +4654,7 @@ final class SGBusinessToolsController: ViewController {
             [self.inboxHeading, self.inboxScope, self.inboxOverview, self.inboxOverviewClose, self.inboxOverviewStatus, self.inboxOverviewRows, self.inboxOverviewScopeButton, self.inboxOverviewFilterButton, self.inboxOverviewPageLabel, self.inboxOverviewConversations, self.inboxOverviewPrevious, self.inboxOverviewNext, self.inboxSync, self.inboxSearchField, self.inboxSearchButton, self.inboxFilterButton, self.inboxStatus, self.inboxStack, self.inboxPrevious, self.inboxNext, self.quickReplyPicker, self.quickReplyTitle, self.quickReplyText, self.quickReplySave, self.quickReplyCopy, self.quickReplyDelete],
             [self.groupHeading, self.groupRoster, self.groupRosterFilter, self.groupRosterStatus, self.groupRosterRows, self.groupRosterPrevious, self.groupRosterNext, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupCopyInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
-            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyStatus],
+            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
@@ -4616,6 +4691,7 @@ final class SGBusinessToolsController: ViewController {
             self.closeCRM()
             self.clearInboxOverview()
             self.clearPublishLookup()
+            self.clearStoryTargetLookup()
         }
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
