@@ -782,3 +782,5 @@
 "BusinessTools.InboxLocalScope" = "Local inbox for the current account; no copied chat history.";
 "BusinessTools.InboxRefreshError" = "Could not load or save inbox. Refresh to review.";
 "BusinessTools.InboxLoading" = "Loading inbox…";
+
+"BusinessTools.InboxNewReply" = "New template";
