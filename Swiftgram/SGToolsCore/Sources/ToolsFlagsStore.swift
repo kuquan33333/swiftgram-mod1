@@ -78,6 +78,43 @@ public final class ToolsFlagsStore {
             }
         }
     }
+    /// Change only the requested module using the latest persisted choices.
+    /// Editing a module cannot clear an emergency-stop latch or enable master.
+    @discardableResult public func setModule(_ module: ToolsModule, enabled: Bool) throws -> ToolsFeatureFlags {
+        try locked {
+            do {
+                let snapshot = try load()
+                var flags = ToolsFeatureFlags(masterEnabled: snapshot.masterEnabled && !Self.stoppedPaths.contains(file.path),
+                    enabledModules: Set(snapshot.enabledModules.compactMap(ToolsModule.init(rawValue:))))
+                if enabled { flags.enabledModules.insert(module) }
+                else { flags.enabledModules.remove(module) }
+                try write(flags)
+                if !flags.masterEnabled { Self.stoppedPaths.insert(file.path) }
+                return flags
+            } catch {
+                Self.stoppedPaths.insert(file.path)
+                throw error
+            }
+        }
+    }
+
+    /// Explicit master enable preserves the latest independently edited choices.
+    @discardableResult public func enableMaster() throws -> ToolsFeatureFlags {
+        try locked {
+            do {
+                let snapshot = try load()
+                let flags = ToolsFeatureFlags(masterEnabled: true,
+                    enabledModules: Set(snapshot.enabledModules.compactMap(ToolsModule.init(rawValue:))))
+                try write(flags)
+                Self.stoppedPaths.remove(file.path)
+                return flags
+            } catch {
+                Self.stoppedPaths.insert(file.path)
+                throw error
+            }
+        }
+    }
+
     /// Atomic read/modify/write: preserves module choices, even if another
     /// controller was holding an older copy. On failure the latch remains.
     public func killSwitch() throws {
