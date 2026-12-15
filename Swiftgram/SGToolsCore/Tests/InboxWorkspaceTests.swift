@@ -46,6 +46,35 @@ final class InboxWorkspaceTests: XCTestCase {
         XCTAssertTrue(try InboxStore(directory: directory, accountID: 2).workspaceSnapshot().entries.isEmpty)
     }
 
+    func testReviewedQuickReplyCreateUpdateAndRejectStaleEditor() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = InboxStore(directory: directory, accountID: 1)
+        let reply = QuickReply(title: "Synthetic", text: "old")
+        try store.saveReviewedQuickReply(reply, reviewed: nil)
+        XCTAssertThrowsError(try store.saveReviewedQuickReply(reply, reviewed: nil)) {
+            XCTAssertEqual($0 as? CRMError, .duplicate)
+        }
+        var newer = reply
+        newer.text = "new"
+        try store.saveReviewedQuickReply(newer, reviewed: reply)
+        XCTAssertThrowsError(try store.saveReviewedQuickReply(reply, reviewed: reply)) {
+            XCTAssertEqual($0 as? CRMError, .stale)
+        }
+        XCTAssertEqual(try store.quickReplies(), [newer])
+        var blank = newer
+        blank.text = "  "
+        XCTAssertThrowsError(try store.saveReviewedQuickReply(blank, reviewed: newer)) {
+            XCTAssertEqual($0 as? CRMError, .invalid)
+        }
+        try store.deleteReviewedQuickReply(newer)
+        XCTAssertThrowsError(try store.saveReviewedQuickReply(newer, reviewed: newer)) {
+            XCTAssertEqual($0 as? CRMError, .missing)
+        }
+        XCTAssertTrue(try store.quickReplies().isEmpty)
+        XCTAssertTrue(try InboxStore(directory: directory, accountID: 2).quickReplies().isEmpty)
+    }
+
     func testWorkflowCountsAreLocalAndDoNotChangeEntries() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
