@@ -829,3 +829,19 @@
 "BusinessTools.StoryMediaCount" = "Story media";
 
 "BusinessTools.ContentUpdateTemplate" = "Update selected template";
+
+"BusinessTools.GroupRoster" = "Groups/channels in chat list";
+"BusinessTools.GroupRosterScope" = "Local main and archived chat lists; up to 200 conversations per section. Not every Telegram group.";
+"BusinessTools.GroupRosterMore" = "More conversations exist outside the loaded range.";
+"BusinessTools.GroupRosterEmpty" = "No matching groups/channels in the loaded range.";
+"BusinessTools.GroupRosterAdminOnly" = "Administered groups/channels only";
+"BusinessTools.GroupRosterAll" = "All loaded groups/channels";
+"BusinessTools.GroupAdmin" = "Admin";
+"BusinessTools.GroupMember" = "Member";
+"BusinessTools.GroupCachedCount" = "Member count in local Telegram data";
+"BusinessTools.GroupCachedUnknown" = "Member count unavailable. Open group/channel info to review.";
+"BusinessTools.GroupReviewAction" = "Confirm action";
+"BusinessTools.GroupNativeJoin" = "Open chat to join/leave in Telegram";
+"BusinessTools.GroupOperationUnknown" = "Request tracking stopped. Check Telegram before retrying.";
+"BusinessTools.GroupCopyInvite" = "Copy created invite link";
+"BusinessTools.GroupInviteCopied" = "Invite link copied.";
