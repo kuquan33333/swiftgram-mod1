@@ -769,3 +769,5 @@
 "BusinessTools.InboxSaved" = "Đã lưu thay đổi.";
 "BusinessTools.InboxCancel" = "Hủy";
 "BusinessTools.InboxSave" = "Lưu";
+
+"BusinessTools.BotStorageFailed" = "Telegram có thể đã xử lý yêu cầu, nhưng không cập nhật được khóa bảo mật trên thiết bị. Kiểm tra lại trước khi thử lại.";
