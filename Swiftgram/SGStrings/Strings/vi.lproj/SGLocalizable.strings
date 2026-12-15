@@ -726,3 +726,8 @@
 "BusinessCRM.FollowUpSection" = "Lịch chăm sóc & lịch sử";
 "BusinessCRM.LinkSection" = "Hội thoại & xử lý trùng";
 "BusinessCRM.DeleteSection" = "Xóa hồ sơ";
+
+"BusinessTools.WorkspaceGroupCustomers" = "Tài khoản & khách hàng";
+"BusinessTools.WorkspaceGroupOperations" = "Nội dung & vận hành";
+"BusinessTools.WorkspaceGroupAutomation" = "AI & tự động hóa";
+"BusinessTools.WorkspaceGroupSystem" = "Hệ thống";
