@@ -798,6 +798,7 @@ final class SGBusinessToolsController: ViewController {
         }
         self.loadAccountMeta()
         self.updateAccountTools()
+        self.openCRMIfVisible()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -811,6 +812,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func closeCRM() {
         if let panel = self.crmPanel {
+            panel.onPageChanged = nil
             panel.clear()
             self.crmHost.removeArrangedSubview(panel)
             panel.removeFromSuperview()
@@ -827,8 +829,13 @@ final class SGBusinessToolsController: ViewController {
         }, text: { [weak self] key in
             self?.crmText(key) ?? key
         })
-        panel.openChat = { [weak self] customer in
-            guard let self, self.moduleEnabled(.crm) else { return }
+        panel.onPageChanged = { [weak self, weak panel] in
+            guard let self, let panel, self.crmPanel === panel,
+                  self.selectedModule.flatMap({ self.screens[$0].module }) == .crm else { return }
+            self.visibleScroll.setContentOffset(.zero, animated: false)
+        }
+        panel.openChat = { [weak self, weak panel] customer in
+            guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm) else { return }
             if let peerID = customer.peerID {
                 let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 self.present(chat, in: .window(.root))
@@ -841,8 +848,8 @@ final class SGBusinessToolsController: ViewController {
             }
             self.groupDisposable?.dispose()
             self.groupDisposable = (self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
-                |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, self.moduleEnabled(.crm), case .result(let peer) = result, let peer else { return }
+                |> deliverOnMainQueue).start(next: { [weak self, weak panel] result in
+                guard let self, let panel, self.crmPanel === panel, self.moduleEnabled(.crm), case .result(let peer) = result, let peer else { return }
                 let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: peer.id), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                 self.present(chat, in: .window(.root))
             })
@@ -2951,8 +2958,15 @@ final class SGBusinessToolsController: ViewController {
             page.isHidden = selected != index
         }
         self.updateWorkspacePresentation()
+        self.openCRMIfVisible()
         self.visibleScroll.setContentOffset(.zero, animated: false)
         UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
+    }
+
+    private func openCRMIfVisible() {
+        guard let selected = self.selectedModule, self.screens.indices.contains(selected),
+              self.screens[selected].module == .crm, self.crmPanel == nil, self.moduleEnabled(.crm) else { return }
+        self.toggleCRM()
     }
 
     @objc private func dashboardJump(_ sender: UIButton) {
