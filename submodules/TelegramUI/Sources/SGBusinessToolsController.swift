@@ -89,6 +89,9 @@ final class SGBusinessToolsController: ViewController {
     private var aiTask: URLSessionDataTask?
     private var aiSession: URLSession?
     private var aiRequestID: UUID?
+    private var aiDraftSaveRequest: UUID?
+    private var aiDraftAdmission: AccountGate?
+    private var aiSavedOutput: String?
     private var botTask: URLSessionDataTask?
     private var botSession: URLSession?
     private var botRequestID: UUID?
@@ -298,6 +301,9 @@ final class SGBusinessToolsController: ViewController {
     private var accountMetaLoadGeneration = 0
     private let backup = UIButton(type: .system)
     private let backupNote = UILabel()
+    private var backupPreviewRequest: UUID?
+    private var backupPreviewEntries: [String]?
+    private var backupPreviewStatusKey: String?
     private let security = UIButton(type: .system)
     private let proxy = UIButton(type: .system)
     private let proxyNote = UILabel()
@@ -435,6 +441,7 @@ final class SGBusinessToolsController: ViewController {
         self.primaryID = nil
         self.accounts = []
         self.accountMeta = [:]
+        self.clearBackupPreview()
         self.accountMetaLoadGeneration += 1
         self.accountMetaRequest = nil
         self.accountMetaStatus.text = nil
@@ -484,6 +491,8 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func stopAIRequest() {
+        self.aiDraftAdmission?.invalidate(accountID: self.accountID)
+        self.aiSavedOutput = nil
         self.aiRequestID = nil
         self.aiTask?.cancel()
         self.aiTask = nil
@@ -2526,12 +2535,29 @@ final class SGBusinessToolsController: ViewController {
         self.present(share, animated: true)
     }
 
+    private func clearBackupPreview() {
+        self.backupPreviewRequest = nil
+        self.backupPreviewEntries = nil
+        self.backupPreviewStatusKey = nil
+    }
+
+    private func accountWorkspaceIsActive() -> Bool {
+        guard let index = self.selectedModule, self.screens.indices.contains(index),
+              self.screens[index].module == .account else { return false }
+        return self.moduleEnabled(.account)
+    }
+
     @objc private func previewBackup() {
-        guard self.moduleEnabled(.account) else { self.backupNote.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.accountWorkspaceIsActive(), self.backupPreviewRequest == nil else { return }
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.zip-archive"], completion: { [weak self] urls in
-            guard let self, self.moduleEnabled(.account), let url = urls.first else { return }
+            guard let self, self.accountWorkspaceIsActive(), self.backupPreviewRequest == nil, let url = urls.first else { return }
+            let request = UUID()
+            self.backupPreviewRequest = request
+            self.backupPreviewEntries = nil
+            self.backupPreviewStatusKey = "Loading"
+            self.updateAccountTools()
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                var message: String?
+                var entries: [String]?
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 if let handle = try? FileHandle(forReadingFrom: url) {
@@ -2539,12 +2565,15 @@ final class SGBusinessToolsController: ViewController {
                     if let data = try? handle.read(upToCount: CRMCSV.maximumBytes + 1),
                        data.count <= CRMCSV.maximumBytes,
                        let preview = try? BackupPreview.preview(zip: data) {
-                        message = preview.entries.prefix(20).joined(separator: "\n")
+                        entries = preview.entries.prefix(20).map { String($0.prefix(256)) }
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.moduleEnabled(.account) else { return }
-                    self.backupNote.text = message ?? self.text("BackupPreviewFailed")
+                    guard let self, self.backupPreviewRequest == request else { return }
+                    self.backupPreviewRequest = nil
+                    guard self.accountWorkspaceIsActive() else { self.clearBackupPreview(); self.updateAccountTools(); return }
+                    self.backupPreviewEntries = entries
+                    self.backupPreviewStatusKey = entries == nil ? "BackupPreviewFailed" : "BackupPreviewOnly"
                     self.updateAccountTools()
                 }
             }
@@ -2924,22 +2953,36 @@ final class SGBusinessToolsController: ViewController {
                     let chat = self.context.sharedContext.makeChatController(context: self.context, chatLocation: .peer(id: EnginePeer.Id(row.peerID)), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
                     self.present(chat, in: .window(.root))
                 } else {
-                    self.confirmInboxAccountSwitch(row.accountID, name: accountName)
+                    self.confirmInboxAccountSwitch(row.accountID, name: accountName, conversation: row)
                 }
             }, for: .touchUpInside)
             self.inboxOverviewConversations.addArrangedSubview(button)
         }
     }
 
-    private func confirmInboxAccountSwitch(_ id: Int64, name: String) {
-        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible,
+    private func confirmInboxAccountSwitch(_ id: Int64, name: String, conversation: InboxOverviewConversation? = nil) {
+        guard self.moduleEnabled(.inbox), self.inboxOverviewVisible, self.inboxOverviewRequest == nil,
               self.inboxOverviewAccountIDs.contains(id), id != self.accountID else { return }
+        let detail = conversation.map { name + " · " + String($0.peerID) } ?? name
         let alert = UIAlertController(title: self.text("InboxOverviewSwitch"),
-            message: name + "\n" + self.text("InboxOverviewSwitchNote"), preferredStyle: .alert)
+            message: detail + "\n" + self.text(conversation == nil ? "InboxOverviewSwitchNote" : "InboxOverviewOpenChatNote"), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
-        alert.addAction(UIAlertAction(title: self.text("InboxOverviewSwitchAction"), style: .default) { [weak self] _ in
-            guard let self, self.inboxOverviewVisible, self.inboxOverviewAccountIDs.contains(id) else { return }
-            self.switchAccount(id, source: .inbox)
+        alert.addAction(UIAlertAction(title: self.text(conversation == nil ? "InboxOverviewSwitchAction" : "InboxOverviewOpenChatAction"), style: .default) { [weak self] _ in
+            guard let self, self.moduleEnabled(.inbox), self.inboxOverviewVisible,
+                  self.inboxOverviewRequest == nil, self.inboxOverviewAccountIDs.contains(id),
+                  ToolsAccountRoster.canSwitch(to: id, current: self.primaryID,
+                      available: self.accounts.map { $0.account.id.int64 }, enabled: true),
+                  let info = self.accounts.first(where: { $0.account.id.int64 == id }) else { return }
+            if let conversation {
+                guard conversation.accountID == id,
+                      self.inboxOverviewItems.contains(where: { $0.id == id && $0.conversations.contains(conversation) }) else { return }
+                // Existing native notification navigation waits for the exact
+                // authorized account context before opening its peer.
+                self.clearInboxOverview()
+                self.context.sharedContext.navigateToChat(accountId: info.account.id, peerId: EnginePeer.Id(conversation.peerID), messageId: nil)
+            } else {
+                self.switchAccount(id, source: .inbox)
+            }
         })
         self.present(alert, animated: true)
     }
@@ -3583,6 +3626,7 @@ final class SGBusinessToolsController: ViewController {
         if sender.isOn { self.flags.enabledModules.insert(module) }
         else {
             self.flags.enabledModules.remove(module)
+            if module == .account { self.clearBackupPreview() }
             if module == .inbox { self.clearInboxView() }
             if module == .group { self.clearGroupWorkspace() }
             if module == .ai { self.stopAIRequest() }
@@ -3613,6 +3657,7 @@ final class SGBusinessToolsController: ViewController {
         self.saveFlagChange { try $0.setModule(module, enabled: enabled) }
     }
     private func stopTrackedRequests() {
+        self.clearBackupPreview()
         self.mediaSelectionID = nil
         self.campaignWorker.cancelRequested = true
         self.campaignRunning = false
@@ -3751,6 +3796,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         self.startAutomationCoordinator()
+        if !self.moduleEnabled(.account) { self.clearBackupPreview() }
         if !self.moduleEnabled(.automation), self.ruleReviewRequest != nil || !self.reviewedRules.isEmpty || self.ruleActivity.text != nil { self.clearRuleReview() }
         if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil || self.selectedGroupPeer != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
@@ -3766,7 +3812,7 @@ final class SGBusinessToolsController: ViewController {
             self.cancelCRMWriteReview()
         }
         if !self.moduleEnabled(.inbox), self.inboxOverviewVisible || self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || !self.inboxQuery.isEmpty || self.inboxSearchField.text != nil || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
-        if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
+        if !self.moduleEnabled(.ai), self.aiTask != nil || self.aiDraftAdmission != nil || !self.aiOutput.isEmpty { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
@@ -3828,9 +3874,10 @@ final class SGBusinessToolsController: ViewController {
         for (button, key) in [(self.aiGenerate, "AIGenerate"), (self.aiSaveDraft, "AISaveDraft")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
+            button.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiDraftSaveRequest == nil
         }
-        self.aiProvider.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
+        self.aiSaveDraft.isEnabled = self.aiSaveDraft.isEnabled && !self.aiOutput.isEmpty && self.aiSavedOutput != self.aiOutput
+        self.aiProvider.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiDraftSaveRequest == nil
         self.aiTaskPicker.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy
         for field in [self.aiModel, self.aiKey] { field.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy }
         self.aiBaseURL.isEnabled = self.moduleEnabled(.ai) && !self.aiBusy && self.aiProviderValue == .compatible
@@ -3996,7 +4043,7 @@ final class SGBusinessToolsController: ViewController {
         self.updateInboxControls()
         self.backupPreview.tintColor = theme.list.itemAccentColor
         self.backupPreview.setTitle(self.text("BackupPreview"), for: .normal)
-        self.backupPreview.isEnabled = self.moduleEnabled(.account)
+        self.backupPreview.isEnabled = self.moduleEnabled(.account) && self.backupPreviewRequest == nil
         self.crmMapping.placeholder = self.crmText("Mapping")
         self.crmMapping.isEnabled = self.moduleEnabled(.crm)
         self.taskRetry.tintColor = theme.list.itemAccentColor
@@ -4028,7 +4075,10 @@ final class SGBusinessToolsController: ViewController {
         self.testProxy.isEnabled = self.moduleEnabled(.proxy) && !self.proxyBusy && !self.pendingProxies.isEmpty
         self.accountHeading.textColor = theme.list.itemPrimaryTextColor
         for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
-        self.backupNote.text = self.text("BackupNote")
+        var backupText = self.text("BackupNote")
+        if let key = self.backupPreviewStatusKey { backupText += "\n\n" + self.text(key) }
+        if let entries = self.backupPreviewEntries, !entries.isEmpty { backupText += "\n" + entries.joined(separator: "\n") }
+        self.backupNote.text = backupText
         self.proxyNote.text = self.text("ProxyNote")
         for (button, key) in [(self.accountSettings, "AccountSettings"), (self.accountEditProfile, "AccountEditProfile"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
             button.tintColor = theme.list.itemAccentColor
@@ -4127,7 +4177,7 @@ final class SGBusinessToolsController: ViewController {
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     @objc private func generateAI() {
-        guard self.moduleEnabled(.ai), !self.aiBusy else { return }
+        guard self.moduleEnabled(.ai), !self.aiBusy, self.aiDraftSaveRequest == nil else { return }
         var config = AIConfig()
         config.provider = self.aiProviderValue
         config.baseURL = (self.aiBaseURL.text ?? "").trimmingCharacters(in: .whitespaces)
@@ -4156,6 +4206,7 @@ final class SGBusinessToolsController: ViewController {
             return
         }
         self.aiBusy = true
+        self.aiSavedOutput = nil
         self.aiOutput = ""
         self.aiStatus.text = self.text("AIGenerating")
         self.updateAccountTools()
@@ -4196,16 +4247,40 @@ final class SGBusinessToolsController: ViewController {
         self.aiTask?.resume()
     }
     @objc private func saveAIDraft() {
-        guard self.moduleEnabled(.ai), !self.aiOutput.isEmpty else { return }
-        do {
-            let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
-            let draft = ContentDraft(accountID: self.accountID, title: self.text("AIDraftTitle"), text: self.aiOutput)
-            try ContentStore(directory: directory, accountID: self.accountID).saveDraft(draft)
-            self.aiStatus.text = self.text("AISaved")
-        } catch {
-            self.aiStatus.text = self.text("AIError")
-        }
+        guard self.moduleEnabled(.ai), !self.aiBusy, self.aiDraftSaveRequest == nil,
+              !self.aiOutput.isEmpty, self.aiSavedOutput != self.aiOutput,
+              let flags = try? self.flagsStore() else { return }
+        let output = self.aiOutput, accountID = self.accountID, gate = self.accountGate
+        let draft = ContentDraft(accountID: accountID, title: self.text("AIDraftTitle"), text: output)
+        let request = UUID(), admission = AccountGate()
+        self.aiDraftSaveRequest = request
+        self.aiDraftAdmission = admission
+        self.aiStatus.text = self.text("Loading")
         self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard admission.allows(accountID: accountID), flags.isEnabled(.ai) else { throw ToolsStoreError.authorizationRequired }
+                    let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("SGToolsContent-v1", isDirectory: true)
+                    try ContentStore(directory: directory, accountID: accountID).saveDraft(draft)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.aiDraftSaveRequest == request else { return }
+                self.aiDraftSaveRequest = nil
+                self.aiDraftAdmission = nil
+                guard admission.allows(accountID: accountID), self.moduleEnabled(.ai), self.aiOutput == output else { self.updateAccountTools(); return }
+                switch result {
+                case .success:
+                    self.aiSavedOutput = output
+                    self.contentSnapshot = nil
+                    self.aiStatus.text = self.text("AISaved") + "\n\n" + output
+                case .failure:
+                    self.aiStatus.text = self.text("AIError")
+                }
+                self.updateAccountTools()
+            }
+        }
     }
 
     private func clearPublishLookup() {
@@ -4903,6 +4978,7 @@ final class SGBusinessToolsController: ViewController {
             self.clearPublishLookup()
             self.clearStoryTargetLookup()
             self.taskDetailExportRequest = nil
+            self.clearBackupPreview()
         }
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
