@@ -810,3 +810,8 @@
 "BusinessTools.TaskFilterAll" = "All states";
 "BusinessTools.TaskSelected" = "Selected";
 "BusinessTools.TaskStopRequested" = "Local stop state updated.";
+
+"BusinessTools.AccountEditProfile" = "Edit Telegram profile";
+"BusinessTools.AccountMetaSaved" = "Account label and group saved.";
+"BusinessTools.AccountNoMatches" = "No accounts match the search.";
+"BusinessTools.AccountMetaFailed" = "Could not save label and group. Review the values and try again.";
