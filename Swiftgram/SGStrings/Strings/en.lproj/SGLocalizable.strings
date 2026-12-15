@@ -936,3 +936,5 @@
 "BusinessTools.StoryNativeQuotaUnavailable" = "Telegram could not confirm sufficient Story posting allowance. Nothing was submitted by this handoff.";
 "BusinessTools.StoryAttachmentUnavailable" = "This attachment is missing or unsupported. Choose a JPEG, PNG, HEIC, WebP, MP4, MOV or M4V file.";
 "BusinessTools.StoryNativeReview" = "Draft opened in Telegram's editor. Review and confirm there.";
+"BusinessTools.PublishTransferScheduled" = "Review text in native scheduled composer";
+"BusinessTools.PublishTransferScheduledNote" = "The scheduled composer lets you choose the actual Telegram send time. The local calendar is not a server schedule; nothing is sent merely by opening it.";
