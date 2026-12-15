@@ -39,8 +39,27 @@ def check_strings(root):
     print('Dynamic keys and translation quality require separate review.', flush=True)
 
 
+def check_engine_compatibility(root):
+    """Targeted regression checks for the known Codemagic #4 API errors, not a typecheck."""
+    controller = root / 'submodules/TelegramUI/Sources/SGBusinessToolsController.swift'
+    source = controller.read_text(encoding='utf-8')
+    obsolete = (
+        (r'\bPeerId\s*\(', 'Use EnginePeer.Id for stored peer IDs'),
+        (r'handleIncomingMessage\(\s*_\s+message:\s*Message\b', 'Use EngineMessage'),
+        (r'\bmessage\.author\s+as\?\s+TelegramUser\b', 'Match EnginePeer.user'),
+        (r'case\s+let\s+\.group\(group\)|case\s+\.channel,\s*\.group:', 'Use EnginePeer.legacyGroup'),
+        (r'self\.present\(share,\s*in:', 'Use native UIKit presentation for the export share sheet'),
+        (r'toggleChannelJoinRequest[^\n]*\n\s*\|>\s*deliverOnMainQueue\)\.start\(completed:', 'Pass error before completed'),
+    )
+    errors = [f'{controller.name}: {hint}' for pattern, hint in obsolete if re.search(pattern, source)]
+    if errors:
+        raise ValueError('\n'.join(errors))
+    print('PASS known Telegram API compatibility patterns (not iOS typecheck)', flush=True)
+
+
 def run(root, static_only):
     check_strings(root)
+    check_engine_compatibility(root)
     if static_only:
         return
     if not shutil.which('swift') or not shutil.which('swiftc'):
@@ -71,7 +90,7 @@ let package = Package(name: "SGToolsPreflight", targets: [
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument('--static-only', action='store_true', help='Check only Business Suite localization keys')
+    parser.add_argument('--static-only', action='store_true', help='Check Business Suite localization and known API compatibility patterns')
     args = parser.parse_args()
     try:
         run(args.repo.resolve(), args.static_only)
