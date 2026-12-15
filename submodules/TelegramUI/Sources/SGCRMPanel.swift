@@ -18,6 +18,8 @@ final class SGCRMPanel: UIStackView {
     private let username = UITextField()
     private let phone = UITextField()
     private let labels = UITextField()
+    private let source = UITextField()
+    private let followUpDate = UIDatePicker()
     private let notes = UITextView()
     private let stage = UIButton(type: .system)
     private let status = UILabel()
@@ -83,7 +85,7 @@ final class SGCRMPanel: UIStackView {
         profilePage.addArrangedSubview(makeButton("BackToList", action: { [weak self] in self?.showList() }))
         profilePage.addArrangedSubview(sectionTitle("ProfileTitle"))
         profilePage.addArrangedSubview(sectionTitle("DetailsSection"))
-        for (field, key) in [(name, "Name"), (username, "Username"), (phone, "Phone"), (labels, "Labels")] {
+        for (field, key) in [(name, "Name"), (username, "Username"), (phone, "Phone"), (labels, "Labels"), (source, "Source")] {
             configureField(field, key: key)
             profilePage.addArrangedSubview(field)
         }
@@ -130,6 +132,16 @@ final class SGCRMPanel: UIStackView {
         existingActions.addArrangedSubview(sectionTitle("FollowUpSection"))
         configureField(historyInput, key: "HistoryNote")
         existingActions.addArrangedSubview(historyInput)
+        existingActions.addArrangedSubview(sectionTitle("FollowUpDate"))
+        followUpDate.datePickerMode = .dateAndTime
+        followUpDate.preferredDatePickerStyle = .compact
+        followUpDate.accessibilityLabel = text("FollowUpDate")
+        existingActions.addArrangedSubview(followUpDate)
+        existingActions.addArrangedSubview(makeButton("FollowUpSaveDate", action: { [weak self] in
+            guard let self else { return }
+            guard self.followUpDate.date > Date() else { self.setStatus(self.text("FollowUpFuture")); return }
+            self.saveFollowUp(self.followUpDate.date)
+        }))
         existingActions.addArrangedSubview(makeButton("FollowUpTomorrow", action: { [weak self] in self?.setFollowUp(days: 1) }))
         existingActions.addArrangedSubview(makeButton("FollowUpWeek", action: { [weak self] in self?.setFollowUp(days: 7) }))
         existingActions.addArrangedSubview(makeButton("FollowUpClear", action: { [weak self] in self?.setFollowUp(days: nil) }))
@@ -153,7 +165,7 @@ final class SGCRMPanel: UIStackView {
         guard !colorsApplied || !primaryColor.isEqual(primary) || !accentColor.isEqual(accent) else { return }
         colorsApplied = true
         primaryColor = primary; accentColor = accent
-        for field in [query, name, username, phone, labels, purpose, consentEvidence, historyInput] {
+        for field in [query, name, username, phone, labels, source, purpose, consentEvidence, historyInput] {
             field.textColor = primary
             field.backgroundColor = primary.withAlphaComponent(0.035)
         }
@@ -277,7 +289,15 @@ final class SGCRMPanel: UIStackView {
     }
     private func edit(_ customer: CRMCustomer?) {
         reviewedLink = nil; confirmLink.isHidden = true; consentEvidence.text = nil
+        if selection?.id != customer?.id {
+            historyInput.text = nil
+            purpose.text = "campaign"
+        }
         selection = customer; name.text = customer?.name; username.text = customer?.username
+        source.text = customer?.source
+        let now = Date()
+        followUpDate.minimumDate = now
+        followUpDate.date = max(customer?.followUp ?? now, now)
         phone.text = customer?.phone; labels.text = customer?.labels.joined(separator: ", "); notes.text = customer?.notes ?? ""
         selectedStage = customer?.stage ?? .new; updateStage()
         existingActions.isHidden = customer == nil
@@ -351,6 +371,8 @@ final class SGCRMPanel: UIStackView {
         var customer = existing ?? CRMCustomer(accountID: accountID, name: "")
         customer.name = name.text ?? ""; customer.username = username.text ?? ""; customer.phone = phone.text ?? ""
         customer.labels = (labels.text ?? "").components(separatedBy: ","); customer.notes = notes.text ?? ""; customer.stage = selectedStage
+        let enteredSource = (source.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        customer.source = enteredSource.isEmpty ? (existing?.source ?? "manual") : enteredSource
         let candidate = customer
         perform({ store in
             if existing == nil { try store.insert([candidate]) } else { _ = try store.update(candidate) }
@@ -442,10 +464,23 @@ final class SGCRMPanel: UIStackView {
         }
     }
     private func setFollowUp(days: Int?) {
+        if let days {
+            guard let date = Calendar.current.date(byAdding: .day, value: days, to: Date()) else {
+                setStatus(text("FollowUpFuture")); return
+            }
+            saveFollowUp(date)
+        } else {
+            saveFollowUp(nil)
+        }
+    }
+    private func saveFollowUp(_ date: Date?) {
         guard allowed(), !busy, var selection else { setStatus(text("SelectCustomer")); return }
-        selection.followUp = days.map { Date().addingTimeInterval(TimeInterval($0 * 86400)) }
+        selection.followUp = date
         let candidate = selection
-        perform({ try $0.update(candidate) }) { [weak self] updated in self?.edit(updated) }
+        perform({ try $0.update(candidate) }) { [weak self] updated in
+            self?.edit(updated)
+            self?.setStatus(self?.text("FollowUpSaved"))
+        }
     }
     private func addHistory() {
         guard allowed(), !busy, let selection else { setStatus(text("SelectCustomer")); return }
