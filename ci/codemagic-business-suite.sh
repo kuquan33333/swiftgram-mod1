@@ -6,7 +6,8 @@ export BAZEL_USER_ROOT="$HOME/.sg-business-bazel"
 mkdir -p ci-logs
 
 # Only the device build uses this cache; simulator actions stay in the ephemeral root.
-export BAZEL_DISK_CACHE="$HOME/.sg-business-disk-cache-v1"
+export BAZEL_DISK_CACHE="$HOME/.sg-business-disk-cache-v2"
+export BAZEL_CACHE_ARCHIVE="$HOME/.sg-business-cache-archive-v2"
 
 if [[ "${CM_BRANCH:-}" != upgrade/business-suite ]]; then
   echo 'Select the upgrade/business-suite branch.' >&2
@@ -42,14 +43,15 @@ device_build() {
   export APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
   export BUILD_NUMBER="$(( $(git rev-list --count HEAD) + $(cat build_number_offset) ))"
   mkdir -p "$BAZEL_DISK_CACHE"
-  # Only modify the isolated CI checkout. Bazel 9.2 performs disk cache GC when idle.
-  printf '\nbuild --experimental_disk_cache_gc_max_size=2200M\nbuild --experimental_disk_cache_gc_idle_delay=0s\n' >> .bazelrc
+  # Keep the complete working cache during the build. The private archive has
+  # a hard quota check; idle GC is not relied upon to finish before teardown.
+  printf '\nbuild --experimental_disk_cache_gc_max_size=8000M\nbuild --experimental_disk_cache_gc_idle_delay=0s\n' >> .bazelrc
   python3 -u build-system/Make/Make.py \
     --bazelUserRoot="$BAZEL_USER_ROOT" --cacheDir="$BAZEL_DISK_CACHE" build \
     --configurationPath=build-system/ci-configuration.json \
     --codesigningInformationPath=build-system/fake-codesigning \
     --configuration="${BUILD_CONFIG:-debug_arm64}" \
-    --buildNumber="$BUILD_NUMBER" "$@"
+    --buildNumber="$BUILD_NUMBER" --bazelProfile=ci-logs/device-profile.json.gz "$@"
 }
 
 device_cleanup() {
@@ -58,6 +60,19 @@ device_cleanup() {
   cp "$device_rc_backup" .bazelrc || status=1
   rm -f "$device_rc_backup" build-system/ci-configuration.json
   if [[ -d "$BAZEL_DISK_CACHE" ]]; then du -sh "$BAZEL_DISK_CACHE" || true; fi
+  # Codemagic only persists a cache after a successful workflow. Do not spend
+  # more CI minutes compressing a failed build or change its exit status.
+  if [[ "$status" == 0 ]]; then
+    bazel_version="$(python3 -c 'import json; print(json.load(open("versions.json"))["bazel"].split(":")[0])')" || bazel_version=''
+    bazel_bin="build-input/bazel-${bazel_version}-darwin-arm64"
+    if [[ -x "$bazel_bin" ]] && "$bazel_bin" --output_user_root="$BAZEL_USER_ROOT" shutdown; then
+      if ! python3 ci/bazel-cache-archive.py save "$BAZEL_DISK_CACHE" "$BAZEL_CACHE_ARCHIVE" "$cache_fingerprint" 2>&1 | tee -a ci-logs/cache.log; then
+        echo 'WARNING: cache archive not saved; QA result unchanged.'
+      fi
+    else
+      echo 'WARNING: Bazel shutdown failed; skip cache archive.'
+    fi
+  fi
   exit "$status"
 }
 
@@ -65,6 +80,10 @@ device_prepare() {
   device_rc_backup="$(mktemp)"
   cp .bazelrc "$device_rc_backup"
   trap device_cleanup EXIT
+  cache_fingerprint="$( { cat versions.json; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; sw_vers -buildVersion; uname -m; printf '%s\n' "${BUILD_CONFIG:-debug_arm64}"; } | shasum -a 256 | cut -d ' ' -f 1)"
+  if ! python3 ci/bazel-cache-archive.py restore "$BAZEL_DISK_CACHE" "$BAZEL_CACHE_ARCHIVE" "$cache_fingerprint" 2>&1 | tee ci-logs/cache.log; then
+    echo 'WARNING: cache not restored; proceed with a cold build.'
+  fi
 }
 
 case "${1:-}" in
@@ -129,11 +148,13 @@ case "${1:-}" in
     configure_native
     # ios_framework applies the correct iOS transition; a bare Swift target may
     # otherwise compile for the host. No IPA or simulator boot in this mode.
-    device_build --target=//Telegram:TelegramUIFramework --continueOnError 2>&1 | tee ci-logs/compile.log
+    device_build --target=//Telegram:TelegramUIFramework 2>&1 | tee ci-logs/compile.log
     ;;
   ipa)
     device_prepare
-    [[ -f build-system/ci-configuration.json ]] || { echo 'Native test configuration missing.' >&2; exit 1; }
+    # An early QA IPA does not require an additional simulator build. Full QA
+    # can opt in to native XCTest; its failures remain fatal in the workflow.
+    [[ -f build-system/ci-configuration.json ]] || configure_native
     device_build --outputBuildArtifactsPath=build/artifacts 2>&1 | tee ci-logs/build.log
     test -s build/artifacts/Swiftgram.ipa
     python3 ci/verify-ipa-icons.py build/artifacts/Swiftgram.ipa 2>&1 | tee ci-logs/icons.log
