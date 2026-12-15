@@ -5,34 +5,15 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 export BAZEL_USER_ROOT="$HOME/.sg-business-bazel"
 mkdir -p ci-logs
 
-case "${1:-}" in
-  prepare)
-    if [[ "${CM_BRANCH:-}" != upgrade/business-suite ]]; then
-      echo 'Select the upgrade/business-suite branch.' >&2
-      exit 1
-    fi
-    [[ "$(uname -m)" == arm64 ]] || { echo 'Apple Silicon required.' >&2; exit 1; }
-    required_xcode="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
-    installed_xcode="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
-    [[ "$installed_xcode" == "$required_xcode" ]] || { echo "Xcode $required_xcode required; found $installed_xcode." >&2; exit 1; }
-    xcode-select -p
-    xcodebuild -version
-    xcrun simctl list runtimes available
-    xcrun simctl list devicetypes
-    [[ -n "${TELEGRAM_API_ID:-}" && -n "${TELEGRAM_API_HASH:-}" ]] || { echo 'Configure both Telegram variables in the telegram_api group.' >&2; exit 1; }
-    # Codemagic normally clones recursively. Ensure all pinned dependencies exist.
-    git submodule sync --recursive
-    git submodule update --init --recursive
-    if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
-      git fetch --unshallow
-    fi
-    git rev-parse HEAD
-    df -h .
-    ;;
-  core)
-    python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee ci-logs/preflight.log
-    ;;
-  native)
+# Only the device build uses this cache; simulator actions stay in the ephemeral root.
+export BAZEL_DISK_CACHE="$HOME/.sg-business-disk-cache-v1"
+
+if [[ "${CM_BRANCH:-}" != upgrade/business-suite ]]; then
+  echo 'Select the upgrade/business-suite branch.' >&2
+  exit 1
+fi
+
+configure_native() {
     # Preserve the repository's existing QA build configuration. Never publish.
     python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
     umask 077
@@ -54,6 +35,64 @@ p = Path('build-system/ci-configuration.json')
 p.write_text(json.dumps(config), encoding='utf-8')
 p.chmod(0o600)
 PY
+}
+
+device_build() {
+  case "${BUILD_CONFIG:-debug_arm64}" in debug_arm64|release_arm64) ;; *) echo 'Unsupported build configuration.' >&2; return 1;; esac
+  export APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
+  export BUILD_NUMBER="$(( $(git rev-list --count HEAD) + $(cat build_number_offset) ))"
+  mkdir -p "$BAZEL_DISK_CACHE"
+  # Only modify the isolated CI checkout. Bazel 9.2 performs disk cache GC when idle.
+  printf '\nbuild --experimental_disk_cache_gc_max_size=2200M\nbuild --experimental_disk_cache_gc_idle_delay=0s\n' >> .bazelrc
+  python3 -u build-system/Make/Make.py \
+    --bazelUserRoot="$BAZEL_USER_ROOT" --cacheDir="$BAZEL_DISK_CACHE" build \
+    --configurationPath=build-system/ci-configuration.json \
+    --codesigningInformationPath=build-system/fake-codesigning \
+    --configuration="${BUILD_CONFIG:-debug_arm64}" \
+    --buildNumber="$BUILD_NUMBER" "$@"
+}
+
+device_cleanup() {
+  status=$?
+  trap - EXIT
+  cp "$device_rc_backup" .bazelrc || status=1
+  rm -f "$device_rc_backup" build-system/ci-configuration.json
+  if [[ -d "$BAZEL_DISK_CACHE" ]]; then du -sh "$BAZEL_DISK_CACHE" || true; fi
+  exit "$status"
+}
+
+device_prepare() {
+  device_rc_backup="$(mktemp)"
+  cp .bazelrc "$device_rc_backup"
+  trap device_cleanup EXIT
+}
+
+case "${1:-}" in
+  prepare)
+    [[ "$(uname -m)" == arm64 ]] || { echo 'Apple Silicon required.' >&2; exit 1; }
+    required_xcode="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
+    installed_xcode="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
+    [[ "$installed_xcode" == "$required_xcode" ]] || { echo "Xcode $required_xcode required; found $installed_xcode." >&2; exit 1; }
+    xcode-select -p
+    xcodebuild -version
+    xcrun simctl list runtimes available
+    xcrun simctl list devicetypes
+    [[ -n "${TELEGRAM_API_ID:-}" && -n "${TELEGRAM_API_HASH:-}" ]] || { echo 'Configure both Telegram variables in the telegram_api group.' >&2; exit 1; }
+    # Codemagic normally clones recursively. Ensure all pinned dependencies exist.
+    git submodule sync --recursive
+    git submodule update --init --recursive
+    if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+      git fetch --unshallow
+    fi
+    git rev-parse HEAD
+    df -h .
+    ;;
+  core)
+    python3 build-system/Make/PostboxImportCheck.py . 2>&1 | tee ci-logs/postbox.log
+    python3 Swiftgram/SGToolsCore/verify-local.py 2>&1 | tee ci-logs/preflight.log
+    ;;
+  native)
+    configure_native
     rc_backup="$(mktemp)"
     cp .bazelrc "$rc_backup"
     sim_id=''
@@ -85,19 +124,17 @@ PY
       --codesigningInformationPath=build-system/fake-codesigning \
       --target=//Swiftgram/SGToolsCore:SGToolsCoreTests 2>&1 | tee ci-logs/test.log
     ;;
+  compile)
+    device_prepare
+    configure_native
+    # ios_framework applies the correct iOS transition; a bare Swift target may
+    # otherwise compile for the host. No IPA or simulator boot in this mode.
+    device_build --target=//Telegram:TelegramUIFramework --continueOnError 2>&1 | tee ci-logs/compile.log
+    ;;
   ipa)
-    trap 'rm -f build-system/ci-configuration.json' EXIT
+    device_prepare
     [[ -f build-system/ci-configuration.json ]] || { echo 'Native test configuration missing.' >&2; exit 1; }
-    case "${BUILD_CONFIG:-debug_arm64}" in debug_arm64|release_arm64) ;; *) echo 'Unsupported build configuration.' >&2; exit 1;; esac
-    export APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
-    export BUILD_NUMBER="$(( $(git rev-list --count HEAD) + $(cat build_number_offset) ))"
-    python3 -u build-system/Make/Make.py \
-      --bazelUserRoot="$BAZEL_USER_ROOT" build \
-      --configurationPath=build-system/ci-configuration.json \
-      --codesigningInformationPath=build-system/fake-codesigning \
-      --configuration="${BUILD_CONFIG:-debug_arm64}" \
-      --buildNumber="$BUILD_NUMBER" \
-      --outputBuildArtifactsPath=build/artifacts 2>&1 | tee ci-logs/build.log
+    device_build --outputBuildArtifactsPath=build/artifacts 2>&1 | tee ci-logs/build.log
     test -s build/artifacts/Swiftgram.ipa
     python3 ci/verify-ipa-icons.py build/artifacts/Swiftgram.ipa 2>&1 | tee ci-logs/icons.log
     if [[ -d build/artifacts/DSYMs && -n "$(ls -A build/artifacts/DSYMs)" ]]; then
@@ -105,5 +142,5 @@ PY
     fi
     ls -lh build/artifacts/Swiftgram.ipa
     ;;
-  *) echo 'Usage: prepare|core|native|ipa' >&2; exit 2;;
+  *) echo 'Usage: prepare|core|native|compile|ipa' >&2; exit 2;;
 esac
