@@ -498,9 +498,9 @@
 
 "BusinessTools.PublishSingleDestination" = "Nhập username một nhóm/kênh";
 "BusinessTools.PublishMembershipRequired" = "Chọn nhóm hoặc kênh bạn đang tham gia.";
-"BusinessTools.PublishNativeReview" = "Mở Telegram để chọn media, tạo bình chọn hoặc soạn bài. Văn bản cục bộ không tự chuyển; Telegram xác minh quyền đăng. Kiểm tra trước khi gửi.";
+"BusinessTools.PublishNativeReview" = "Chọn nhóm/kênh và xác nhận chuyển văn bản hoặc chỉ mở hội thoại. Media, bình chọn, lịch gửi và quyền đăng do Telegram xử lý; kiểm tra trước khi gửi.";
 "BusinessTools.PublishOpenNative" = "Mở trình soạn Telegram";
-"BusinessTools.PublishLocalText" = "Văn bản ghi chú cục bộ; không tự gửi";
+"BusinessTools.PublishLocalText" = "Văn bản chuyển sang trình soạn sau khi xác nhận";
 
 /* Vietnamese settings and Pro translations */
 "Settings.Tabs.SearchButton" = "Nút tìm kiếm";
@@ -797,3 +797,5 @@
 "BusinessTools.StoryCaptionCopied" = "Đã sao chép chú thích. Dán vào trình sửa Story gốc.";
 "BusinessTools.StoryMediaImporting" = "Đang nhập ảnh/video Story…";
 "BusinessTools.StoryMediaCount" = "Media Story";
+
+"BusinessTools.ContentUpdateTemplate" = "Cập nhật mẫu đang chọn";
