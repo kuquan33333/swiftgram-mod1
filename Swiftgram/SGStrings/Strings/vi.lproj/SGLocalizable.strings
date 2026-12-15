@@ -799,3 +799,19 @@
 "BusinessTools.StoryMediaCount" = "Media Story";
 
 "BusinessTools.ContentUpdateTemplate" = "Cập nhật mẫu đang chọn";
+
+"BusinessTools.GroupRoster" = "Nhóm/kênh trong danh sách chat";
+"BusinessTools.GroupRosterScope" = "Danh sách từ chat chính và lưu trữ cục bộ; tối đa 200 hội thoại mỗi khu vực. Không phải toàn bộ nhóm trên Telegram.";
+"BusinessTools.GroupRosterMore" = "Còn hội thoại ngoài phạm vi đã tải.";
+"BusinessTools.GroupRosterEmpty" = "Không có nhóm/kênh phù hợp trong phạm vi đã tải.";
+"BusinessTools.GroupRosterAdminOnly" = "Chỉ nhóm/kênh đang quản trị";
+"BusinessTools.GroupRosterAll" = "Tất cả nhóm/kênh đã tải";
+"BusinessTools.GroupAdmin" = "Quản trị";
+"BusinessTools.GroupMember" = "Thành viên";
+"BusinessTools.GroupCachedCount" = "Số thành viên trong dữ liệu Telegram cục bộ";
+"BusinessTools.GroupCachedUnknown" = "Chưa có số liệu thành viên. Mở thông tin nhóm/kênh để xem.";
+"BusinessTools.GroupReviewAction" = "Xác nhận thao tác";
+"BusinessTools.GroupNativeJoin" = "Mở hội thoại để tham gia/rời nhóm trong Telegram";
+"BusinessTools.GroupOperationUnknown" = "Đã dừng theo dõi yêu cầu. Kiểm tra kết quả trong Telegram trước khi thử lại.";
+"BusinessTools.GroupCopyInvite" = "Sao chép link mời vừa tạo";
+"BusinessTools.GroupInviteCopied" = "Đã sao chép link mời.";
