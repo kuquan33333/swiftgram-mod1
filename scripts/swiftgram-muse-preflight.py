@@ -308,7 +308,7 @@ def check_codemagic(yaml_text, warnings):
             errors.append("codemagic.yaml: environment.xcode phải ghim 27.1 khớp versions.json "
                           "(không ghim sẽ nhận ảnh máy mặc định, có thể thiếu Xcode 27.1)")
         if "telegram" not in (env.get("groups") or []):
-            errors.append("codemagic.yaml: environment.groups thiếu nhóm 'telegram' (nơi chứa TELEGRAM_API_ID/HASH)")
+            errors.append("codemagic.yaml: environment.groups thiếu nhóm 'telegram_api' (nơi chứa TELEGRAM_API_ID/HASH)")
         if not (env.get("vars") or {}).get("BUILD_CONFIG"):
             errors.append("codemagic.yaml: environment.vars thiếu BUILD_CONFIG")
         events = ((wf.get("triggering") or {}).get("events")) or []
