@@ -850,3 +850,9 @@
 "BusinessTools.InboxOverviewSwitchNote" = "Sau khi chuyển, mở Công cụ → Hộp thư để xử lý hội thoại của tài khoản đã chọn.";
 "BusinessTools.InboxOverviewSwitchAction" = "Chuyển tài khoản";
 "BusinessTools.InboxOverviewClose" = "Đóng tổng quan";
+
+"Settings.AppIcon.Unsupported" = "Bản ứng dụng đang cài không được iOS hỗ trợ đổi icon. Kiểm tra gói IPA và cách ký/cài đặt ứng dụng.";
+"Settings.AppIcon.Inactive" = "Ứng dụng chưa ở trạng thái hoạt động. Quay lại ứng dụng và thử lại.";
+"Settings.AppIcon.MissingDeclaration" = "Icon này không có khai báo hợp lệ trong gói ứng dụng đã cài. Cần kiểm tra IPA.";
+"Settings.AppIcon.SystemError" = "iOS từ chối đổi biểu tượng. Mã lỗi kỹ thuật";
+"Settings.AppIcon.ReadbackMismatch" = "iOS chưa xác nhận biểu tượng mới. Kiểm tra màn hình chính trước khi thử lại.";
