@@ -111,6 +111,9 @@ final class SGBusinessToolsController: ViewController {
     private let taskReviewNext = UIButton(type: .system)
     private let taskReviewPrevious = UIButton(type: .system)
     private let taskSelection = UIButton(type: .system)
+    private let taskDetail = UILabel()
+    private let taskDetailExport = UIButton(type: .system)
+    private var taskDetailExportRequest: UUID?
     private let taskFilter = UIButton(type: .system)
     private var taskJobs: [ToolsJob] = []
     private var selectedTask: ToolsJob?
@@ -665,6 +668,10 @@ final class SGBusinessToolsController: ViewController {
         self.taskReviewNext.titleLabel?.adjustsFontForContentSizeCategory = true
         self.taskReviewNext.addTarget(self, action: #selector(nextTaskReviewPage), for: .touchUpInside)
         self.taskReviewPrevious.addTarget(self, action: #selector(previousTaskReviewPage), for: .touchUpInside)
+        self.taskDetail.numberOfLines = 0
+        self.taskDetail.font = .preferredFont(forTextStyle: .footnote)
+        self.taskDetail.adjustsFontForContentSizeCategory = true
+        self.taskDetailExport.addTarget(self, action: #selector(exportSelectedTaskReport), for: .touchUpInside)
         self.taskSelection.showsMenuAsPrimaryAction = true
         self.taskFilter.showsMenuAsPrimaryAction = true
         self.taskReviewNext.isHidden = true
@@ -3301,6 +3308,9 @@ final class SGBusinessToolsController: ViewController {
 
     private func clearTaskReview() {
         self.taskReviewRequest = nil
+        self.taskDetailExportRequest = nil
+        self.taskDetail.text = nil
+        self.taskDetail.isHidden = true
         self.taskReviewPage = 0
         self.taskJobs.removeAll()
         self.selectedTask = nil
@@ -3322,7 +3332,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     private func updateTaskControls() {
-        let enabled = self.moduleEnabled(.task) && self.taskReviewRequest == nil
+        let enabled = self.moduleEnabled(.task) && self.taskReviewRequest == nil && self.taskDetailExportRequest == nil
         let theme = self.presentationData.theme
         for button in [self.taskSelection, self.taskFilter, self.taskReviewPrevious, self.taskReviewNext] {
             button.tintColor = theme.list.itemAccentColor
@@ -3335,6 +3345,65 @@ final class SGBusinessToolsController: ViewController {
         self.taskPause.isEnabled = enabled && (state == .queued || state == .scheduled || state == .running)
         self.taskCancel.isEnabled = enabled && (state == .queued || state == .scheduled || state == .running || state == .paused)
         self.taskRefresh.isEnabled = enabled
+        self.taskDetailExport.setTitle(self.text("TaskReportExport"), for: .normal)
+        self.taskDetailExport.tintColor = theme.list.itemAccentColor
+        self.taskDetailExport.isEnabled = enabled && self.selectedTask != nil
+        self.taskDetail.textColor = theme.list.itemSecondaryTextColor
+        if self.moduleEnabled(.task), let job = self.selectedTask {
+            let report = Self.taskReport(job)
+            self.taskDetail.text = self.taskTitle(job) + "\n" + self.text("TaskReportLocalEnqueue") + ": " + String(report.count(evidence: .localEnqueue))
+                + "\n" + self.text("TaskReportUnverified") + ": " + String(report.count(evidence: .recordedUnverified))
+                + "\n" + self.text("TaskReportNoEvidence") + ": " + String(report.count(evidence: .none))
+                + "\n" + self.text("TaskReportDisclaimer")
+        } else { self.taskDetail.text = nil }
+        self.taskDetail.isHidden = self.taskDetail.text == nil
+    }
+
+    private static func taskReport(_ job: ToolsJob) -> TaskReviewReport {
+        TaskReviewReport(rows: job.items.map {
+            TaskReviewRow(state: $0.state, attempt: $0.attempt, receipt: $0.remoteReceipt, errorRecorded: !($0.lastError ?? "").isEmpty)
+        })
+    }
+
+    @objc private func exportSelectedTaskReport() {
+        guard self.moduleEnabled(.task), self.taskReviewRequest == nil, self.taskDetailExportRequest == nil,
+              let reviewed = self.selectedTask, reviewed.accountID == self.accountID,
+              let ledger = try? self.ledger(), let flags = try? self.flagsStore() else { return }
+        let request = UUID(), accountID = self.accountID, gate = self.accountGate
+        self.taskDetailExportRequest = request
+        self.updateTaskControls()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.task) else { throw ToolsStoreError.authorizationRequired }
+                    guard let job = try ledger.jobs().first(where: { $0.id == reviewed.id }),
+                          job.revision == reviewed.revision else { throw ToolsStoreError.invalid }
+                    return try PrivateExportFile.create(Data(Self.taskReport(job).csv().utf8), fileExtension: "csv")
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.taskDetailExportRequest == request,
+                      self.moduleEnabled(.task), self.selectedTask?.id == reviewed.id,
+                      self.selectedTask?.revision == reviewed.revision,
+                      let index = self.selectedModule, self.screens.indices.contains(index),
+                      self.screens[index].module == .task, self.isNodeLoaded,
+                      self.displayNode.view.window != nil else {
+                    if case let .success(url) = result { try? PrivateExportFile.remove(url) }
+                    if let self, self.taskDetailExportRequest == request { self.taskDetailExportRequest = nil; self.updateTaskControls() }
+                    return
+                }
+                self.taskDetailExportRequest = nil
+                self.updateTaskControls()
+                switch result {
+                case let .success(url):
+                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
+                    self.presentNativeShare(share)
+                case .failure:
+                    self.refreshTaskCenter(notice: self.text("TaskChanged"))
+                }
+            }
+        }
     }
 
     @objc private func nextTaskReviewPage() {
@@ -3402,7 +3471,7 @@ final class SGBusinessToolsController: ViewController {
         for job in jobs {
             let uncertain = job.state == .unknown || job.items.contains(where: { $0.state == .unknown })
             let recorded = job.items.filter { $0.state == .succeeded }.count
-            let missingReceipt = job.items.filter { $0.state == .succeeded && ($0.remoteReceipt?.isEmpty ?? true) }.count
+            let missingReceipt = job.items.filter { $0.state == .succeeded && TaskReceiptEvidence(receipt: $0.remoteReceipt) != .recordedUnverified }.count
             lines.append(self.taskTitle(job) + "\n" + self.text("TaskReviewItems") + ": " + String(job.items.count)
                 + " · " + self.text("TaskReviewRecorded") + ": " + String(recorded)
                 + " · " + self.text("TaskReviewNoReceipt") + ": " + String(missingReceipt)
@@ -4792,7 +4861,7 @@ final class SGBusinessToolsController: ViewController {
             [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentUpdateTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentPrevious, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishChooseChat, self.contentUseDraft, self.publishText, self.publishButton, self.publishStatus],
             [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyPickMedia, self.storyMediaCount, self.storyClearMedia, self.storyCopyCaption, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyPrevious, self.storyNext, self.storyOpen, self.storyChannelOpen, self.storyStatus],
             [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
-            [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
+            [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskDetail, self.taskDetailExport, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
             [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume, self.ruleActivity],
