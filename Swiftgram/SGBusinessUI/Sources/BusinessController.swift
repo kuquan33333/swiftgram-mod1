@@ -34,7 +34,6 @@ public func sgBusinessSuiteController(
         manageSafeArea: true,
         content: {
             SGBusinessSuiteRootView(data: data, actions: actions, wrapperController: legacyController)
-                .accentColor(Color(theme.list.itemAccentColor))
         }
     )
     let controller = UIHostingController(rootView: swiftUIView, ignoreSafeArea: true)

@@ -401,7 +401,7 @@ public struct SGFanpageConnectionView: View {
     }
 
     public var body: some View {
-        List {
+        Form {
             Section("Trạng thái") {
                 HStack {
                     Image(systemName: stateIcon)
@@ -427,14 +427,14 @@ public struct SGFanpageConnectionView: View {
             Section("Máy chủ relay") {
                 TextField("Địa chỉ relay https://…", text: $relayURL)
                     .keyboardType(.URL)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
                 TextField("Meta App ID", text: $appID)
                     .keyboardType(.numberPad)
-                    .autocapitalization(.none)
+                    .textInputAutocapitalization(.never)
                 SecureField(summary.hasRelayAPIKey ? "Khoá relay đã lưu — nhập để đổi" : "Khoá relay (RELAY_API_KEY)", text: $relayAPIKey)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
                 Text("Relay giữ App Secret, nhận webhook Meta và gửi thông báo về máy. Khoá relay bắt buộc từ 32 ký tự, cất trong Keychain; thiếu khoá relay sẽ từ chối mọi yêu cầu của app.")
                     .font(.caption)
                     .foregroundColor(.secondary)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Báo cáo thành phần IPA và rút gọn an toàn: bỏ extension không cần cho chat/thông báo,
+"""Báo cáo thành phần IPA và rút gọn an toàn: bỏ Watch app + extension không cần cho chat/thông báo,
 locale ngoài vi/en. Giữ NotificationService/Content. Không strip binary (tránh hỏng ký)."""
 import os, sys, zipfile, collections
 
@@ -9,6 +9,11 @@ drop_ext = ("Watch", "Widget", "Share", "BroadcastUpload", "SiriIntents", "Inten
 keep_locale = ("vi.lproj", "en.lproj", "Base.lproj")
 
 def keep(name):
+    # Watch app nằm ở Payload/<App>.app/Watch/... (không phải PlugIns):
+    # phải bỏ cả bundle này, không chỉ extension trong PlugIns.
+    parts = name.split("/")
+    if len(parts) >= 3 and parts[0] == "Payload" and parts[1].endswith(".app") and parts[2] == "Watch":
+        return False
     if "/PlugIns/" in name and any(e in name for e in drop_ext):
         return False
     if ".lproj/" in name and not any(k in name for k in keep_locale):

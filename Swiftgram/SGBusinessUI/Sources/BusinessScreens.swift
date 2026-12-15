@@ -804,7 +804,7 @@ public struct SGAutomationView: View {
     }
 
     public var body: some View {
-        List {
+        Form {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(
@@ -858,17 +858,17 @@ public struct SGAutomationView: View {
                 if provider == .custom {
                     TextField("Địa chỉ API https://…", text: $endpoint)
                         .keyboardType(.URL)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                     if let warning = SGAIHTTPRequestBuilder.endpointWarning(config: currentConfig()) {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                     }
                 }
                 SecureField("API key", text: $apiKey)
-                    .autocapitalization(.none)
+                    .textInputAutocapitalization(.never)
                 if availableModels.isEmpty {
                     TextField("Model, để trống để tự nhận", text: $model)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                 } else {
                     Picker("Model", selection: $model) {
                         ForEach(availableModels, id: \.self) { item in
@@ -1493,19 +1493,19 @@ struct SGProxyFormView: View {
                     }
                     TextField("Máy chủ, ví dụ: 1.2.3.4", text: $host)
                         .keyboardType(.URL)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                     TextField("Cổng, ví dụ: 1080", text: $port)
                         .keyboardType(.numberPad)
                     TextField("Quốc gia, ví dụ: VN", text: $countryCode)
-                        .autocapitalization(.allCharacters)
+                        .textInputAutocapitalization(.characters)
                 }
                 Section("Đăng nhập proxy") {
                     TextField("Tên đăng nhập (nếu có)", text: $username)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                     SecureField(
                         proxy?.hasPassword == true ? "Mật khẩu mới, để trống để giữ cũ" : "Mật khẩu (nếu có)",
                         text: $password)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                     Text("Mật khẩu chỉ cất trong Keychain của máy, không lưu cùng hồ sơ proxy.")
                         .font(.caption).foregroundColor(.secondary)
                 }

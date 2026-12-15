@@ -201,6 +201,23 @@ def check(root):
                     f"API iOS {ver} '{api}' trong {name}/{rel} nhưng deployment target là iOS {min_ios:g} "
                     f"và file không có availability guard (lỗi điều hướng iOS17/iOS16 cũ)")
 
+    # 5b) API SwiftUI đã deprecated: build warnings-as-errors sẽ chết ở typecheck.
+    # Chỉ bắt dạng modifier .accentColor( — Color.accentColor không dính.
+    for name in MUSE_MODULES:
+        if name not in modules:
+            continue
+        for rel, text in modules[name]["files"].items():
+            if rel.startswith("Tests/"):
+                continue
+            clean = strip_comments_and_strings(text)
+            for pat, repl in ((r"\.autocapitalization\(", ".textInputAutocapitalization(...)"),
+                              (r"\.disableAutocorrection\(", ".autocorrectionDisabled(...)"),
+                              (r"\.accentColor\(", ".tint(...)")):
+                if re.search(pat, clean):
+                    errors.append(
+                        f"API deprecated '{pat[2:-2]}' trong {name}/{rel} — thay bằng {repl} "
+                        f"(iOS 15, warnings-as-errors)")
+
     # 6) Bí mật ghi cứng + dấu vết merge conflict
     for name, mod in modules.items():
         for rel, text in mod["files"].items():
@@ -242,6 +259,9 @@ def check(root):
         errors += check_codemagic(yaml_text, warnings)
         if re.search(r'api_(?:id|hash)"?\s*:\s*"?[0-9a-fA-F]{8,}', yaml_text):
             errors.append("codemagic.yaml ghi cứng api_id/api_hash — phải dùng $TELEGRAM_API_ID/$TELEGRAM_API_HASH từ env")
+
+    if not (root / "scripts" / "slim-ipa.py").exists():
+        errors.append("Thiếu scripts/slim-ipa.py — bước rút gọn IPA trong codemagic.yaml sẽ chết sau build dài")
 
     # 9) Path thuộc repo gốc: có thì kiểm, không có (staging) thì ghi rõ
     for rel in ("versions.json", "build_number_offset",
@@ -320,6 +340,8 @@ def check_codemagic(yaml_text, warnings):
         artifacts = [str(a) for a in (wf.get("artifacts") or [])]
         if not any(a.endswith("build/artifacts/Swiftgram.ipa") for a in artifacts):
             errors.append("codemagic.yaml: artifacts thiếu …/build/artifacts/Swiftgram.ipa (khớp --outputBuildArtifactsPath)")
+        if not any(a.endswith("build/artifacts/Swiftgram-slim.ipa") for a in artifacts):
+            errors.append("codemagic.yaml: artifacts thiếu …/build/artifacts/Swiftgram-slim.ipa (IPA rút gọn để cài ESign)")
         if not any(a.endswith("build.log") for a in artifacts):
             errors.append("codemagic.yaml: artifacts thiếu build.log (cần log để sửa đúng lớp lỗi)")
         if not wf.get("instance_type"):
@@ -354,10 +376,19 @@ def check_codemagic(yaml_text, warnings):
         ("--outputBuildArtifactsPath", "đường dẫn artifact IPA rõ ràng"),
         ("test -f build/artifacts/Swiftgram.ipa", "fail rõ nếu không ra IPA"),
         ("build_number_offset", "đọc build_number_offset của repo gốc"),
+        ("xcodebuild -downloadComponent MetalToolchain", "tải Metal Toolchain tách riêng của Xcode 27 trước build"),
+        ("metal --version", "fail-fast nếu Metal Toolchain chưa sẵn sàng"),
+        ("/usr/local/bin/ccache", "shim ccache cho genrule td (PATH hẹp, lỗi build ecd2404)"),
+        ("/usr/local/bin/sysctl", "shim sysctl cho genrule td (PATH hẹp, lỗi build ecd2404)"),
+        ("scripts/slim-ipa.py", "chạy bước rút gọn IPA sau build"),
+        ("Swiftgram-slim.ipa", "liệt kê IPA rút gọn trong artifacts"),
+        ("CFBundleIcons~iphone", "cổng biểu tượng gộp cả khoá CFBundleIcons~iphone, không chỉ CFBundleIcons"),
     ]
     for needle, why in required:
         if needle not in yaml_text:
             errors.append(f"codemagic.yaml thiếu '{needle}' — cần để {why}")
+    if re.search(r"slim-ipa\.py[^\n]*\|\|\s*true", yaml_text):
+        errors.append("codemagic.yaml: bước slim-ipa.py còn '|| true' nuốt lỗi — slim hỏng sẽ lặng lẽ mất IPA rút gọn")
     if yaml_text.count("exit 1") < 3:
         errors.append("codemagic.yaml: các cổng fail-fast (secrets/Xcode/nhánh) phải exit 1 rõ ràng, không chạy tiếp build dài")
     return errors
@@ -407,6 +438,14 @@ def self_test(root):
         p = dst / "Swiftgram/SGZaloWeb/Extra.swift"
         p.write_text("import Foundation\npublic struct SGExtraOutsideSources {}\n")
 
+    def mutate_no_metal(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace("xcodebuild -downloadComponent MetalToolchain", "echo bo qua metal"))
+
+    def mutate_deprecated_api(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + '\nlet sgDeprecatedProbe = Text("").autocapitalization(.none)\n')
+
     cases = [
         ("bản sạch phải PASS", mutate_clean, 0, "PREFLIGHT OK"),
         ("trùng khai báo cùng module phải FAIL", mutate_dup, 1, "Trùng khai báo SGPlatform"),
@@ -414,6 +453,8 @@ def self_test(root):
         ("YAML sai phải FAIL", mutate_bad_yaml, 1, "không parse được"),
         ("thiếu tham chiếu env TELEGRAM_API_HASH phải FAIL", mutate_missing_env, 1, "TELEGRAM_API_HASH"),
         ("file Swift ngoài glob phải FAIL", mutate_glob_gap, 1, "ngoài Sources/Tests"),
+        ("thiếu bước Metal Toolchain phải FAIL", mutate_no_metal, 1, "MetalToolchain"),
+        ("API deprecated autocapitalization phải FAIL", mutate_deprecated_api, 1, "API deprecated"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="sg-preflight-selftest-") as tmp:
@@ -422,6 +463,8 @@ def self_test(root):
             (dst / "scripts").mkdir(parents=True)
             shutil.copytree(root / "Swiftgram", dst / "Swiftgram")
             shutil.copy2(root / "codemagic.yaml", dst / "codemagic.yaml")
+            if (root / "scripts/slim-ipa.py").exists():
+                shutil.copy2(root / "scripts/slim-ipa.py", dst / "scripts/slim-ipa.py")
             shutil.copy2(pathlib.Path(__file__).resolve(), dst / "scripts/swiftgram-muse-preflight.py")
             mutate(dst)
             proc = subprocess.run(
