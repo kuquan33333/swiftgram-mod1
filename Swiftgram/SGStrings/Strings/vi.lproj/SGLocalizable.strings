@@ -815,3 +815,7 @@
 "BusinessTools.GroupOperationUnknown" = "Đã dừng theo dõi yêu cầu. Kiểm tra kết quả trong Telegram trước khi thử lại.";
 "BusinessTools.GroupCopyInvite" = "Sao chép link mời vừa tạo";
 "BusinessTools.GroupInviteCopied" = "Đã sao chép link mời.";
+
+"BusinessTools.InboxOpenCRM" = "Mở hồ sơ CRM";
+"BusinessTools.InboxCRMOff" = "Bật CRM để mở hồ sơ khách hàng.";
+"BusinessTools.InboxCRMStale" = "Liên kết khách hàng đã thay đổi hoặc hồ sơ không còn tồn tại. Đồng bộ lại CRM.";
