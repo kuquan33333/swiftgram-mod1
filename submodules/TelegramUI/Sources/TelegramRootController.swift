@@ -348,10 +348,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     /// No media or privacy setting is silently transferred or uploaded.
     private func makeBusinessToolsController() -> SGBusinessToolsController {
         let tools = SGBusinessToolsController(context: self.context)
-        tools.openNativeStory = { [weak self, weak tools] in
+        tools.openNativeStory = { [weak self, weak tools] peerID in
             guard let self, let tools, self.businessToolsController === tools,
                   tools.moduleEnabled(.story) else { return false }
-            guard let transition = self.openStoryCamera(mode: .photo, customTarget: .myStories,
+            let target: Stories.PendingTarget = peerID.map { .peer($0) } ?? .myStories
+            guard let transition = self.openStoryCamera(mode: .photo, customTarget: target,
                                                         resumeLiveStream: false, transitionIn: nil,
                                                         transitionedIn: {}, transitionOut: { _, _ in nil }) else { return false }
             transition.animateIn()
