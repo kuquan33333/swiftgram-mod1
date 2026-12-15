@@ -2107,6 +2107,12 @@ final class SGBusinessToolsController: ViewController {
             self.flags.enabledModules.remove(module)
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
+            if module == .proxy {
+                self.pendingProxies.removeAll()
+                self.pendingProxySummary = nil
+                self.proxyTestResults.removeAll()
+                self.proxyStatusKey = nil
+            }
             if module == .content { self.mediaSelectionID = nil; self.clearPublishLookup(); self.publishStatus.text = nil }
             if module == .crm {
                 self.closeCRM()
@@ -2129,6 +2135,10 @@ final class SGBusinessToolsController: ViewController {
         self.closeCRM()
         self.pendingImport.removeAll()
         self.pendingRestore = nil
+        self.pendingProxies.removeAll()
+        self.pendingProxySummary = nil
+        self.proxyTestResults.removeAll()
+        self.proxyStatusKey = nil
         self.clearTaskReview()
     }
     @objc private func activateKillSwitch() {
@@ -2264,7 +2274,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupHeading.textColor = theme.list.itemPrimaryTextColor
         self.groupSearch.placeholder = self.text("GroupSearch")
         self.groupSearch.textColor = theme.list.itemPrimaryTextColor
-        self.groupSearch.isEnabled = self.toolsActive
+        self.groupSearch.isEnabled = self.moduleEnabled(.group)
         self.groupStatus.textColor = theme.list.itemSecondaryTextColor
         self.groupStatus.isHidden = self.groupStatus.text == nil
         for (button, key) in [(self.groupCheck, "GroupCheck"), (self.groupManaged, "GroupStoryChannels"), (self.groupOpenRequests, "GroupOpenRequests"), (self.groupOpenInfo, "GroupOpenInfo")] {
@@ -2334,7 +2344,7 @@ final class SGBusinessToolsController: ViewController {
         self.automationStatus.isHidden = self.automationStatus.text == nil
         self.automationCreate.tintColor = theme.list.itemAccentColor
         self.automationCreate.setTitle(self.text("AutomationCreate"), for: .normal)
-        self.automationCreate.isEnabled = self.toolsActive
+        self.automationCreate.isEnabled = self.moduleEnabled(.automation)
         self.flagsHeading.text = self.text("Flags")
         self.flagsHeading.textColor = theme.list.itemPrimaryTextColor
         self.flagsStatus.textColor = theme.list.itemSecondaryTextColor
@@ -2457,15 +2467,15 @@ final class SGBusinessToolsController: ViewController {
         self.accountGroup.placeholder = self.text("AccountGroup")
         for field in [self.accountSearch, self.accountLabel, self.accountGroup] {
             field.textColor = theme.list.itemPrimaryTextColor
-            field.isEnabled = self.toolsActive
+            field.isEnabled = self.moduleEnabled(.account)
         }
         self.saveAccountMeta.tintColor = theme.list.itemAccentColor
         self.saveAccountMeta.setTitle(self.text("SaveAccountMeta"), for: .normal)
-        self.saveAccountMeta.isEnabled = self.toolsActive
+        self.saveAccountMeta.isEnabled = self.moduleEnabled(.account)
         self.testProxy.tintColor = theme.list.itemAccentColor
         self.testProxy.setTitle(self.text("TestProxy"), for: .normal)
         self.testProxy.isHidden = self.pendingProxies.isEmpty
-        self.testProxy.isEnabled = self.toolsActive && !self.proxyBusy && !self.pendingProxies.isEmpty
+        self.testProxy.isEnabled = self.moduleEnabled(.proxy) && !self.proxyBusy && !self.pendingProxies.isEmpty
         self.accountHeading.textColor = theme.list.itemPrimaryTextColor
         for label in [self.backupNote, self.proxyNote, self.proxyStatus] { label.textColor = theme.list.itemSecondaryTextColor }
         self.backupNote.text = self.text("BackupNote")
@@ -2473,11 +2483,12 @@ final class SGBusinessToolsController: ViewController {
         for (button, key) in [(self.accountSettings, "AccountSettings"), (self.backup, "Backup"), (self.security, "Security"), (self.proxy, "Proxy"), (self.importProxy, "ImportProxy"), (self.saveProxy, "SaveProxy")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.toolsActive
+            let isProxy = button === self.proxy || button === self.importProxy || button === self.saveProxy
+            button.isEnabled = self.moduleEnabled(isProxy ? .proxy : .account)
         }
         self.saveProxy.isHidden = self.pendingProxies.isEmpty
-        self.saveProxy.isEnabled = self.toolsActive && !self.proxyBusy && !self.pendingProxies.isEmpty
-        self.importProxy.isEnabled = self.toolsActive && !self.proxyBusy
+        self.saveProxy.isEnabled = self.moduleEnabled(.proxy) && !self.proxyBusy && !self.pendingProxies.isEmpty
+        self.importProxy.isEnabled = self.moduleEnabled(.proxy) && !self.proxyBusy
         if !self.pendingProxies.isEmpty {
             let lines = self.pendingProxies.prefix(10).map { profile in profile.redactedDescription + (self.proxyTestResults[profile.dedupeKey].map { " · " + $0 } ?? "") }
             self.proxyStatus.text = self.text("ProxyPreview") + " (" + String(self.pendingProxies.count) + ")" + (self.pendingProxySummary.map { "\n" + $0 } ?? "") + "\n" + lines.joined(separator: "\n")
@@ -2514,7 +2525,7 @@ final class SGBusinessToolsController: ViewController {
             let meta = self.accountMeta[id]
             let metaText = [meta?.label ?? "", meta?.group ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
             button.setTitle(name + " · " + environment + (metaText.isEmpty ? "" : " · " + metaText) + (id == self.primaryID ? " · " + self.text("CurrentAccount") : ""), for: .normal)
-            button.isEnabled = self.toolsActive && ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: ids, enabled: true)
+            button.isEnabled = self.moduleEnabled(.account) && ToolsAccountRoster.canSwitch(to: id, current: self.primaryID, available: ids, enabled: true)
             button.addAction(UIAction { [weak self] _ in self?.switchAccount(id) }, for: .touchUpInside)
             self.accountRows.addArrangedSubview(button)
         }
@@ -2947,6 +2958,7 @@ final class SGBusinessToolsController: ViewController {
         self.moduleKill.accessibilityLabel = self.text("KillSwitch")
         self.analyticsRefresh.tintColor = accent
         self.analyticsRefresh.setTitle(self.text("Refresh"), for: .normal)
+        self.taskExport.isEnabled = self.moduleEnabled(.analytics) || self.moduleEnabled(.task)
         self.modulePage.backgroundColor = theme.list.plainBackgroundColor
         if let index = self.selectedModule, self.screens.indices.contains(index) {
             let screen = self.screens[index]
@@ -3252,18 +3264,18 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func openProxy() {
-        guard self.moduleEnabled(.account) else { return }
+        guard self.moduleEnabled(.proxy) else { return }
         self.push(self.context.sharedContext.makeProxySettingsController(context: self.context))
     }
 
     @objc private func pickProxy() {
-        guard self.moduleEnabled(.account), !self.proxyBusy else { return }
+        guard self.moduleEnabled(.proxy), !self.proxyBusy else { return }
         self.pendingProxies = []
         self.pendingProxySummary = nil
         self.proxyStatusKey = nil
         self.updateAccountTools()
         let picker = legacyICloudFilePicker(theme: self.presentationData.theme, documentTypes: ["public.plain-text", "public.comma-separated-values-text"], completion: { [weak self] urls in
-            guard let self, self.moduleEnabled(.account), let url = urls.first else { return }
+            guard let self, self.moduleEnabled(.proxy), let url = urls.first else { return }
             self.proxyBusy = true
             self.proxyStatusKey = "ProxyReading"
             self.updateAccountTools()
@@ -3282,7 +3294,7 @@ final class SGBusinessToolsController: ViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.proxyBusy = false
-                    if let preview, self.toolsActive, !preview.profiles.isEmpty {
+                    if let preview, self.moduleEnabled(.proxy), !preview.profiles.isEmpty {
                         self.pendingProxies = preview.profiles
                         self.pendingProxySummary = self.text("ProxyDuplicates") + ": " + String(preview.duplicateRows.count) + " · " + self.text("ProxyInvalidRows") + ": " + String(preview.invalidRows.count)
                         self.proxyStatusKey = nil
@@ -3299,7 +3311,7 @@ final class SGBusinessToolsController: ViewController {
     }
 
     @objc private func confirmProxy() {
-        guard self.toolsActive, !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
+        guard self.moduleEnabled(.proxy), !self.proxyBusy, !self.pendingProxies.isEmpty else { return }
         let profiles = self.pendingProxies
         self.pendingProxies = []
         self.pendingProxySummary = nil
