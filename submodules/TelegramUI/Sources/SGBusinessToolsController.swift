@@ -116,7 +116,10 @@ final class SGBusinessToolsController: ViewController {
     private var taskDetailExportRequest: UUID?
     private let taskFilter = UIButton(type: .system)
     private var taskJobs: [ToolsJob] = []
-    private var selectedTask: ToolsJob?
+    private var selectedTask: ToolsJob? {
+        didSet { self.selectedTaskReport = self.selectedTask.map { Self.taskReport($0) } }
+    }
+    private var selectedTaskReport: TaskReviewReport?
     private var taskFilterState: ToolsState?
     private var taskReviewPage = 0
     private var taskReviewRequest: UUID?
@@ -1029,6 +1032,7 @@ final class SGBusinessToolsController: ViewController {
         self.clearInboxOverview()
         self.clearPublishLookup()
         self.clearStoryTargetLookup()
+        self.taskDetailExportRequest = nil
         self.analyticsRequest = nil
         self.analyticsStatus.text = nil
     }
@@ -3349,9 +3353,10 @@ final class SGBusinessToolsController: ViewController {
         self.taskDetailExport.tintColor = theme.list.itemAccentColor
         self.taskDetailExport.isEnabled = enabled && self.selectedTask != nil
         self.taskDetail.textColor = theme.list.itemSecondaryTextColor
-        if self.moduleEnabled(.task), let job = self.selectedTask {
-            let report = Self.taskReport(job)
-            self.taskDetail.text = self.taskTitle(job) + "\n" + self.text("TaskReportLocalEnqueue") + ": " + String(report.count(evidence: .localEnqueue))
+        if self.moduleEnabled(.task), let job = self.selectedTask, let report = self.selectedTaskReport {
+            let states: [ToolsState] = [.succeeded, .failed, .unknown, .cancelled]
+            let breakdown = states.map { self.text("TaskState_" + $0.rawValue) + ": " + String(report.count(state: $0)) }.joined(separator: " · ")
+            self.taskDetail.text = self.taskTitle(job) + "\n" + breakdown + "\n" + self.text("TaskReportLocalEnqueue") + ": " + String(report.count(evidence: .localEnqueue))
                 + "\n" + self.text("TaskReportUnverified") + ": " + String(report.count(evidence: .recordedUnverified))
                 + "\n" + self.text("TaskReportNoEvidence") + ": " + String(report.count(evidence: .none))
                 + "\n" + self.text("TaskReportDisclaimer")
@@ -4897,6 +4902,7 @@ final class SGBusinessToolsController: ViewController {
             self.clearInboxOverview()
             self.clearPublishLookup()
             self.clearStoryTargetLookup()
+            self.taskDetailExportRequest = nil
         }
         self.selectedModule = selected
         self.scroll.isHidden = selected != nil
