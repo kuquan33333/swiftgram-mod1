@@ -944,10 +944,17 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.setTitle(self.crmText("Title"), for: .normal)
     }
 
-    @objc private func toggleCRM() {
+    @objc private func toggleCRM() { self.openCRMPanel() }
+
+    private func openCRMPanel(reviewedLink: (id: UUID, peerID: Int64)? = nil) {
         guard self.moduleEnabled(.crm) else { return }
-        if self.crmPanel != nil { self.closeCRM(); return }
-        let panel = SGCRMPanel(accountID: self.accountID, accountGate: self.accountGate, allowed: { [weak self] in
+        if let panel = self.crmPanel {
+            if let reviewedLink { panel.openReviewedCustomer(id: reviewedLink.id, peerID: reviewedLink.peerID) }
+            else { self.closeCRM() }
+            return
+        }
+        guard let flags = try? self.flagsStore() else { self.crmStatus.text = self.crmText("Error"); self.updateAccountTools(); return }
+        let panel = SGCRMPanel(accountID: self.accountID, accountGate: self.accountGate, flagsStore: flags, allowed: { [weak self] in
             self?.moduleEnabled(.crm) == true
         }, text: { [weak self] key in
             self?.crmText(key) ?? key
@@ -994,7 +1001,8 @@ final class SGBusinessToolsController: ViewController {
         self.crmHost.addArrangedSubview(panel)
         self.crmButton.setTitle(self.crmText("Close"), for: .normal)
         panel.applyColors(primary: self.presentationData.theme.list.itemPrimaryTextColor, accent: self.presentationData.theme.list.itemAccentColor)
-        panel.reload()
+        if let reviewedLink { panel.openReviewedCustomer(id: reviewedLink.id, peerID: reviewedLink.peerID) }
+        else { panel.reload() }
     }
 
     private func crmStore() throws -> CRMStore {
@@ -2640,6 +2648,21 @@ final class SGBusinessToolsController: ViewController {
                 UIAction(title: self.text("InboxClearFollowUp")) { [weak self] _ in self?.setInboxFollowUp(entry, days: nil) }
             ])
             let card = UIStackView(arrangedSubviews: [button, metadata, change, labels, followUp])
+            if let customerID = entry.customerID {
+                let profile = UIButton(type: .system)
+                profile.setTitle(self.text("InboxOpenCRM"), for: .normal)
+                profile.contentHorizontalAlignment = .leading
+                profile.tintColor = theme.list.itemAccentColor
+                profile.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                profile.titleLabel?.adjustsFontForContentSizeCategory = true
+                profile.addAction(UIAction { [weak self] _ in
+                    guard let self, self.moduleEnabled(.inbox), self.inboxRequestID == nil, entry.accountID == self.accountID else { return }
+                    guard self.moduleEnabled(.crm) else { self.setInboxStatus(self.text("InboxCRMOff")); return }
+                    guard let index = self.screens.firstIndex(where: { $0.module == .crm }) else { return }
+                    self.showModule(index, reviewedCRM: (id: customerID, peerID: entry.peerID))
+                }, for: .touchUpInside)
+                card.addArrangedSubview(profile)
+            }
             card.axis = .vertical
             card.spacing = 4
             card.isLayoutMarginsRelativeArrangement = true
@@ -4016,7 +4039,7 @@ final class SGBusinessToolsController: ViewController {
         ]
     }
 
-    private func showModule(_ selected: Int?) {
+    private func showModule(_ selected: Int?, reviewedCRM: (id: UUID, peerID: Int64)? = nil) {
         if let selected {
             guard self.screens.indices.contains(selected) else { return }
             self.prepareModulePage(selected)
@@ -4035,7 +4058,9 @@ final class SGBusinessToolsController: ViewController {
         }
         self.updateWorkspacePresentation()
         self.updateAccountRows()
-        self.openCRMIfVisible()
+        if let reviewedCRM, let selected, self.screens[selected].module == .crm {
+            self.openCRMPanel(reviewedLink: reviewedCRM)
+        } else { self.openCRMIfVisible() }
         if let selected, self.screens[selected].module == .inbox {
             self.updateInboxControls()
             if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
