@@ -256,6 +256,31 @@ public final class InboxStore {
                 .sorted { ($0.followUp ?? .distantFuture) < ($1.followUp ?? .distantFuture) }
         }
     }
+    /// Read a consistent view of conversations and saved replies without decoding twice.
+    public func workspaceSnapshot() throws -> (entries: [InboxEntry], replies: [QuickReply]) {
+        try locked {
+            let snapshot = try load()
+            let entries = snapshot.entries.sorted {
+                let lhs = $0.lastInboundAt ?? $0.updatedAt
+                let rhs = $1.lastInboundAt ?? $1.updatedAt
+                if lhs != rhs { return lhs > rhs }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return (entries, snapshot.quickReplies)
+        }
+    }
+
+    /// Delete only the version reviewed by the user; do not remove a newer edit.
+    public func deleteReviewedQuickReply(_ reviewed: QuickReply) throws {
+        try locked {
+            var snapshot = try load()
+            guard let index = snapshot.quickReplies.firstIndex(where: { $0.id == reviewed.id }) else { throw CRMError.missing }
+            guard snapshot.quickReplies[index] == reviewed else { throw CRMError.stale }
+            snapshot.quickReplies.remove(at: index)
+            try save(snapshot)
+        }
+    }
+
     public func quickReplies() throws -> [QuickReply] { try locked { try load().quickReplies } }
     public func saveQuickReply(_ reply: QuickReply) throws {
         guard !reply.title.isEmpty, reply.title.utf8.count <= 128, reply.text.utf8.count <= 4096 else { throw CRMError.invalid }
