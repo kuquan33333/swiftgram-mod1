@@ -173,3 +173,41 @@ public struct SGBusinessBackup: Codable, Sendable {
         return backup
     }
 }
+
+extension SGBusinessBackup {
+    /// Gộp bản khôi phục vào dữ liệu hiện tại theo hướng an toàn:
+    /// opt-out hiện tại không bao giờ bị bản cũ làm sống lại, kill switch
+    /// đang bật không bị tắt bởi backup, automation/AI/campaign chỉ giữ
+    /// khi cả hai phía đều bật. Tài khoản đang bị hạn chế/proxy lỗi/
+    /// cần đăng nhập không bị backup nâng lại thành active.
+    public func mergedSafely(
+        currentAccounts: [SGBusinessAccount],
+        currentCustomers: [SGCustomer],
+        currentFlags: SGFeatureFlags
+    ) -> SGBusinessBackup {
+        var mergedCustomers = customers
+        let currentByID = Dictionary(currentCustomers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in mergedCustomers.indices {
+            if let current = currentByID[mergedCustomers[index].id], current.optedOut {
+                mergedCustomers[index].optedOut = true
+            }
+        }
+        var mergedAccounts = accounts
+        let currentAccountByKey = Dictionary(currentAccounts.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in mergedAccounts.indices {
+            if let current = currentAccountByKey[mergedAccounts[index].key],
+               current.state != .active, mergedAccounts[index].state == .active {
+                mergedAccounts[index].state = current.state
+            }
+        }
+        var mergedFlags = flags
+        mergedFlags.killSwitch = currentFlags.killSwitch || flags.killSwitch
+        mergedFlags.automation = currentFlags.automation && flags.automation
+        mergedFlags.aiAutoReply = currentFlags.aiAutoReply && flags.aiAutoReply
+        mergedFlags.campaigns = currentFlags.campaigns && flags.campaigns
+        return SGBusinessBackup(
+            version: version, exportedAt: exportedAt,
+            accounts: mergedAccounts, customers: mergedCustomers,
+            flags: mergedFlags)
+    }
+}

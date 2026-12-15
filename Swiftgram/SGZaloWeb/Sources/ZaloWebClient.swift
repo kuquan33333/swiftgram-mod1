@@ -43,6 +43,8 @@ public struct SGZaloRawMessage: Sendable, Equatable {
     public var conversationID: String
     public var senderID: String
     public var senderName: String
+    /// Tên hội thoại (tên nhóm); nil thì dùng senderName cho 1-1.
+    public var conversationTitle: String?
     public var text: String
     public var timestamp: Date
     public var isGroup: Bool
@@ -54,6 +56,7 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         conversationID: String,
         senderID: String,
         senderName: String,
+        conversationTitle: String? = nil,
         text: String,
         timestamp: Date,
         isGroup: Bool = false,
@@ -64,6 +67,7 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         self.conversationID = conversationID
         self.senderID = senderID
         self.senderName = senderName
+        self.conversationTitle = conversationTitle
         self.text = text
         self.timestamp = timestamp
         self.isGroup = isGroup
@@ -110,6 +114,9 @@ public final class SGZaloWebClient: @unchecked Sendable {
     public private(set) var nextAllowedSendAt: Date?
     /// Lỗi tạm thời gần nhất khi phiên vẫn authorized (degraded, chưa chết).
     public private(set) var degradedReason: String?
+    /// Một lần gửi tại một thời điểm cho mỗi nick: hai processNext song
+    /// song không được cùng qua cổng spacing/trần rồi bắn dồn dập.
+    private var sendInFlight = false
 
     public static let circuitFailureThreshold = 3
     public static let circuitOpenDuration: TimeInterval = 30 * 60
@@ -233,7 +240,15 @@ public final class SGZaloWebClient: @unchecked Sendable {
     }
 
     public func beginQRLogin(transport: SGZaloTransport) async throws {
-        if case .authorized = qrState { return }
+        // Chỉ xin QR mới khi chưa có phiên/mã đang chờ: xin lại lúc
+        // waitingScan/scanned/authorized có thể làm mất hiệu lực mã/phiên.
+        let canBegin: Bool = withLock {
+            switch qrState {
+            case .idle, .expired, .failed: return true
+            case .waitingScan, .scanned, .authorized: return false
+            }
+        }
+        guard canBegin else { return }
         let issued = try await transport.requestQR()
         apply(.qrIssued(payload: issued.payload, expiresAt: issued.expiresAt))
     }
@@ -257,6 +272,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
     /// Chuẩn hoá tin thô thành sự kiện chung + tóm tắt hội thoại cho hộp thư.
     /// Trả về nil nếu tin trùng (đã thấy MessageKey này).
     public func normalize(_ raw: SGZaloRawMessage) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
+        guard !raw.messageID.isEmpty, !raw.conversationID.isEmpty else { return nil }
         let conversationKey = SGConversationKey(account: accountKey, remoteConversationID: raw.conversationID)
         let messageKey = SGMessageKey(conversation: conversationKey, remoteMessageID: raw.messageID)
         let isNew: Bool
@@ -288,7 +304,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         let summary = SGConversationSummary(
             key: conversationKey,
             kind: raw.isGroup ? .group : .direct,
-            title: raw.senderName,
+            title: raw.conversationTitle ?? raw.senderName,
             lastMessagePreview: String(raw.text.prefix(120)),
             lastMessageAt: raw.timestamp,
             unreadCount: raw.isFromSelf ? 0 : max(0, raw.unreadCount),
@@ -309,6 +325,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
         idempotencyKey: String,
         now: Date = Date()
     ) -> SGJob? {
+        guard !conversationID.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         var job = SGJob(
             idempotencyKey: idempotencyKey,
             account: accountKey,
@@ -348,6 +366,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         // Kiểm tra circuit/spacing/authorized/trần trước khi claim để
         // không đốt attempts/lease cho job chưa được phép gửi.
         let gateOpen: Bool = withLock {
+            if sendInFlight { return false }
             if let until = circuitOpenUntil {
                 if now < until { return false }
                 circuitOpenUntil = nil
@@ -357,9 +376,14 @@ public final class SGZaloWebClient: @unchecked Sendable {
             if let next = nextAllowedSendAt, now < next { return false }
             // Có safety store thì trần DB nguyên tử ở bước dưới là thẩm
             // quyền; RAM chỉ là gương, không chặn oan khi snapshot cũ.
-            if safetyStore != nil { return qrState.isAuthorized }
-            return qrState.isAuthorized && rateLimiter.canSend(account: accountKey, now: now)
+            let open = safetyStore != nil
+                ? qrState.isAuthorized
+                : qrState.isAuthorized && rateLimiter.canSend(account: accountKey, now: now)
+            if open { sendInFlight = true }
+            return open
         }
+        // Mọi đường thoát sau khi cổng mở đều phải nhả cờ gửi.
+        defer { if gateOpen { withLock { sendInFlight = false } } }
         guard gateOpen else {
             if circuitCleared { persistSafetyState(now: now) }
             return nil
@@ -401,7 +425,6 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 Self.spacingDelay(textLength: text.count, jitterUnit: jitterUnit)
             )
         }
-        claimedJob.updatedAt = now
         var job = claimed.job
         // Trần lần thử + giãn cách đã tính ở bước claim: persist TRƯỚC khi
         // gửi thật, app chết giữa chừng cũng không reset trần/spacing.
@@ -430,10 +453,14 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 job.lastError = "session-expired"
                 qrState = .failed(reason: "session-expired")
             case .notConnected:
-                // Lỗi tạm: retry backoff, hết lượt thì dead-letter.
+                // Lỗi tạm/cổng proxy cục bộ: retry backoff, hết lượt thì
+                // dead-letter; không tính circuit vì Zalo chưa từ chối gì,
+                // proxy sửa xong nick gửi lại được ngay.
                 sgApplyTransientFailure(&job, error: "not-connected", now: now)
             }
-            recordSendFailureLocked(now: now)
+            if error != .notConnected {
+                recordSendFailureLocked(now: now)
+            }
             }
         } catch {
             withLock {

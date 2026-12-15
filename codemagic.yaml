@@ -6,29 +6,51 @@
 workflows:
   swiftgram-muse-ipa:
     name: Swiftgram Muse IPA
-    max_build_duration: 180
+    max_build_duration: 120
     instance_type: mac_mini_m2
     environment:
       groups:
         - telegram
       vars:
         BUILD_CONFIG: release_arm64
-    triggering:
-      events:
-        - workflow_dispatch
     cache:
       cache_paths:
         - $HOME/.cache/bazel
         - /private/var/tmp/_bazel_containerhost
     scripts:
-      - name: Kiểm tra secrets
+      # Cổng rẻ nhất chạy trước: sai nhánh/thiếu file repo gốc/lỗi tĩnh bắt được
+      # trong vài giây, không tốn 1-2 giờ build Bazel mới chết (bài học 10-*).
+      - name: Preflight + đúng nhánh + đủ file repo gốc
         script: |
-          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
-            echo "Thiếu TELEGRAM_API_ID / TELEGRAM_API_HASH trong Codemagic environment variables"
+          set -euo pipefail
+          echo "Nhánh Codemagic báo: ${CM_BRANCH:-<không có>} — commit: $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+          if [ -n "$CM_BRANCH" ] && [ "$CM_BRANCH" != "swiftgram-muse" ]; then
+            echo "LỖI: đang build nhánh '$CM_BRANCH', không phải 'swiftgram-muse'. Dừng ngay, chọn lại đúng nhánh rồi build."
             exit 1
           fi
+          for p in versions.json build_number_offset build-system/Make/Make.py build-system/Make/ImportCertificates.py build-system/fake-codesigning scripts/swiftgram-muse-preflight.py; do
+            if [ ! -e "$p" ]; then
+              echo "LỖI: thiếu '$p' — checkout chưa đủ (sai nhánh/submodule?) hoặc file chưa được push."
+              exit 1
+            fi
+          done
+          python3 scripts/swiftgram-muse-preflight.py
+      - name: Kiểm tra secrets
+        script: |
+          set -euo pipefail
+          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "Thiếu TELEGRAM_API_ID / TELEGRAM_API_HASH trong Codemagic environment variables (nhóm telegram)"
+            exit 1
+          fi
+          case "$TELEGRAM_API_ID" in
+            *[!0-9]*)
+              echo "LỖI: TELEGRAM_API_ID phải là số (lấy tại my.telegram.org/apps), giá trị hiện tại không phải số."
+              exit 1
+              ;;
+          esac
       - name: Chọn Xcode theo versions.json
         script: |
+          set -euo pipefail
           XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           echo "Xcode yêu cầu: $XCODE_VERSION"
           ls /Applications | grep -i xcode || true
@@ -39,20 +61,37 @@ workflows:
           fi
           sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           xcodebuild -version
+          # Verify bản ĐÃ CHỌN đúng pin, không lặng lẽ chạy bản khác (bài học fmt/Xcode mới).
+          if ! xcodebuild -version | head -1 | grep -q "Xcode ${XCODE_VERSION}"; then
+            echo "LỖI: xcodebuild đang dùng bản khác Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay."
+            exit 1
+          fi
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |
-          set -x
+          set -euo pipefail
+          set +x
           sudo mkdir -p /Users/Shared
           rm -rf /Users/Shared/telegram-ios
           cp -R "$CM_BUILD_DIR" /Users/Shared/telegram-ios
           cd /Users/Shared/telegram-ios
           git submodule update --init --recursive
+          # Submodule còn dấu '-' = chưa init: build sẽ chết muộn, dừng ngay tại đây.
+          if git submodule status --recursive | grep -q '^-'; then
+            echo "LỖI: còn submodule chưa khởi tạo:"
+            git submodule status --recursive | grep '^-' || true
+            exit 1
+          fi
+          git submodule status --recursive | head -20
       - name: Import fake codesigning
         script: |
+          set -euo pipefail
           cd /Users/Shared/telegram-ios
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
       - name: Tạo cấu hình build
         script: |
+          set -euo pipefail
+          set +x
+          umask 077
           cd /Users/Shared/telegram-ios
           cat > build-system/ci-configuration.json <<EOF
           {
@@ -71,9 +110,11 @@ workflows:
             "sg_config": ""
           }
           EOF
+          chmod 600 build-system/ci-configuration.json
       - name: Build IPA bằng Bazel
         script: |
-          set -o pipefail
+          set -euo pipefail
+          set +x
           cd /Users/Shared/telegram-ios
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           export APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')

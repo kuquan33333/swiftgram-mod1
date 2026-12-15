@@ -122,6 +122,8 @@ public struct SGCampaignPlan: Sendable, Equatable {
     public var skippedNoConsent: Int
     public var skippedOptedOut: Int
     public var skippedOverCap: Int
+    public var skippedNoIdentity: Int = 0
+    public var skippedDuplicate: Int = 0
 }
 
 /// Lập kế hoạch chiến dịch: chỉ khách có đồng ý, không opt-out, không vượt trần ngày,
@@ -139,12 +141,29 @@ public enum SGCampaignPlanner {
         }
         let policy = SGConsentPolicy()
         var result = SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: 0)
-        var seen = Set<UUID>()
+        var seenRecipients = Set<String>()
         for customer in customers {
-            if !seen.insert(customer.id).inserted { continue }
             if customer.optedOut { result.skippedOptedOut += 1; continue }
             if !policy.canContact(customer: customer, purpose: .campaign, records: consentRecords) {
                 result.skippedNoConsent += 1
+                continue
+            }
+            // Chỉ gửi tới identity khớp đúng nền tảng + nick gửi. Thiếu
+            // identity thì bỏ qua, tuyệt đối không dùng customer UUID làm
+            // địa chỉ người nhận (gửi nhầm/không tới nơi).
+            guard let recipient = customer.identities.first(where: {
+                $0.platform == campaign.account.platform
+                    && $0.account == campaign.account
+                    && !$0.remoteUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            })?.remoteUserID else {
+                result.skippedNoIdentity += 1
+                continue
+            }
+            // Dedupe theo nick gửi + người nhận thật: hai hồ sơ CRM cùng
+            // một người trên cùng nick chỉ nhận một tin.
+            let recipientKey = "\(campaign.account)\u{1F}\(recipient)"
+            if !seenRecipients.insert(recipientKey).inserted {
+                result.skippedDuplicate += 1
                 continue
             }
             if alreadySentToday + result.jobs.count >= campaign.dailyCap {
@@ -152,12 +171,8 @@ public enum SGCampaignPlanner {
                 continue
             }
             let offset = TimeInterval(result.jobs.count * campaign.spacingSeconds)
-            let recipient = customer.identities.first {
-                $0.platform == campaign.account.platform
-                    && $0.account.localAccountID == campaign.account.localAccountID
-            }?.remoteUserID ?? customer.id.uuidString
             var job = SGJob(
-                idempotencyKey: "campaign:\(campaign.id.uuidString):\(customer.id.uuidString)",
+                idempotencyKey: "campaign:\(campaign.id.uuidString):\(campaign.account):\(recipient)",
                 account: campaign.account,
                 priority: .campaign,
                 createdAt: now,
@@ -370,15 +385,54 @@ public final class SGBusinessCoordinator {
         return true
     }
 
-    /// Xếp toàn bộ job campaign vào hàng đợi bền vững; khoá trùng bị bỏ qua.
+    /// Xếp job campaign vào hàng đợi bền vững, kiểm tra LẠI mọi điều kiện
+    /// tại thời điểm xếp (kế hoạch có thể đã cũ): kill switch, cờ campaign/
+    /// nền tảng, tài khoản còn gửi được, proxy fail-closed qua `proxyGate`,
+    /// khách còn tồn tại + chưa opt-out + còn consent, identity còn khớp,
+    /// và chiếm suất rate-limit nguyên tử. Job không đạt bị bỏ qua.
     /// Trả về số job mới thật sự được xếp.
     @discardableResult
-    public func enqueueCampaignPlan(_ plan: SGCampaignPlan) -> Int {
+    public func enqueueCampaignPlan(
+        _ plan: SGCampaignPlan,
+        consentRecords: [SGConsentRecord] = [],
+        proxyGate: (SGAccountKey) -> Bool = { _ in true },
+        now: Date = Date()
+    ) -> Int {
+        guard !flags.killSwitch, flags.campaigns else { return 0 }
+        let policy = SGConsentPolicy()
         var enqueued = 0
-        for job in plan.jobs where jobStore.enqueueJob(job) {
+        for job in plan.jobs {
+            guard flags.platformEnabled(job.account.platform),
+                  let record = store.account(for: job.account), record.canSend,
+                  proxyGate(job.account),
+                  let payload = job.payload,
+                  let customerIDText = payload.metadata["customerID"],
+                  let customerID = UUID(uuidString: customerIDText),
+                  let customer = store.allCustomers().first(where: { $0.id == customerID }),
+                  !customer.optedOut,
+                  policy.canContact(customer: customer, purpose: .campaign, records: consentRecords),
+                  customer.identities.contains(where: {
+                      $0.platform == job.account.platform
+                          && $0.account == job.account
+                          && $0.remoteUserID == payload.recipientID
+                  }),
+                  jobStore.job(idempotencyKey: job.idempotencyKey) == nil
+            else { continue }
+            if let safetyStore {
+                guard safetyStore.acquireRateLimitSlot(
+                    scope: "coordinator", account: job.account,
+                    perMinute: rateLimiter.perMinute, perDay: rateLimiter.perDay,
+                    now: now
+                ) else { continue }
+            } else if !rateLimiter.canSend(account: job.account, now: now) {
+                continue
+            }
+            guard jobStore.enqueueJob(job) else { continue }
             _ = queue.enqueue(job)
+            rateLimiter.record(account: job.account, now: now)
             enqueued += 1
         }
+        if enqueued > 0 { persistSafetyState(now: now) }
         return enqueued
     }
 }

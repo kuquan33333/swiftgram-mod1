@@ -339,15 +339,19 @@ public enum SGFBOAuth {
     /// Request gửi code lên relay để relay đổi lấy user token bằng app secret.
     /// App không tự gọi graph /oauth/access_token vì cần secret.
     public static func makeRelayExchangeRequest(
-        relayBaseURL: URL, code: String, redirectURI: String, timeout: TimeInterval = 30
+        relayBaseURL: URL, code: String, redirectURI: String,
+        relayAPIKey: String, timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard relayBaseURL.scheme == "https" else { throw SGFBOAuthError.invalidURL }
+        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32 else {
+            throw SGFBOAuthError.invalidURL
+        }
         var request = URLRequest(
             url: relayBaseURL.appendingPathComponent("facebook/oauth/exchange"),
             timeoutInterval: timeout
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(relayAPIKey, forHTTPHeaderField: "X-Relay-Key")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "code": code,
             "redirect_uri": redirectURI,
@@ -489,15 +493,19 @@ public enum SGAPNSRegistration {
         environment: SGAPNSEnvironment,
         pageIDs: [String],
         appVersion: String,
+        relayAPIKey: String,
         timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard relayBaseURL.scheme == "https" else { throw SGFBOAuthError.invalidURL }
+        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32 else {
+            throw SGFBOAuthError.invalidURL
+        }
         var request = URLRequest(
             url: relayBaseURL.appendingPathComponent("devices/register"),
             timeoutInterval: timeout
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(relayAPIKey, forHTTPHeaderField: "X-Relay-Key")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload(
             deviceToken: deviceToken, bundleID: bundleID, environment: environment,
             pageIDs: pageIDs, appVersion: appVersion
@@ -531,5 +539,121 @@ public struct SGFBRelayPush: Sendable, Equatable {
         else { return nil }
         let kind = SGFBWebhookKind(rawValue: userInfo["kind"] as? String ?? "message") ?? .message
         return SGFBRelayPush(pageID: pageID, senderPSID: psid, messageID: messageID, kind: kind)
+    }
+}
+
+// MARK: - Cấu hình relay (validate dùng chung UI + tầng app)
+
+/// Chuẩn hoá/validate địa chỉ relay và Meta App ID ở một chỗ duy nhất để
+/// UI và tầng app không lệch nhau (trước đây UI nhận cả URL có user/pass,
+/// query/fragment rồi tầng app dựng redirect_uri sai).
+public enum SGFanpageRelayConfig {
+    /// Scheme app nhận callback OAuth từ relay qua ASWebAuthenticationSession.
+    public static let appCallbackScheme = "swiftgram-business"
+    public static let oauthCallbackPath = "facebook/oauth/callback"
+
+    /// Trả URL relay đã chuẩn hoá (bỏ "/" cuối) hoặc nil nếu không hợp lệ:
+    /// bắt buộc https, có host, không user/password, không query/fragment.
+    public static func normalizedRelayURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil
+        else { return nil }
+        components.scheme = "https"
+        components.host = host.lowercased()
+        while components.path.hasSuffix("/") { components.path.removeLast() }
+        return components.url
+    }
+
+    public static func isValidAppID(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.count <= 32 && trimmed.allSatisfy(\.isNumber)
+    }
+
+    /// redirect_uri khai trong Meta App: relay nhận code rồi chuyển về app.
+    public static func redirectURI(relayBaseURL: URL) -> String {
+        relayBaseURL.appendingPathComponent(oauthCallbackPath).absoluteString
+    }
+}
+
+
+// MARK: - Poll/ack sự kiện relay (scope bắt buộc theo Page)
+
+public struct SGFBRelayQueuedEvent: Sendable, Equatable {
+    public var key: String
+    public var event: SGFBWebhookEvent
+    public init(key: String, event: SGFBWebhookEvent) { self.key = key; self.event = event }
+}
+
+public enum SGFBRelayClient {
+    private static func validate(relayBaseURL: URL, pageID: String, relayAPIKey: String) throws {
+        let page = pageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32,
+              !page.isEmpty, page.count <= 64,
+              page.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" })
+        else { throw SGFBOAuthError.invalidURL }
+    }
+
+    public static func makePollRequest(
+        relayBaseURL: URL, pageID: String, relayAPIKey: String, timeout: TimeInterval = 30
+    ) throws -> URLRequest {
+        try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
+        var components = URLComponents(
+            url: relayBaseURL.appendingPathComponent("events"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "page_id", value: pageID)]
+        guard let url = components?.url else { throw SGFBOAuthError.invalidURL }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue(relayAPIKey, forHTTPHeaderField: "X-Relay-Key")
+        return request
+    }
+
+    public static func parsePollResponse(_ data: Data, pageID: String) throws -> [SGFBRelayQueuedEvent] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["events"] as? [[String: Any]] else {
+            throw SGFBOAuthError.graphError("invalid-relay-events")
+        }
+        return items.compactMap { item in
+            guard let key = item["key"] as? String,
+                  key.hasPrefix("event:\(pageID):"),
+                  (item["page_id"] as? String) == pageID,
+                  let psid = item["sender_psid"] as? String, !psid.isEmpty,
+                  let messageID = item["message_id"] as? String, !messageID.isEmpty
+            else { return nil }
+            let ms = (item["timestamp_ms"] as? NSNumber)?.doubleValue ?? 0
+            return SGFBRelayQueuedEvent(key: key, event: SGFBWebhookEvent(
+                pageID: pageID,
+                senderPSID: psid,
+                senderName: item["sender_name"] as? String ?? "",
+                messageID: messageID,
+                text: item["text"] as? String ?? "",
+                timestamp: Date(timeIntervalSince1970: ms / 1000),
+                kind: SGFBWebhookKind(rawValue: item["kind"] as? String ?? "message") ?? .message,
+                commentID: item["comment_id"] as? String,
+                isFromPage: item["is_from_page"] as? Bool ?? false
+            ))
+        }
+    }
+
+    public static func makeAckRequest(
+        relayBaseURL: URL, pageID: String, keys: [String],
+        relayAPIKey: String, timeout: TimeInterval = 30
+    ) throws -> URLRequest {
+        try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
+        guard keys.allSatisfy({ $0.hasPrefix("event:\(pageID):") }) else {
+            throw SGFBOAuthError.invalidURL
+        }
+        var request = URLRequest(
+            url: relayBaseURL.appendingPathComponent("events/ack"), timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(relayAPIKey, forHTTPHeaderField: "X-Relay-Key")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "page_id": pageID, "keys": Array(keys.prefix(100)),
+        ])
+        return request
     }
 }

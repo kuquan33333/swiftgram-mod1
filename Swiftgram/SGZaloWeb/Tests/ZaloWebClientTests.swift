@@ -298,3 +298,68 @@ final class ZaloWebClientTests: XCTestCase {
         XCTAssertEqual(later?.state, .succeeded)
     }
 }
+
+final class ZaloAuditFixTests: XCTestCase {
+    private func authorizedClient() -> SGZaloWebClient {
+        let client = SGZaloWebClient(
+            accountKey: SGAccountKey(platform: .zalo, localAccountID: "shop1"))
+        let now = Date()
+        _ = client.apply(.qrIssued(payload: "x", expiresAt: now.addingTimeInterval(60)), now: now)
+        _ = client.apply(.authorized(remoteAccountID: "zalo-1"), now: now)
+        return client
+    }
+
+    func testGroupTitleUsesConversationTitle() {
+        let client = authorizedClient()
+        let raw = SGZaloRawMessage(
+            messageID: "g1", conversationID: "grp1", senderID: "u1",
+            senderName: "Minh Hằng", conversationTitle: "Nhóm khách VIP",
+            text: "hi", timestamp: Date(), isGroup: true)
+        XCTAssertEqual(client.normalize(raw)?.summary.title, "Nhóm khách VIP")
+    }
+
+    func testEmptyIdentifiersAndTextRejected() {
+        let client = authorizedClient()
+        XCTAssertNil(client.normalize(SGZaloRawMessage(
+            messageID: "", conversationID: "c1", senderID: "u1",
+            senderName: "A", text: "hi", timestamp: Date())))
+        XCTAssertNil(client.enqueueSend(
+            conversationID: "", text: "hi", idempotencyKey: "e1"))
+        XCTAssertNil(client.enqueueSend(
+            conversationID: "c1", text: "   ", idempotencyKey: "e2"))
+    }
+
+    func testBeginQRLoginDoesNotReissueWhileWaiting() async throws {
+        final class CountingTransport: SGZaloTransport, @unchecked Sendable {
+            var requests = 0
+            func requestQR() async throws -> (payload: String, expiresAt: Date) {
+                requests += 1
+                return ("qr-\(requests)", Date().addingTimeInterval(120))
+            }
+            func pollQR() async throws -> SGZaloQREvent { .scanned }
+            func sendText(conversationID: String, text: String) async throws -> String { "m" }
+        }
+        let client = SGZaloWebClient(
+            accountKey: SGAccountKey(platform: .zalo, localAccountID: "shop1"))
+        let transport = CountingTransport()
+        try await client.beginQRLogin(transport: transport)
+        try await client.beginQRLogin(transport: transport)
+        XCTAssertEqual(transport.requests, 1)
+    }
+
+    func testNotConnectedDoesNotOpenCircuit() async {
+        let client = authorizedClient()
+        let now = Date()
+        let offline = StubTransport(
+            sendResult: .failure(SGZaloTransportError.notConnected))
+        for index in 0..<3 {
+            _ = client.enqueueSend(
+                conversationID: "c1", text: "Tin \(index)",
+                idempotencyKey: "nc-\(index)", now: now)
+            _ = await client.processNext(
+                transport: offline, now: now.addingTimeInterval(Double(index) * 30))
+        }
+        XCTAssertFalse(client.isCircuitOpen(now: now.addingTimeInterval(120)))
+        XCTAssertEqual(client.consecutiveSendFailures, 0)
+    }
+}

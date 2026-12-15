@@ -169,13 +169,14 @@ final class FacebookRelayTests: XCTestCase {
     func testRelayExchangeAndAccountsParseAndConnect() throws {
         let relay = URL(string: "https://relay.example.com")!
         let exchange = try SGFBOAuth.makeRelayExchangeRequest(
-            relayBaseURL: relay, code: "CODE123", redirectURI: "swiftgram://facebook/callback")
+            relayBaseURL: relay, code: "CODE123", redirectURI: "swiftgram://facebook/callback", relayAPIKey: String(repeating: "r", count: 32))
         XCTAssertEqual(exchange.url?.absoluteString, "https://relay.example.com/facebook/oauth/exchange")
         let body = try XCTUnwrap(exchange.httpBody)
         XCTAssertTrue(String(decoding: body, as: UTF8.self).contains("CODE123"))
+        XCTAssertEqual(exchange.value(forHTTPHeaderField: "X-Relay-Key"), String(repeating: "r", count: 32))
         // Relay http bị chặn: code/token không đi qua mạng không mã hoá.
         XCTAssertThrowsError(try SGFBOAuth.makeRelayExchangeRequest(
-            relayBaseURL: URL(string: "http://relay.example.com")!, code: "x", redirectURI: "y"))
+            relayBaseURL: URL(string: "http://relay.example.com")!, code: "x", redirectURI: "y", relayAPIKey: String(repeating: "r", count: 32)))
 
         let token = try SGFBOAuth.parseTokenResponse(
             Data(#"{"access_token":"USER_TOKEN","token_type":"bearer","expires_in":5184000}"#.utf8))
@@ -217,7 +218,7 @@ final class FacebookRelayTests: XCTestCase {
         let request = try SGAPNSRegistration.makeRegisterRequest(
             relayBaseURL: URL(string: "https://relay.example.com")!,
             deviceToken: token, bundleID: "app.swiftgram.mod",
-            environment: .production, pageIDs: ["page1"], appVersion: "1.0")
+            environment: .production, pageIDs: ["page1"], appVersion: "1.0", relayAPIKey: String(repeating: "r", count: 32))
         XCTAssertEqual(request.url?.absoluteString, "https://relay.example.com/devices/register")
         let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
         XCTAssertTrue(body.contains("deadbeef"))
@@ -235,5 +236,44 @@ final class FacebookRelayTests: XCTestCase {
             pageID: "page1", senderPSID: "psid1", messageID: "m_1", kind: .comment))
         XCTAssertNil(SGFBRelayPush.parse(userInfo: ["sg_type": "telegram_message"]))
         XCTAssertNil(SGFBRelayPush.parse(userInfo: ["sg_type": "facebook_message", "page_id": "page1"]))
+    }
+
+    func testRelayPollAckScopedAndAuthenticated() throws {
+        let relay = URL(string: "https://relay.example.com")!
+        let key = String(repeating: "r", count: 32)
+        let poll = try SGFBRelayClient.makePollRequest(relayBaseURL: relay, pageID: "page1", relayAPIKey: key)
+        XCTAssertEqual(poll.url?.absoluteString, "https://relay.example.com/events?page_id=page1")
+        XCTAssertEqual(poll.value(forHTTPHeaderField: "X-Relay-Key"), key)
+        let queued = try SGFBRelayClient.parsePollResponse(Data(#"""
+        {"events":[
+          {"key":"event:page1:1:m1","page_id":"page1","sender_psid":"psid1","message_id":"m1","text":"Hi","timestamp_ms":1700000000000,"kind":"message"},
+          {"key":"event:page2:1:m2","page_id":"page2","sender_psid":"psid2","message_id":"m2","timestamp_ms":1700000000000}
+        ]}
+        """#.utf8), pageID: "page1")
+        XCTAssertEqual(queued.count, 1)
+        let ack = try SGFBRelayClient.makeAckRequest(
+            relayBaseURL: relay, pageID: "page1", keys: queued.map(\.key), relayAPIKey: key)
+        XCTAssertTrue(String(decoding: try XCTUnwrap(ack.httpBody), as: UTF8.self).contains("page1"))
+        XCTAssertThrowsError(try SGFBRelayClient.makeAckRequest(
+            relayBaseURL: relay, pageID: "page1", keys: ["event:page2:1:m2"], relayAPIKey: key))
+        XCTAssertThrowsError(try SGFBRelayClient.makePollRequest(
+            relayBaseURL: relay, pageID: "", relayAPIKey: key))
+    }
+
+    func testRelayConfigValidation() {
+        XCTAssertEqual(
+            SGFanpageRelayConfig.normalizedRelayURL(" https://Relay.Example.com/base/ ")?.absoluteString,
+            "https://relay.example.com/base")
+        XCTAssertNil(SGFanpageRelayConfig.normalizedRelayURL("http://relay.example.com"))
+        XCTAssertNil(SGFanpageRelayConfig.normalizedRelayURL("https://user:pass@relay.example.com"))
+        XCTAssertNil(SGFanpageRelayConfig.normalizedRelayURL("https://relay.example.com/?x=1"))
+        XCTAssertNil(SGFanpageRelayConfig.normalizedRelayURL("relay.example.com"))
+        XCTAssertNil(SGFanpageRelayConfig.normalizedRelayURL(""))
+        XCTAssertTrue(SGFanpageRelayConfig.isValidAppID("1234567890"))
+        XCTAssertFalse(SGFanpageRelayConfig.isValidAppID("12a34"))
+        XCTAssertFalse(SGFanpageRelayConfig.isValidAppID("  "))
+        let relay = SGFanpageRelayConfig.normalizedRelayURL("https://relay.example.com")!
+        XCTAssertEqual(SGFanpageRelayConfig.redirectURI(relayBaseURL: relay),
+                       "https://relay.example.com/facebook/oauth/callback")
     }
 }

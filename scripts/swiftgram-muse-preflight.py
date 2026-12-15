@@ -46,7 +46,7 @@ SYSTEM_MODULES = {
 # Deployment target lấy từ minimum_os_version trong BUILD (mặc định 15.0 nếu không thấy).
 API_MIN_IOS = {
     "NavigationStack": 16, "navigationDestination": 16,
-    "scrollContentBackground": 16, "NavigationSplitView": 16,
+    "scrollContentBackground": 16, "ShareLink": 16, "NavigationSplitView": 16,
     "ContentUnavailableView": 17, "@Observable": 17, "symbolEffect": 17,
     "sensoryFeedback": 17, "PhaseAnimator": 17, "containerRelativeFrame": 17,
     "scrollTargetBehavior": 17, "scrollTransition": 17,
@@ -125,6 +125,10 @@ def check(root):
             errors.append(f"Module {name} không có file Swift nào trong staging/repo")
 
     min_ios = min(min_os_values) if min_os_values else 15.0
+    if not min_os_values:
+        errors.append("Không module nào khai minimum_os_version — deployment target không rõ")
+    elif len(set(min_os_values)) != 1 or min_os_values[0] != 15.0:
+        errors.append(f"minimum_os_version không nhất quán: {sorted(set(min_os_values))}, phải đồng nhất 15.0")
 
     # 1) Glob coverage: mọi file Swift phải được BUILD glob bao phủ
     for name, mod in modules.items():
@@ -302,8 +306,8 @@ def check_codemagic(yaml_text, warnings):
         if not (env.get("vars") or {}).get("BUILD_CONFIG"):
             errors.append("codemagic.yaml: environment.vars thiếu BUILD_CONFIG")
         events = ((wf.get("triggering") or {}).get("events")) or []
-        if "workflow_dispatch" not in events:
-            errors.append("codemagic.yaml: triggering.events thiếu workflow_dispatch (anh tự bấm build, chọn đúng nhánh swiftgram-muse)")
+        if "workflow_dispatch" in events:
+            errors.append("codemagic.yaml: triggering.events chứa workflow_dispatch — không đúng schema Codemagic, phải bỏ (build thủ công từ giao diện Codemagic)")
         cache_paths = ((wf.get("cache") or {}).get("cache_paths")) or []
         if not any("bazel" in str(p) for p in cache_paths):
             errors.append("codemagic.yaml: cache.cache_paths thiếu cache Bazel (build lạnh rất lâu)")
@@ -314,9 +318,20 @@ def check_codemagic(yaml_text, warnings):
             errors.append("codemagic.yaml: artifacts thiếu build.log (cần log để sửa đúng lớp lỗi)")
         if not wf.get("instance_type"):
             errors.append("codemagic.yaml: thiếu instance_type")
-        if (wf.get("max_build_duration") or 0) < 60:
-            errors.append("codemagic.yaml: max_build_duration < 60 phút, build Telegram-iOS/Bazel sẽ bị cắt giữa chừng")
+        duration = wf.get("max_build_duration") or 0
+        if duration < 60 or duration > 120:
+            errors.append(f"codemagic.yaml: max_build_duration={duration} phải trong 60..120 phút (giới hạn Codemagic)")
 
+    if "workflow_dispatch" in yaml_text:
+        errors.append("codemagic.yaml còn workflow_dispatch — sai schema Codemagic")
+    if re.search(r"^\s*set -x\s*$", yaml_text, re.M):
+        errors.append("codemagic.yaml có set -x — có thể log secrets, phải bỏ")
+    script_count = len(re.findall(r"^\s*script: \|", yaml_text, re.M))
+    pipefail_count = len(re.findall(r"^\s*set -euo pipefail\s*$", yaml_text, re.M))
+    if pipefail_count < script_count:
+        errors.append(f"codemagic.yaml: chỉ {pipefail_count}/{script_count} script có set -euo pipefail")
+    if re.search(r"echo[^\n]*\$\{?TELEGRAM_API_(?:ID|HASH)", yaml_text):
+        errors.append("codemagic.yaml echo giá trị secret TELEGRAM_API_* — cấm log secrets")
     required = [
         ("TELEGRAM_API_ID", "kiểm tra env TELEGRAM_API_ID"),
         ("TELEGRAM_API_HASH", "kiểm tra env TELEGRAM_API_HASH"),

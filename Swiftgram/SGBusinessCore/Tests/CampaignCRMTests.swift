@@ -32,7 +32,11 @@ final class CampaignCRMTests: XCTestCase {
     func testCampaignPlannerConsentCapDedupe() {
         let now = Date(timeIntervalSince1970: 100_000)
         let campaign = SGCampaign(name: "T12", template: "Chào {ten}", account: account, dailyCap: 2, spacingSeconds: 30)
-        let customers = (0..<5).map { SGCustomer(displayName: "Khách \($0)") }
+        let customers = (0..<5).map {
+            SGCustomer(displayName: "Khách \($0)", identities: [
+                SGCustomerIdentity(platform: .zalo, remoteUserID: "u\($0)", account: account)
+            ])
+        }
         var optedOut = SGCustomer(displayName: "Opt")
         optedOut.optedOut = true
         let records = customers.map {
@@ -116,5 +120,94 @@ final class CampaignCRMTests: XCTestCase {
                 event: event2, summary: summary, customer: nil,
                 now: now.addingTimeInterval(60)),
             .ignore(reason: "manual-takeover"))
+    }
+}
+
+extension CampaignCRMTests {
+    /// Thiếu identity khớp nick thì bỏ qua; hai hồ sơ cùng người/nick dedupe.
+    func testCampaignPlannerSkipsMissingIdentityAndDedupesRecipient() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        let campaign = SGCampaign(name: "T", template: "Chào {ten}", account: account, dailyCap: 50)
+        let noIdentity = SGCustomer(displayName: "Không identity")
+        let wrongAccount = SGCustomer(displayName: "Sai nick", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u9",
+                               account: SGAccountKey(platform: .zalo, localAccountID: "nick-khac"))
+        ])
+        let first = SGCustomer(displayName: "Lan", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: account)])
+        let duplicate = SGCustomer(displayName: "Lan 2", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: account)])
+        let all = [noIdentity, wrongAccount, first, duplicate]
+        let records = all.map {
+            SGConsentRecord(customerID: $0.id, purpose: .campaign, granted: true, updatedAt: now)
+        }
+        let plan = SGCampaignPlanner.plan(
+            campaign: campaign, customers: all, consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertEqual(plan.jobs.count, 1)
+        XCTAssertEqual(plan.jobs.first?.payload?.recipientID, "u1")
+        XCTAssertEqual(plan.skippedNoIdentity, 2)
+        XCTAssertEqual(plan.skippedDuplicate, 1)
+    }
+
+    /// Enqueue kiểm tra lại: opt-out/kill switch/proxy/consent đổi sau khi
+    /// lập kế hoạch đều chặn job.
+    func testEnqueueCampaignPlanRechecksSafety() {
+        let now = Date()
+        let flags = SGFeatureFlags(campaigns: true, zalo: true)
+        let coordinator = SGBusinessCoordinator(flags: flags)
+        coordinator.store.upsertAccount(SGBusinessAccount(key: account, displayName: "Shop"))
+        var customer = SGCustomer(displayName: "Lan", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: account)])
+        coordinator.store.upsertCustomer(customer)
+        let campaign = SGCampaign(name: "T", template: "Chào {ten}", account: account)
+        let records = [SGConsentRecord(customerID: customer.id, purpose: .campaign, granted: true, updatedAt: now)]
+        let plan = SGCampaignPlanner.plan(
+            campaign: campaign, customers: [customer], consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertEqual(plan.jobs.count, 1)
+
+        // Proxy lỗi: chặn.
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, proxyGate: { _ in false }, now: now), 0)
+        // Mất consent: chặn.
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: [], proxyGate: { _ in true }, now: now), 0)
+        // Opt-out sau khi lập kế hoạch: chặn.
+        customer.optedOut = true
+        coordinator.store.upsertCustomer(customer)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, proxyGate: { _ in true }, now: now), 0)
+        // Khôi phục đủ điều kiện: xếp được đúng 1, xếp lại không trùng.
+        customer.optedOut = false
+        coordinator.store.upsertCustomer(customer)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, proxyGate: { _ in true }, now: now), 1)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, proxyGate: { _ in true }, now: now), 0)
+        // Kill switch: chặn campaign mới.
+        coordinator.flags.killSwitch = true
+        let campaign2 = SGCampaign(name: "T2", template: "Chào {ten}", account: account)
+        let plan2 = SGCampaignPlanner.plan(
+            campaign: campaign2, customers: [customer], consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan2, consentRecords: records, proxyGate: { _ in true }, now: now), 0)
+    }
+
+    /// Restore không làm sống lại opt-out, không tắt kill switch đang bật.
+    func testBackupMergeKeepsOptOutAndKillSwitch() {
+        let customer = SGCustomer(displayName: "Lan", optedOut: false)
+        var current = customer
+        current.optedOut = true
+        let backup = SGBusinessBackup(
+            exportedAt: Date(), accounts: [], customers: [customer],
+            flags: SGFeatureFlags(killSwitch: false, automation: true, campaigns: true))
+        let merged = backup.mergedSafely(
+            currentAccounts: [], currentCustomers: [current],
+            currentFlags: SGFeatureFlags(killSwitch: true, automation: true, campaigns: false))
+        XCTAssertTrue(merged.customers[0].optedOut)
+        XCTAssertTrue(merged.flags.killSwitch)
+        XCTAssertFalse(merged.flags.campaigns)
     }
 }

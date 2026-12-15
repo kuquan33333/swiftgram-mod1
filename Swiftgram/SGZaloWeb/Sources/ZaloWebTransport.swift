@@ -4,9 +4,9 @@ import SGBusinessCore
 /// Skeleton transport Zalo Web thật, thiết kế theo bằng chứng zca-js 2.4.0
 /// (xem docs/swiftgram-muse/12-zalo-web-transport.md).
 ///
-/// CHƯA NỐI MẠNG THẬT: các builder URL/form/khung WS dưới đây là phần thuần
-/// đã có bằng chứng endpoint; phần gọi mạng + mã hoá AES chưa implement và
-/// ném `notConnected` rõ ràng thay vì giả vờ chạy. Không bịa endpoint.
+/// CHƯA NỐI MẠNG THẬT: builder URL/form/khung WS và crypto AES/MD5/GCM/
+/// inflate đã implement + test vector; phần gọi mạng ném `notConnected`
+/// rõ ràng thay vì giả vờ chạy. Không bịa endpoint.
 
 /// Endpoint Zalo Web đã kiểm chứng từ zca-js (loginQR.js, login.js).
 public enum SGZaloWebEndpoint {
@@ -70,7 +70,9 @@ public enum SGZaloWebEndpoint {
         let rest = html[start.upperBound...]
         guard let end = rest.range(of: ".js") else { return nil }
         let version = String(rest[..<end.lowerBound])
-        return version.isEmpty ? nil : version
+        guard !version.isEmpty,
+              version.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
+        return version
     }
 }
 
@@ -183,8 +185,8 @@ public enum SGZaloWSFrame {
     }
 }
 
-/// Mã hoá giao thức Zalo Web. CHƯA IMPLEMENT: cần CommonCrypto/CryptoKit
-/// + zlib và kiểm chứng vector trên iOS trước khi nối mạng thật.
+/// Mã hoá giao thức Zalo Web. Bản thật thuần Swift ở ZaloCrypto.swift
+/// (`SGZaloWebCrypto`), đã kiểm chứng vector độc lập trên Linux.
 /// - params/response: AES-CBC, IV 16 byte 0, PKCS7, khoá secretKey base64
 ///   (utils.js encodeAES/decodeAES); ParamsEncryptor dùng khoá UTF-8.
 /// - sự kiện WS encrypt 2/3: AES-GCM iv=AAD tách 16+16 byte đầu, rồi
@@ -208,7 +210,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
     public init(
         session: SGZaloWebSession,
         proxyGate: @escaping @Sendable () throws -> Void,
-        crypto: (any SGZaloCrypto)? = nil
+        crypto: (any SGZaloCrypto)? = SGZaloWebCrypto()
     ) {
         self.session = session
         self.proxyGate = proxyGate

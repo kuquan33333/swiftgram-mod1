@@ -165,8 +165,10 @@ public struct SGBusinessUIActions {
     public var onExportEncryptedBackup: ((String) async -> (Data?, String?))?
     public var onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))?
     public var onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)?
-    public var onSaveFanpageConnection: ((String, String) -> String?)?
+    public var onSaveFanpageConnection: ((String, String, String) -> String?)?
     public var onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))?
+    public var onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))?
+    public var onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))?
     public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
 
     public init(
@@ -181,8 +183,10 @@ public struct SGBusinessUIActions {
         onExportEncryptedBackup: ((String) async -> (Data?, String?))? = nil,
         onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))? = nil,
         onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)? = nil,
-        onSaveFanpageConnection: ((String, String) -> String?)? = nil,
+        onSaveFanpageConnection: ((String, String, String) -> String?)? = nil,
         onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
+        onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))? = nil,
+        onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))? = nil,
         onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
         self.onFlagsChanged = onFlagsChanged
@@ -198,6 +202,8 @@ public struct SGBusinessUIActions {
         self.onRestoreEncryptedBackup = onRestoreEncryptedBackup
         self.onSaveFanpageConnection = onSaveFanpageConnection
         self.onConnectFanpage = onConnectFanpage
+        self.onSelectFanpagePage = onSelectFanpagePage
+        self.onDisconnectFanpage = onDisconnectFanpage
         self.onResolveJobIssue = onResolveJobIssue
     }
 }
@@ -292,7 +298,7 @@ public struct SGBusinessSuiteHomeView: View {
 
             Section("Vận hành") {
                 NavigationLink {
-                    SGFanpageConnectionView(summary: data.fanpageConnection, onSave: actions.onSaveFanpageConnection, onConnect: actions.onConnectFanpage)
+                    SGFanpageConnectionView(summary: data.fanpageConnection, onSave: actions.onSaveFanpageConnection, onConnect: actions.onConnectFanpage, onSelectPage: actions.onSelectFanpagePage, onDisconnect: actions.onDisconnectFanpage)
                 } label: {
                     SGMenuRow(systemImage: "f.square.fill", color: Color(red: 0.09, green: 0.47, blue: 0.95), title: "Kết nối Fanpage", value: data.fanpageConnection.state.title)
                 }
@@ -654,8 +660,12 @@ public struct SGAutomationView: View {
         .navigationTitle("Tự động hoá & AI")
         .sheet(isPresented: $showingAddRule) {
             SGKeywordRuleFormView { rule in
+                guard let onRulesChanged else {
+                    aiError = "Chưa nối lưu luật trả lời nên luật chưa được lưu."
+                    return
+                }
                 rules.append(rule)
-                onRulesChanged?(rules)
+                onRulesChanged(rules)
             }
         }
     }
@@ -705,6 +715,15 @@ public struct SGAutomationView: View {
             aiError = "Nhập API key trước khi lưu cấu hình AI."
             return
         }
+        if provider == .custom {
+            let raw = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = URL(string: raw)
+            let isLocal = url?.host == "localhost" || url?.host == "127.0.0.1"
+            guard let url, url.scheme == "https" || (url.scheme == "http" && isLocal), url.host != nil else {
+                aiError = "Địa chỉ API tuỳ chỉnh phải là https:// hợp lệ để API key không lộ trên đường truyền."
+                return
+            }
+        }
         guard let onAIConfigSaved else {
             aiError = "Chưa nối lưu cấu hình AI nên chưa lưu được."
             return
@@ -718,8 +737,12 @@ public struct SGAutomationView: View {
         Binding(
             get: { flags[keyPath: keyPath] },
             set: { newValue in
+                guard let onFlagsChanged else {
+                    aiError = "Chưa nối lưu cấu hình tự động hoá nên thay đổi chưa được lưu."
+                    return
+                }
                 flags[keyPath: keyPath] = newValue
-                onFlagsChanged?(flags)
+                onFlagsChanged(flags)
             }
         )
     }
@@ -729,8 +752,12 @@ public struct SGAutomationView: View {
             get: { rules.indices.contains(index) ? rules[index].enabled : false },
             set: { newValue in
                 guard rules.indices.contains(index) else { return }
+                guard let onRulesChanged else {
+                    aiError = "Chưa nối lưu luật trả lời nên thay đổi chưa được lưu."
+                    return
+                }
                 rules[index].enabled = newValue
-                onRulesChanged?(rules)
+                onRulesChanged(rules)
             }
         )
     }
@@ -948,12 +975,6 @@ public struct SGCampaignsView: View {
     public let accountNames: [String]
     public var onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)?
     public var onCampaignRunningChanged: ((String, Bool) -> Void)?
-    public var onExportEncryptedBackup: ((String) async -> (Data?, String?))?
-    public var onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))?
-    public var onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)?
-    public var onSaveFanpageConnection: ((String, String) -> String?)?
-    public var onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))?
-    public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
     @State private var showingCreate = false
     @State private var errorMessage: String?
 
@@ -963,24 +984,12 @@ public struct SGCampaignsView: View {
         accountNames: [String] = [],
         onCreateCampaign: ((String, String, String) -> SGCampaignSummary?)? = nil,
         onCampaignRunningChanged: ((String, Bool) -> Void)? = nil,
-        onExportEncryptedBackup: ((String) async -> (Data?, String?))? = nil,
-        onPreviewEncryptedBackup: ((Data, String) async -> (SGEncryptedBackupPreview?, String?))? = nil,
-        onRestoreEncryptedBackup: ((SGBusinessBackup) -> String?)? = nil,
-        onSaveFanpageConnection: ((String, String) -> String?)? = nil,
-        onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
-        onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
         _campaigns = State(initialValue: campaigns)
         self.revenueTodayVND = revenueTodayVND
         self.accountNames = accountNames
         self.onCreateCampaign = onCreateCampaign
         self.onCampaignRunningChanged = onCampaignRunningChanged
-        self.onExportEncryptedBackup = onExportEncryptedBackup
-        self.onPreviewEncryptedBackup = onPreviewEncryptedBackup
-        self.onRestoreEncryptedBackup = onRestoreEncryptedBackup
-        self.onSaveFanpageConnection = onSaveFanpageConnection
-        self.onConnectFanpage = onConnectFanpage
-        self.onResolveJobIssue = onResolveJobIssue
     }
 
     public var body: some View {

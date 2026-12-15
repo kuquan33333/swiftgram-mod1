@@ -1,6 +1,6 @@
 # 12 — Zalo Web transport thật: thiết kế từng bước theo bằng chứng
 
-Ngày: 15/12/2026. Trạng thái: **thiết kế + skeleton, chưa nối mạng thật, chưa kiểm chứng trên thiết bị**.
+Ngày: 15/12/2026. Trạng thái: **thiết kế + skeleton + crypto thật đã test vector, chưa nối mạng thật, chưa kiểm chứng trên thiết bị**.
 
 ## Nguồn bằng chứng
 
@@ -103,13 +103,13 @@ Theo `sendMessage.js handleMessage`:
 - Hằng endpoint + builder URL/form cho từng bước QR/login (thuần, test được, không mạng).
 - `SGZaloWebSession` (cookie header, imei, userAgent, apiType/apiVersion, secretKey ref) — chỉ giữ tham chiếu, bí mật thật ở Keychain tầng app.
 - Khung WS: encode/decode header 4 byte, bảng cmd → loại sự kiện.
-- `SGZaloCrypto` protocol cho AES-CBC params/response và AES-GCM+inflate sự kiện (chưa implement: cần CommonCrypto/CryptoKit + zlib, kiểm chứng vector trên iOS).
+- `SGZaloCrypto` protocol + bản thật `SGZaloWebCrypto` trong `ZaloCrypto.swift`: AES-CBC params/response, AES-GCM+inflate sự kiện encrypt 0–3, ParamsEncryptor (zcid/encryptKey), signkey MD5, imei MD5(userAgent). Thuần Swift, không dep CryptoKit/CommonCrypto/zlib; vector độc lập (RFC 1321, FIPS-197, openssl AES-256-CBC, node:crypto AES-256-GCM+zlib) pass trên Linux, module Zalo 30/30 test warnings-as-errors.
 - `SGZaloWebTransport: SGZaloTransport` với proxy gate bắt buộc trước requestQR/pollQR/sendText; phần mạng thật ném `notConnected("transport-chua-noi")` thay vì giả vờ chạy.
 
 ## Chưa kiểm chứng / rủi ro còn lại
 
 1. Chưa chạy bất kỳ request thật nào tới id.zalo.me/wpa.chat.zalo.me từ iPhone; toàn bộ bằng chứng là code zca-js 2.4.0 trong workspace, giao thức có thể đã đổi sau bản đó.
-2. AES-CBC params (ParamsEncryptor, encodeAES secretKey) và AES-GCM+inflate sự kiện chưa implement/kiểm chứng vector Swift; khoá cố định zcid trong zca-js cần rà soát giấy phép trước khi dùng.
+2. AES-CBC/GCM/inflate/MD5 đã implement thuần Swift và khớp vector độc lập; còn chưa kiểm chứng là server Zalo thật chấp nhận params/sự kiện giải mã đúng trên iPhone. Khoá cố định zcid là hằng giao thức quan sát từ zca-js, cần rà soát giấy phép/điều khoản trước thương mại. Hiệu năng crypto thuần với sự kiện lớn cần đo trên iPhone.
 3. Cookie jar trên iOS: URLSession tự quản cookie theo domain; cần kiểm chứng cookie `zpsid`/`zpw_sek` sống qua restart và không lẫn giữa các nick (mỗi nick một URLSession + HTTPCookieStorage riêng, không dùng shared).
 4. WebSocket qua proxy SOCKS5/HTTP bằng URLSessionWebSocketTask + connectionProxyDictionary chưa chứng minh trên iOS thật; nếu không qua được proxy thì phải dừng nick, không chạy IP thật.
 5. Long-poll waiting-scan/waiting-confirm giữ request lâu: cần timeout/ huỷ khi người dùng đóng màn QR, tránh giữ nhiều poll song song.

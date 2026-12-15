@@ -2,7 +2,7 @@
 // Bí mật CHỈ ở env/secret của Worker, không ghi trong code:
 //   FB_APP_ID, FB_APP_SECRET, FB_VERIFY_TOKEN,
 //   APNS_TEAM_ID, APNS_KEY_ID, APNS_KEY_P8 (nội dung .p8),
-//   RELAY_API_KEY (tuỳ chọn, app gửi header X-Relay-Key)
+//   RELAY_API_KEY (BẮT BUỘC >=32 ký tự, app gửi header X-Relay-Key; thiếu là fail-closed)
 // Bindings: KV EVENTS (hàng đợi sự kiện + dedupe), KV DEVICES (thiết bị APNs)
 
 const MAX_BODY = 256 * 1024;
@@ -46,6 +46,21 @@ export function verifyChallenge(params, expectedToken) {
 const sid = (v) => (typeof v === "string" && v ? v : typeof v === "number" ? String(v) : null);
 
 // Bóc payload Messenger thành sự kiện gọn, khớp SGFBWebhookEvent phía app.
+
+// Callback OAuth: Meta chuyển hướng trình duyệt về relay (redirect_uri https
+// đã khai trong Meta App), relay chuyển tiếp code/state về app qua custom
+// scheme để ASWebAuthenticationSession bắt được. Chỉ chuyển các trường OAuth
+// đã biết, không phản chiếu query tuỳ ý (tránh open-redirect/XSS qua scheme).
+export const APP_CALLBACK_SCHEME = "swiftgram-business";
+export function oauthCallbackRedirect(params) {
+  const target = new URL(`${APP_CALLBACK_SCHEME}://facebook-oauth`);
+  for (const name of ["code", "state", "error", "error_reason", "error_description"]) {
+    const value = params.get(name);
+    if (value) target.searchParams.set(name, value.slice(0, 1024));
+  }
+  return target.toString();
+}
+
 export function parseEvents(payload) {
   if (!payload || payload.object !== "page" || !Array.isArray(payload.entry)) return [];
   const events = [];
@@ -186,9 +201,16 @@ async function sendAPNs(env, device, event) {
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
 
-function authorized(request, env) {
-  if (!env.RELAY_API_KEY) return true;
-  return timingSafeEqual(request.headers.get("x-relay-key") || "", env.RELAY_API_KEY);
+export function relayAuthError(request, env) {
+  if (typeof env.RELAY_API_KEY !== "string" || env.RELAY_API_KEY.length < 32) {
+    return json({ error: "relay-not-configured" }, 503);
+  }
+  return timingSafeEqual(request.headers.get("x-relay-key") || "", env.RELAY_API_KEY)
+    ? null : json({ error: "unauthorized" }, 401);
+}
+export const isValidPageID = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+export function deviceCanReceivePush(device, event) {
+  return Array.isArray(device?.page_ids) && device.page_ids.includes(event.page_id);
 }
 
 async function readBody(request) {
@@ -228,8 +250,7 @@ async function pushToDevices(env, event) {
     const raw = await env.DEVICES.get(name);
     if (!raw) continue;
     const device = JSON.parse(raw);
-    if (Array.isArray(device.page_ids) && device.page_ids.length &&
-        !device.page_ids.includes(event.page_id)) continue;
+    if (!deviceCanReceivePush(device, event)) continue;
     try {
       const result = await sendAPNs(env, device, event);
       if (result.dead) await env.DEVICES.delete(name);
@@ -238,7 +259,7 @@ async function pushToDevices(env, event) {
 }
 
 async function handleOAuthExchange(request, env) {
-  if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+  const authError = relayAuthError(request, env); if (authError) return authError;
   if (!env.FB_APP_ID || !env.FB_APP_SECRET) return json({ error: "relay-not-configured" }, 500);
   if (await rateLimited(env.EVENTS, "oauth", 30, 60)) return json({ error: "rate-limited" }, 429);
   const { code, redirect_uri } = JSON.parse(await readBody(request) || "{}");
@@ -272,7 +293,7 @@ async function handleOAuthExchange(request, env) {
 }
 
 async function handleDeviceRegister(request, env) {
-  if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+  const authError = relayAuthError(request, env); if (authError) return authError;
   const body = JSON.parse(await readBody(request) || "{}");
   const token = String(body.device_token || "").toLowerCase();
   if (!/^[0-9a-f]{32,200}$/.test(token) || !body.bundle_id) {
@@ -283,7 +304,8 @@ async function handleDeviceRegister(request, env) {
     device_token: token,
     bundle_id: String(body.bundle_id).slice(0, 200),
     environment: body.environment === "sandbox" ? "sandbox" : "production",
-    page_ids: Array.isArray(body.page_ids) ? body.page_ids.map(String).slice(0, 50) : [],
+    page_ids: Array.isArray(body.page_ids)
+      ? [...new Set(body.page_ids.map(String).filter(isValidPageID))].slice(0, 50) : [],
     app_version: String(body.app_version || "").slice(0, 50),
     updated_at: new Date().toISOString(),
   };
@@ -292,11 +314,12 @@ async function handleDeviceRegister(request, env) {
 }
 
 async function handleEventsPoll(request, env) {
-  if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
-  if (!env.EVENTS) return json({ events: [] });
+  const authError = relayAuthError(request, env); if (authError) return authError;
   const url = new URL(request.url);
   const pageID = url.searchParams.get("page_id") || "";
-  const prefix = pageID ? `event:${pageID}:` : "event:";
+  if (!isValidPageID(pageID)) return json({ error: "page-id-required" }, 400);
+  const prefix = `event:${pageID}:`;
+  if (!env.EVENTS) return json({ events: [] });
   const list = await env.EVENTS.list({ prefix, limit: 100 });
   const events = [];
   for (const { name } of list.keys) {
@@ -308,14 +331,19 @@ async function handleEventsPoll(request, env) {
 }
 
 async function handleEventsAck(request, env) {
-  if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
-  const { keys } = JSON.parse(await readBody(request) || "{}");
+  const authError = relayAuthError(request, env); if (authError) return authError;
+  const { page_id: pageID, keys } = JSON.parse(await readBody(request) || "{}");
+  if (!isValidPageID(pageID) || !Array.isArray(keys)) {
+    return json({ error: "page-id-required" }, 400);
+  }
+  const prefix = `event:${pageID}:`;
+  const scoped = keys.slice(0, 100);
+  if (scoped.some((key) => typeof key !== "string" || !key.startsWith(prefix))) {
+    return json({ error: "event-key-out-of-scope" }, 400);
+  }
   let deleted = 0;
-  for (const key of Array.isArray(keys) ? keys.slice(0, 100) : []) {
-    if (typeof key === "string" && key.startsWith("event:") && env.EVENTS) {
-      await env.EVENTS.delete(key);
-      deleted++;
-    }
+  for (const key of scoped) {
+    if (env.EVENTS) { await env.EVENTS.delete(key); deleted++; }
   }
   return json({ ok: true, deleted });
 }
@@ -333,6 +361,9 @@ export default {
       }
       if (url.pathname === "/facebook/webhook" && request.method === "POST") {
         return await handleWebhookPost(request, env, ctx);
+      }
+      if (url.pathname === "/facebook/oauth/callback" && request.method === "GET") {
+        return Response.redirect(oauthCallbackRedirect(url.searchParams), 302);
       }
       if (url.pathname === "/facebook/oauth/exchange" && request.method === "POST") {
         return await handleOAuthExchange(request, env);

@@ -29,7 +29,11 @@ chủ dự án nghiệm thu trên iPhone thật.
   Transport giao thức thật là điểm nối riêng, chưa có.
 - Facebook Fanpage: cửa sổ 24 giờ (postback gia hạn), chuẩn hoá webhook,
   **private reply đúng một lần, token hết hạn thì dừng Page** (957cde2), Graph
-  transport đã code. Relay/OAuth/APNs là điểm nối riêng, chưa có.
+  transport đã code. Relay Worker + đăng nhập Facebook trong app đã code ở
+  staging: ASWebAuthenticationSession → callback relay
+  (`/facebook/oauth/callback` chuyển code/state về scheme app) → đổi code qua
+  relay → chọn Page → token cất Keychain → subscribe webhook → ngắt kết nối
+  xoá token. Chưa deploy relay, chưa test iPhone/Meta App thật.
 - AI engine: cấu hình nhà cung cấp, catalog/giá/tồn kho, kho kiến thức, prompt
   tối thiểu, kiểm tra giá bịa, **tự nhận model + kiểm tra kết nối, phân loại ý
   định/handoff, chống bịa giá-tồn kho** (957cde2), HTTP transport đã code.
@@ -57,8 +61,10 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
 - **Zalo transport thật**: chưa có giao thức Zalo Web thật (QR/cookie phiên,
   WebSocket listener, heartbeat/reconnect, khôi phục phiên). Hiện là máy trạng
   thái + hàng đợi + circuit breaker quanh một transport chưa nối.
-- **Facebook relay/OAuth/APNs**: chưa có relay webhook xác thực chữ ký, OAuth
-  Page, push APNs; cửa sổ 24 giờ đã persist, token vẫn chờ OAuth/Keychain thật.
+- **Facebook relay/OAuth/APNs**: relay Worker và luồng OAuth/chọn Page/Keychain/
+  subscribe trong app đã code ở staging nhưng **chưa deploy relay, chưa khai
+  Meta App/Redirect URI, chưa App Review, chưa test iPhone**; APNs còn chờ
+  entitlement/key sau ký thật.
 - **UI thao tác thật**: màn hình Business Suite chủ yếu hiển thị; chưa đủ
   thêm/sửa/xoá khách, thêm nick/quét QR, nhập key AI/chọn model, kiểm tra
   proxy, tạo/dừng campaign ngay trong app.
