@@ -771,3 +771,12 @@
 "BusinessTools.InboxSave" = "Lưu";
 
 "BusinessTools.BotStorageFailed" = "Telegram có thể đã xử lý yêu cầu, nhưng không cập nhật được khóa bảo mật trên thiết bị. Kiểm tra lại trước khi thử lại.";
+
+"BusinessTools.TaskSelect" = "Chọn tác vụ trên trang này";
+"BusinessTools.TaskReviewedStop" = "Tạm dừng hoặc hủy tác vụ đã chọn?";
+"BusinessTools.TaskLocalStopNote" = "Chỉ yêu cầu dừng cục bộ. Kết quả trên Telegram có thể chưa xác định.";
+"BusinessTools.TaskChanged" = "Tác vụ đã thay đổi hoặc không thể thao tác. Hãy làm mới.";
+"BusinessTools.TaskPrevious" = "Trang trước";
+"BusinessTools.TaskFilterAll" = "Tất cả trạng thái";
+"BusinessTools.TaskSelected" = "Đang chọn";
+"BusinessTools.TaskStopRequested" = "Đã cập nhật trạng thái dừng cục bộ.";
