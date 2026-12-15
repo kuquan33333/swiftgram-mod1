@@ -883,6 +883,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             |> distinctUntilChanged
         )
         
+        let alternateIconFailure = Atomic<AppIconChangeFailure?>(value: nil)
         let applicationBindings = TelegramApplicationBindings(isMainApp: true, appBundleId: baseAppBundleId, appBuildType: buildConfig.isAppStoreBuild ? .public : .internal, containerPath: appGroupUrl.path, appSpecificScheme: buildConfig.appSpecificUrlScheme, openUrl: { url in
             var parsedUrl = URL(string: url)
             if let parsed = parsedUrl {
@@ -1093,27 +1094,42 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
         }, requestSetAlternateIconName: { name, completion in
             DispatchQueue.main.async {
+                _ = alternateIconFailure.swap(nil)
                 guard application.supportsAlternateIcons else {
+                    _ = alternateIconFailure.swap(.unsupported)
                     Logger.shared.log("App \(self.episodeId)", "Alternate icons are not supported by the installed app")
                     completion(false)
                     return
                 }
+                guard application.applicationState == .active else {
+                    _ = alternateIconFailure.swap(.inactive)
+                    completion(false)
+                    return
+                }
                 if let name = name {
-                    let iconsKey = UIDevice.current.userInterfaceIdiom == .pad ? "CFBundleIcons~ipad" : "CFBundleIcons"
-                    let icons = Bundle.main.object(forInfoDictionaryKey: iconsKey) as? [String: Any]
+                    let standard = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+                    let tablet = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons~ipad") as? [String: Any]
+                    let icons = UIDevice.current.userInterfaceIdiom == .pad ? (tablet ?? standard) : standard
                     let alternate = icons?["CFBundleAlternateIcons"] as? [String: Any]
-                    guard alternate?[name] != nil else {
+                    guard alternate?[name] is [String: Any] else {
+                        _ = alternateIconFailure.swap(.missingDeclaration)
                         Logger.shared.log("App \(self.episodeId)", "Alternate icon missing from installed Info.plist: \(name)")
                         completion(false)
                         return
                     }
                 }
                 application.setAlternateIconName(name, completionHandler: { error in
-                    if let error = error as NSError? {
-                        Logger.shared.log("App \(self.episodeId)", "Alternate icon change failed: \(error.domain) (\(error.code))")
-                    }
                     DispatchQueue.main.async {
-                        completion(error == nil)
+                        if let error = error as NSError? {
+                            _ = alternateIconFailure.swap(.system(domain: error.domain, code: error.code))
+                            Logger.shared.log("App \(self.episodeId)", "Alternate icon change failed: \(error.domain) (\(error.code))")
+                            completion(false)
+                        } else if application.alternateIconName != name {
+                            _ = alternateIconFailure.swap(.readbackMismatch)
+                            completion(false)
+                        } else {
+                            completion(true)
+                        }
                     }
                 })
             }
@@ -1141,6 +1157,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 UIDevice.current.setValue(value, forKey: "orientation")
                 UINavigationController.attemptRotationToDeviceOrientation()
             }
+        }, getAlternateIconFailure: {
+            alternateIconFailure.with { $0 }
         })
         
         let accountManager: AccountManager<TelegramAccountManagerTypes> = setupAccountManager(basePath: rootPath + "/accounts-metadata", isTemporary: false, isReadOnly: false, useCaches: true, removeDatabaseOnError: true, resetLocalSecrets: {
