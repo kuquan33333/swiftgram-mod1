@@ -711,3 +711,18 @@
 "BusinessTools.WorkspaceTasks" = "Tổng quan tác vụ";
 "BusinessTools.WorkspaceStopShort" = "Dừng";
 "BusinessTools.WorkspaceBack" = "Công cụ";
+
+/* Business Suite CRM workspace */
+"BusinessCRM.ListTitle" = "Danh sách khách hàng";
+"BusinessCRM.ProfileTitle" = "Hồ sơ khách hàng";
+"BusinessCRM.BackToList" = "Về danh sách (bỏ thay đổi chưa lưu)";
+"BusinessCRM.FilterAll" = "Tất cả trạng thái";
+"BusinessCRM.SortDefault" = "Thứ tự mặc định";
+"BusinessCRM.SortAZ" = "Tên A–Z";
+"BusinessCRM.SortZA" = "Tên Z–A";
+"BusinessCRM.EmptyCustomers" = "Chưa có khách hàng phù hợp. Thêm khách hoặc thay đổi bộ lọc.";
+"BusinessCRM.DetailsSection" = "Thông tin khách hàng";
+"BusinessCRM.ConsentSection" = "Quyền liên hệ";
+"BusinessCRM.FollowUpSection" = "Lịch chăm sóc & lịch sử";
+"BusinessCRM.LinkSection" = "Hội thoại & xử lý trùng";
+"BusinessCRM.DeleteSection" = "Xóa hồ sơ";
