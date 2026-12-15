@@ -6143,6 +6143,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                             self?.navigationButtonAction(.openChatInfo(expandAvatar: true, section: nil))
                         })))
                         
+                        // User-requested CRM navigation is only available for a
+                        // private human chat on the currently enabled account.
+                        if let user = peer as? TelegramUser, user.botInfo == nil,
+                           user.id != context.account.peerId, user.id.namespace == Namespaces.Peer.CloudUser,
+                           let root = context.sharedContext.mainWindow?.viewController as? TelegramRootController,
+                           let title = root.nativeCRMMenuTitle(accountID: context.account.id.int64) {
+                            items.append(.action(ContextMenuActionItem(text: title, icon: { theme in
+                                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Info"), color: theme.actionSheet.primaryTextColor)
+                            }, action: { [weak self] _, f in
+                                f(.dismissWithoutContent)
+                                guard let self, let current = self.presentationInterfaceState.renderedPeer?.chatMainPeer as? TelegramUser,
+                                      current.id == user.id, current.botInfo == nil,
+                                      let root = self.context.sharedContext.mainWindow?.viewController as? TelegramRootController else { return }
+                                self.view.endEditing(true)
+                                root.openCRMFromNativeChat(accountID: self.context.account.id.int64,
+                                                           peerID: current.id, displayName: current.debugDisplayTitle)
+                            })))
+                        }
+
                         if canViewStats {
                             items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.ChannelInfo_Stats, icon: { theme in
                                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Statistics"), color: theme.actionSheet.primaryTextColor)
