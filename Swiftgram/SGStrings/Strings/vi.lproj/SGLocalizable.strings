@@ -917,3 +917,6 @@
 "BusinessTools.RuleEditDone" = "Đã lưu thay đổi quy tắc.";
 "BusinessTools.BackupNativeUnavailable" = "Trình sao lưu gốc chưa khả dụng với quyền truy cập hiện tại. Chưa thực hiện khôi phục.";
 "BusinessTools.ContentMediaCaptionTooLong" = "Nội dung bản nháp quá dài để chuyển kèm tệp. Hãy rút ngắn trước khi tiếp tục.";
+"BusinessTools.AutomationNativeBusiness" = "Cài đặt Telegram Business";
+"BusinessTools.AutomationNativeBusinessNote" = "Mở cài đặt Business chính thức của Telegram cho các tính năng được hỗ trợ như lời chào và tin nhắn vắng mặt. Tính khả dụng tùy tài khoản đang đăng nhập. Đây là cài đặt máy chủ riêng: công tắc dừng của Business Suite không tắt chúng. Hãy kiểm tra và tắt trong chính Telegram.";
+"BusinessTools.AutomationNativeOpen" = "Mở cài đặt chính thức";
