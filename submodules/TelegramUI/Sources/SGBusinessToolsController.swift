@@ -1897,13 +1897,15 @@ final class SGBusinessToolsController: ViewController {
         let gate = self.accountGate
         self.inboxEventQueue.async { [weak self] in
             do {
-                try gate.withLocalAccess(accountID: accountID) {
-                    guard flags.isEnabled(.inbox) else { return }
-                    // Keep batches bounded, with no copied message text.
-                    for start in stride(from: 0, to: events.count, by: 256) {
-                        guard flags.isEnabled(.inbox) else { return }
+                // Release the local account gate between bounded transactions.
+                // Logout does not wait for an entire notification backlog.
+                for start in stride(from: 0, to: events.count, by: 256) {
+                    let admitted = try gate.withLocalAccess(accountID: accountID) {
+                        guard flags.isEnabled(.inbox) else { return false }
                         _ = try inbox.recordInboundBatch(Array(events[start..<min(start + 256, events.count)]))
+                        return true
                     }
+                    if !admitted { return }
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
