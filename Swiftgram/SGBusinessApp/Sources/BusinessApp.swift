@@ -22,6 +22,8 @@ public final class SGBusinessApp {
     final class SGZaloRuntime {
         var clients: [SGAccountKey: SGZaloWebClient] = [:]
         var transports: [SGAccountKey: SGZaloWebTransport] = [:]
+        var draining: Set<SGAccountKey> = []
+        let lock = NSLock()
     }
     let zaloRuntime = SGZaloRuntime()
     /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
@@ -30,6 +32,9 @@ public final class SGBusinessApp {
     /// APNs/local notification tầng app. Không chiếm delegate của
     /// Swiftgram gốc; app delegate chuyển tiếp token/response vào đây.
     public let pushNotifications: SGPushNotificationManager
+    /// Executor automation dùng chung: keyword/AI -> job queue Zalo/Facebook,
+    /// takeover/cooldown/chống lặp, handoff + thông báo, nhật ký bền vững.
+    public private(set) var automationExecutor: SGAutomationExecutor!
     private let defaults: UserDefaults
     /// Page chờ chọn sau đăng nhập Facebook. Chứa token Page nên CHỈ ở bộ nhớ,
     /// hết hạn nhanh, không bao giờ ghi UserDefaults/SQLite/log.
@@ -58,6 +63,12 @@ public final class SGBusinessApp {
         // nguồn dữ liệu duy nhất, bản chụp cũ có thể làm sống lại khách
         // đã opt-out/xoá và lộ dữ liệu khách ngoài vùng bảo vệ của DB.
         defaults.removeObject(forKey: "sg.business.backup.v1")
+        // Nạp rules đã lưu vào coordinator ngay từ đầu (trước đây rules chỉ
+        // nằm trong UserDefaults, automation không bao giờ thấy).
+        var engine = coordinator.automation
+        engine.rules = loadRules()
+        coordinator.automation = engine
+        automationExecutor = makeAutomationExecutor()
         restoreZaloListeners()
     }
 
@@ -164,7 +175,7 @@ public final class SGBusinessApp {
         )
     }
 
-    private func loadRules() -> [SGKeywordRule] {
+    func loadRules() -> [SGKeywordRule] {
         guard let data = defaults.data(forKey: "sg.business.rules.v1"),
               let rules = try? JSONDecoder().decode([SGKeywordRule].self, from: data) else {
             return []
@@ -172,9 +183,37 @@ public final class SGBusinessApp {
         return rules
     }
 
-    private func loadAIConfig() -> SGAIConfig? {
+    func loadAIConfig() -> SGAIConfig? {
         guard let data = defaults.data(forKey: "sg.business.ai-config.v1") else { return nil }
         return try? JSONDecoder().decode(SGAIConfig.self, from: data)
+    }
+
+    func loadWorkingHours() -> SGWorkingHours {
+        guard let data = defaults.data(forKey: "sg.business.working-hours.v1"),
+              let hours = try? JSONDecoder().decode(SGWorkingHours.self, from: data) else {
+            return SGWorkingHours(enabled: false)
+        }
+        return hours
+    }
+
+    public func saveWorkingHours(_ hours: SGWorkingHours) {
+        if let data = try? JSONEncoder().encode(hours) {
+            defaults.set(data, forKey: "sg.business.working-hours.v1")
+        }
+    }
+
+    func loadShopCatalog() -> SGShopCatalog {
+        guard let data = defaults.data(forKey: "sg.business.shop-catalog.v1"),
+              let catalog = try? JSONDecoder().decode(SGShopCatalog.self, from: data) else {
+            return SGShopCatalog(products: [], knowledge: [])
+        }
+        return catalog
+    }
+
+    public func saveShopCatalog(_ catalog: SGShopCatalog) {
+        if let data = try? JSONEncoder().encode(catalog) {
+            defaults.set(data, forKey: "sg.business.shop-catalog.v1")
+        }
     }
 
     private static func providerTitle(_ provider: SGAIProviderKind) -> String {
@@ -500,10 +539,14 @@ public final class SGBusinessApp {
 
     public func uiActions() -> SGBusinessUIActions {
         SGBusinessUIActions(
+            onRefreshData: { [weak self] in self?.homeData() },
             onFlagsChanged: { [weak self] flags in self?.flags = flags; self?.persist() },
             onRulesChanged: { [weak self] rules in
                 guard let self, let data = try? JSONEncoder().encode(rules) else { return }
                 self.defaults.set(data, forKey: "sg.business.rules.v1")
+                var engine = self.coordinator.automation
+                engine.rules = rules
+                self.coordinator.automation = engine
             },
             onAIConfigSaved: { [weak self] config, apiKey in
                 guard let self else { return }
@@ -851,9 +894,25 @@ public final class SGBusinessApp {
             var processed = 0
             for item in queued {
                 if let normalized = client.normalize(item.event) {
-                    _ = coordinator.handleInbound(
-                        event: normalized.event, summary: normalized.summary,
-                        customer: nil, now: Date())
+                    var summary = normalized.summary
+                    let customer = upsertFanpageCustomer(
+                        page: page, psid: item.event.senderPSID,
+                        name: item.event.senderName)
+                    summary.customerID = customer?.id
+                    inboxLock.lock()
+                    inboxStore.apply([.upsert(summary)])
+                    inboxLock.unlock()
+                    let route: SGAutomationRoute
+                    if item.event.kind == .comment, let commentID = item.event.commentID,
+                       !commentID.isEmpty {
+                        route = .facebookPrivateReply(commentID: commentID)
+                    } else {
+                        route = .facebookMessage
+                    }
+                    _ = await automationExecutor.execute(
+                        event: normalized.event, summary: summary,
+                        customer: customer, consentRecords: loadConsentRecords(),
+                        route: route, now: Date())
                     processed += 1
                     if !item.event.isFromPage {
                         _ = await pushNotifications.scheduleLocalNotification(
@@ -992,6 +1051,12 @@ public final class SGBusinessApp {
         // không chụp snapshot plaintext vào UserDefaults nữa.
         saveFlags()
         defaults.removeObject(forKey: "sg.business.backup.v1")
+        // Nạp rules đã lưu vào coordinator ngay từ đầu (trước đây rules chỉ
+        // nằm trong UserDefaults, automation không bao giờ thấy).
+        var engine = coordinator.automation
+        engine.rules = loadRules()
+        coordinator.automation = engine
+        automationExecutor = makeAutomationExecutor()
         restoreZaloListeners()
     }
 

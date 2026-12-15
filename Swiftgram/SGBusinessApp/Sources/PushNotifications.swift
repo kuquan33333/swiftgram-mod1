@@ -268,6 +268,11 @@ public final class SGPushNotificationManager: @unchecked Sendable {
     public func handleNotificationResponse(
         userInfo: [AnyHashable: Any], connectedPageID: String?
     ) -> SGNotificationRoute? {
+        if let route = Self.automationHandoffRoute(userInfo: userInfo) {
+            storePendingRoute(route)
+            onOpenConversation?(route)
+            return route
+        }
         guard let push = SGFBRelayPush.parse(userInfo: userInfo) else { return nil }
         if let connectedPageID, !connectedPageID.isEmpty, push.pageID != connectedPageID {
             return nil
@@ -367,6 +372,78 @@ public final class SGPushNotificationManager: @unchecked Sendable {
             return true
         } catch {
             setLastError("Không hiện được thông báo Fanpage: \(error.localizedDescription)")
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
+    /// Route từ thông báo handoff automation (Zalo/Facebook đều mở đúng
+    /// hội thoại + tài khoản gửi). Nil nếu không phải loại thông báo này.
+    public static func automationHandoffRoute(
+        userInfo: [AnyHashable: Any]
+    ) -> SGNotificationRoute? {
+        guard userInfo["sg_type"] as? String == "automation_handoff",
+              let platformRaw = userInfo["platform"] as? String,
+              let platform = SGPlatform(rawValue: platformRaw),
+              let accountID = userInfo["account_id"] as? String, !accountID.isEmpty,
+              let conversationID = userInfo["conversation_id"] as? String,
+              !conversationID.isEmpty else { return nil }
+        return SGNotificationRoute(
+            conversation: SGConversationKey(
+                account: SGAccountKey(platform: platform, localAccountID: accountID),
+                remoteConversationID: conversationID),
+            messageID: userInfo["message_id"] as? String ?? "",
+            kind: "automation_handoff")
+    }
+
+    /// Thông báo local khi automation chuyển việc cho người thật.
+    /// Chống trùng theo task + số lần thông báo: handoff gộp trong cửa sổ
+    /// không reo lại, quá cửa sổ mới nhắc lại một lần.
+    @discardableResult
+    public func scheduleAutomationHandoffNotification(
+        task: SGAutomationHandoffTask, accountName: String
+    ) async -> Bool {
+        let dedupeID = "handoff|\(task.id.uuidString)|\(task.notificationCount)"
+        let alreadySeen: Bool = withLock {
+            var seen = defaults.stringArray(forKey: localDedupeKey) ?? []
+            if seen.contains(dedupeID) { return true }
+            seen.append(dedupeID)
+            if seen.count > 200 { seen.removeFirst(seen.count - 200) }
+            defaults.set(seen, forKey: localDedupeKey)
+            return false
+        }
+        if alreadySeen { return false }
+        #if canImport(UserNotifications)
+        let state = await permissionState()
+        guard state == .authorized || state == .provisional || state == .ephemeral else {
+            return false
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Khách đang chờ người thật"
+        content.subtitle = accountName
+        let preview = task.inboundPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.body = preview.isEmpty
+            ? "Automation đã chuyển một hội thoại cho bạn xử lý."
+            : String(preview.prefix(160))
+        content.sound = .default
+        content.userInfo = [
+            "sg_type": "automation_handoff",
+            "task_id": task.id.uuidString,
+            "platform": task.conversation.account.platform.rawValue,
+            "account_id": task.conversation.account.localAccountID,
+            "conversation_id": task.conversation.remoteConversationID,
+            "message_id": task.inboundMessageID,
+            "reason": task.reason,
+        ]
+        let request = UNNotificationRequest(
+            identifier: "sg-handoff-\(dedupeID)", content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            return true
+        } catch {
+            setLastError("Không hiện được thông báo chuyển việc: \(error.localizedDescription)")
             return false
         }
         #else

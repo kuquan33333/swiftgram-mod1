@@ -81,7 +81,7 @@ public struct SGKnowledgeItem: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Catalog + kho kiến thức của shop. Tìm theo từ khoá đơn giản, không thư viện ngoài.
-public struct SGShopCatalog: Sendable {
+public struct SGShopCatalog: Codable, Sendable, Equatable {
     public var products: [SGProduct]
     public var knowledge: [SGKnowledgeItem]
     /// Phí ship cố định shop công bố (VND), được phép xuất hiện trong câu trả lời.

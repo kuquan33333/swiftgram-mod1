@@ -42,6 +42,13 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 5. [Hiệu năng, dung lượng và build](05-performance-and-size.md)
 6. [Lộ trình, kiểm thử và nghiệm thu](06-roadmap-and-acceptance.md)
 7. [Rủi ro và quyết định cần chốt](07-risks-and-decisions.md)
+8. [Trạng thái triển khai](08-status.md)
+9. [Audit sâu](09-deep-audit.md)
+10. [Bài học Codemagic](10-codemagic-lessons.md)
+11. [Tích hợp tab Chat](11-chat-tab-integration.md)
+12. [Transport Zalo Web](12-zalo-web-transport.md)
+13. [Điểm gắn Cài đặt/Chat](13-settings-chat-attachment.md)
+14. [Checklist pháp lý trước thương mại](14-legal-commercial-checklist.md)
 
 ## Ảnh demo giao diện
 

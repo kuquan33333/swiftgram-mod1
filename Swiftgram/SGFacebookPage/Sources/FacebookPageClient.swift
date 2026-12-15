@@ -363,6 +363,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         text: String,
         idempotencyKey: String,
         priority: SGJobPriority = .automation,
+        metadata: [String: String] = [:],
         now: Date = Date()
     ) -> SGJob? {
         guard !psid.isEmpty,
@@ -371,7 +372,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
               window(forPSID: psid).canReply(now: now) else { return nil }
         return enqueueJob(
             channel: .facebookMessage, recipientID: psid, text: text,
-            idempotencyKey: idempotencyKey, priority: priority, now: now)
+            idempotencyKey: idempotencyKey, priority: priority, metadata: metadata, now: now)
     }
 
     /// Xếp private reply vào hàng đợi. Quyền một-lần chỉ chiếm lúc gửi
@@ -382,6 +383,8 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         text: String,
         idempotencyKey: String,
         priority: SGJobPriority = .automation,
+        conversationID: String? = nil,
+        metadata: [String: String] = [:],
         now: Date = Date()
     ) -> SGJob? {
         guard !commentID.isEmpty,
@@ -389,22 +392,24 @@ public final class SGFacebookPageClient: @unchecked Sendable {
               !isNeedsLogin else { return nil }
         return enqueueJob(
             channel: .facebookPrivateReply, recipientID: commentID, text: text,
-            idempotencyKey: idempotencyKey, priority: priority, now: now)
+            idempotencyKey: idempotencyKey, priority: priority,
+            conversationID: conversationID, metadata: metadata, now: now)
     }
 
     private func enqueueJob(
         channel: SGJobChannel, recipientID: String, text: String,
-        idempotencyKey: String, priority: SGJobPriority, now: Date
+        idempotencyKey: String, priority: SGJobPriority,
+        conversationID: String? = nil, metadata: [String: String] = [:], now: Date
     ) -> SGJob? {
         var job = SGJob(
             idempotencyKey: idempotencyKey,
             account: page.accountKey,
             conversation: SGConversationKey(
-                account: page.accountKey, remoteConversationID: recipientID),
+                account: page.accountKey, remoteConversationID: conversationID ?? recipientID),
             priority: priority,
             state: .draft,
             createdAt: now,
-            payload: SGJobPayload(channel: channel, recipientID: recipientID, text: text)
+            payload: SGJobPayload(channel: channel, recipientID: recipientID, text: text, metadata: metadata)
         )
         guard job.transition(to: .validated), job.transition(to: .queued) else { return nil }
         guard jobStore.enqueueJob(job) else { return nil }

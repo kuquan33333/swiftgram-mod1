@@ -332,6 +332,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         text: String,
         priority: SGJobPriority = .automation,
         idempotencyKey: String,
+        metadata: [String: String] = [:],
         now: Date = Date()
     ) -> SGJob? {
         guard !conversationID.isEmpty,
@@ -343,7 +344,9 @@ public final class SGZaloWebClient: @unchecked Sendable {
             priority: priority,
             state: .draft,
             createdAt: now,
-            payload: SGJobPayload(channel: .zaloText, recipientID: conversationID, text: text, metadata: ["isGroup": isGroup ? "1" : "0"])
+            payload: SGJobPayload(
+                channel: .zaloText, recipientID: conversationID, text: text,
+                metadata: metadata.merging(["isGroup": isGroup ? "1" : "0"]) { _, system in system })
         )
         guard job.transition(to: .validated), job.transition(to: .queued) else { return nil }
         guard jobStore.enqueueJob(job) else { return nil }

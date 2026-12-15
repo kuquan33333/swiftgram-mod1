@@ -105,18 +105,18 @@ public struct SGZaloQRView: View {
            let image = UIImage(data: data) {
             Image(uiImage: image)
                 .resizable().interpolation(.none)
-                .frame(width: 240, height: 240)
+                .frame(maxWidth: 240).aspectRatio(1, contentMode: .fit)
                 .background(Color.white)
                 .cornerRadius(12)
                 .accessibilityLabel("Mã QR đăng nhập Zalo")
         } else {
             Image(systemName: "qrcode")
                 .font(.system(size: 96)).foregroundColor(.secondary)
-                .frame(width: 240, height: 240)
+                .frame(maxWidth: 240).aspectRatio(1, contentMode: .fit)
         }
         #else
         Image(systemName: "qrcode").font(.system(size: 96)).foregroundColor(.secondary)
-            .frame(width: 240, height: 240)
+            .frame(maxWidth: 240).aspectRatio(1, contentMode: .fit)
         #endif
     }
 

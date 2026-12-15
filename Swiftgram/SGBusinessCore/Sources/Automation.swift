@@ -50,8 +50,23 @@ public struct SGKeywordRule: Codable, Sendable, Equatable {
 
     public func matches(_ text: String) -> Bool {
         guard enabled else { return false }
-        let normalized = text.lowercased()
-        return keywords.contains { !$0.isEmpty && normalized.contains($0.lowercased()) }
+        let normalized = " " + Self.normalize(text) + " "
+        return keywords.contains { keyword in
+            let needle = Self.normalize(keyword)
+            return !needle.isEmpty && normalized.contains(" " + needle + " ")
+        }
+    }
+
+    /// Chuẩn hoá bỏ dấu + ranh giới từ: "gia" khớp "giá" nhưng không
+    /// khớp giữa một từ khác; cụm nhiều từ vẫn khớp theo thứ tự.
+    public static func normalize(_ text: String) -> String {
+        let folded = text.lowercased()
+            .replacingOccurrences(of: "đ", with: "d")
+            .applyingTransform(.stripDiacritics, reverse: false) ?? text.lowercased()
+        return folded
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
     }
 }
 
@@ -108,6 +123,7 @@ public struct SGAutomationEngine: Sendable {
         if !context.flags.platformEnabled(context.account.key.platform) { return .ignore(reason: "platform-off") }
         if !context.account.canSend { return .ignore(reason: "account-not-active") }
         if event.isFromSelf || event.isBot || event.isSystem { return .ignore(reason: "self-bot-system") }
+        if event.receivedAt.timeIntervalSince(context.now) > 5 * 60 { return .ignore(reason: "future-event") }
         if context.now.timeIntervalSince(event.receivedAt) > context.maxEventAge { return .ignore(reason: "stale-event") }
         if takeover.isTakenOver(lastManualReplyAt: context.lastManualReplyAt, now: context.now) {
             return .ignore(reason: "manual-takeover")

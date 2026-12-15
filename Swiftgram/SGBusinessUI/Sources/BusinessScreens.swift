@@ -210,6 +210,7 @@ public struct SGBusinessHomeData: Sendable {
 /// Callback thao tác thật do tầng app/storage cung cấp. View cập nhật lạc quan
 /// rồi gọi callback để lưu; callback nil thì hiện lỗi rõ, không giả vờ đã lưu.
 public struct SGBusinessUIActions {
+    public var onRefreshData: (() async -> SGBusinessHomeData?)?
     public var onFlagsChanged: ((SGFeatureFlags) -> Void)?
     public var onRulesChanged: (([SGKeywordRule]) -> Void)?
     public var onAIConfigSaved: ((SGAIConfig, String) -> Void)?
@@ -239,6 +240,7 @@ public struct SGBusinessUIActions {
     public var onDeleteZaloAccount: ((SGAccountKey) -> String?)?
 
     public init(
+        onRefreshData: (() async -> SGBusinessHomeData?)? = nil,
         onFlagsChanged: ((SGFeatureFlags) -> Void)? = nil,
         onRulesChanged: (([SGKeywordRule]) -> Void)? = nil,
         onAIConfigSaved: ((SGAIConfig, String) -> Void)? = nil,
@@ -266,6 +268,7 @@ public struct SGBusinessUIActions {
         onDeleteZaloAccount: ((SGAccountKey) -> String?)? = nil,
         onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
     ) {
+        self.onRefreshData = onRefreshData
         self.onFlagsChanged = onFlagsChanged
         self.onRulesChanged = onRulesChanged
         self.onAIConfigSaved = onAIConfigSaved
@@ -324,18 +327,37 @@ struct SGErrorBanner: View {
 // MARK: - Trang chủ Business Suite (mở từ Cài đặt)
 
 public struct SGBusinessSuiteHomeView: View {
-    public let data: SGBusinessHomeData
+    @State private var data: SGBusinessHomeData
+    @State private var refreshRevision = 0
+    @State private var isRefreshing = false
+    @State private var refreshError: String?
     public let actions: SGBusinessUIActions
     public weak var wrapperController: LegacyController?
 
     public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
-        self.data = data
+        _data = State(initialValue: data)
         self.actions = actions
         self.wrapperController = wrapperController
     }
 
+    private func refresh() async {
+        guard let onRefreshData = actions.onRefreshData, !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        if let updated = await onRefreshData() {
+            data = updated
+            refreshRevision += 1
+            refreshError = nil
+        } else {
+            refreshError = "Chưa làm mới được dữ liệu. Kiểm tra kết nối rồi kéo xuống thử lại."
+        }
+    }
+
     public var body: some View {
         List {
+            if let refreshError {
+                Section { SGErrorBanner(message: refreshError) }
+            }
             Section("Business Suite") {
                 NavigationLink {
                     SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged)
@@ -405,6 +427,11 @@ public struct SGBusinessSuiteHomeView: View {
                 } label: {
                     SGMenuRow(systemImage: "lock.shield.fill", color: .indigo, title: "Sao lưu mã hoá", value: nil)
                 }
+                NavigationLink {
+                    SGLegalView()
+                } label: {
+                    SGMenuRow(systemImage: "doc.text.fill", color: .gray, title: "Điều khoản & Quyền riêng tư", value: nil)
+                }
             }
 
             if data.flags.killSwitch {
@@ -414,7 +441,10 @@ public struct SGBusinessSuiteHomeView: View {
                 }
             }
         }
+        .id(refreshRevision)
         .listStyle(.insetGrouped)
+        .refreshable { await refresh() }
+        .task { await refresh() }
         .navigationTitle("Business Suite")
         .navigationBarTitleDisplayMode(.inline)
         .tgNavigationBackButton(wrapperController: wrapperController)
@@ -486,7 +516,7 @@ public struct SGCRMView: View {
                 Section { SGErrorBanner(message: errorMessage) }
             }
             Section {
-                HStack(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
                     SGStageTile(title: "Mới", count: count(.new))
                     SGStageTile(title: "Tiềm năng", count: count(.potential))
                     SGStageTile(title: "Đang chốt", count: count(.closing))
@@ -649,7 +679,7 @@ struct SGCustomerFormView: View {
                                     Text("\(account.displayName) · \(platformTitle(account.key.platform))")
                                     if !hasIdentity(account.key) {
                                         Text("Khách chưa có danh tính trên nick này, chiến dịch vẫn chưa gửi được.")
-                                            .font(.caption).foregroundColor(.orange)
+                                            .font(.caption.weight(.semibold)).foregroundColor(.primary)
                                     }
                                 }
                             }
@@ -659,7 +689,7 @@ struct SGCustomerFormView: View {
                             .font(.caption).foregroundColor(.secondary)
                         if optedOut {
                             Text("Khách đã từ chối nhận tin nên mọi đồng ý chiến dịch đều bị chặn.")
-                                .font(.caption).foregroundColor(.orange)
+                                .font(.caption.weight(.semibold)).foregroundColor(.primary)
                         }
                     }
                 }
@@ -830,7 +860,7 @@ public struct SGAutomationView: View {
                         .autocapitalization(.none)
                     if let warning = SGAIHTTPRequestBuilder.endpointWarning(config: currentConfig()) {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline).foregroundColor(.orange)
+                            .font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                     }
                 }
                 SecureField("API key", text: $apiKey)
@@ -1084,7 +1114,7 @@ public struct SGAccountsView: View {
                                 Toggle("Cho nick hoạt động", isOn: accountBinding(index))
                             } else {
                                 Text("Nick đang ở trạng thái cần xử lý nên chưa bật/tắt tại đây được.")
-                                    .font(.caption).foregroundColor(.orange)
+                                    .font(.caption.weight(.semibold)).foregroundColor(.primary)
                             }
                         }
                     }
@@ -1282,7 +1312,7 @@ public struct SGProxyView: View {
                 Label(
                     "Đang dùng chung cho \(proxy.assignedAccounts.count) nick: \(proxy.accountNames.joined(separator: ", ")). Dùng chung dễ liên kết các nick, nên tách mỗi nick một proxy.",
                     systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundColor(.orange)
+                    .font(.caption.weight(.semibold)).foregroundColor(.primary)
             } else if !proxy.accountNames.isEmpty {
                 Text("Đang dùng: \(proxy.accountNames.joined(separator: ", "))")
                     .font(.caption)
@@ -1481,7 +1511,7 @@ struct SGProxyFormView: View {
                 if proxy != nil {
                     Section {
                         Text("Đổi máy chủ/cổng/tài khoản là đổi đường mạng: nick tạm dừng tới khi kiểm tra proxy thành công.")
-                            .font(.caption).foregroundColor(.orange)
+                            .font(.caption.weight(.semibold)).foregroundColor(.primary)
                     }
                 }
             }
@@ -1691,6 +1721,7 @@ struct SGCampaignFormView: View {
 // MARK: - Thành phần dùng chung
 
 struct SGMenuRow: View {
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 30
     let systemImage: String
     let color: Color
     let title: String
@@ -1699,9 +1730,9 @@ struct SGMenuRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: iconSize * 0.5, weight: .semibold))
                 .foregroundColor(.white)
-                .frame(width: 30, height: 30)
+                .frame(width: iconSize, height: iconSize)
                 .background(color)
                 .cornerRadius(8)
                 .accessibilityHidden(true)

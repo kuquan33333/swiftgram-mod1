@@ -1069,7 +1069,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     PresentationAppIcon(isSGPro: true, name: "SGPro", imageName: "SGPro"),
                     PresentationAppIcon(isSGPro: true, name: "SGDay", imageName: "SGDay"),
                     PresentationAppIcon(isSGPro: true, name: "SGGold", imageName: "SGGold"),
-                    SGSimpleSettings.shared.duckyAppIconAvailable ? PresentationAppIcon(isSGPro: true, name: "SGDucky", imageName: "SGDucky") : PresentationAppIcon(name: "", imageName: ""), // Empty
+                    PresentationAppIcon(isSGPro: true, name: "SGDucky", imageName: "SGDucky"),
                     PresentationAppIcon(name: "SGNeon", imageName: "SGNeon"),
                     PresentationAppIcon(name: "SGNeonBlue", imageName: "SGNeonBlue"),
                     PresentationAppIcon(name: "SGGlass", imageName: "SGGlass"),
@@ -1092,9 +1092,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return nil
             }
         }, requestSetAlternateIconName: { name, completion in
-            application.setAlternateIconName(name, completionHandler: { error in
+            // Biểu tượng mặc định phải truyền nil; tên rỗng/SGDefault không phải
+            // alternate icon hợp lệ trong Info.plist và sẽ bị iOS từ chối.
+            let requestedName = (name == nil || name?.isEmpty == true || name == "SGDefault") ? nil : name
+            guard application.supportsAlternateIcons else {
+                Logger.shared.log("App \(self.episodeId)", "Không đổi được biểu tượng: bản cài này không hỗ trợ biểu tượng thay thế (thiếu khai báo trong Info.plist hoặc bị cắt khi ký lại).")
+                completion(false)
+                return
+            }
+            if application.alternateIconName == requestedName {
+                completion(true)
+                return
+            }
+            application.setAlternateIconName(requestedName, completionHandler: { error in
                 if let error = error {
-                   Logger.shared.log("App \(self.episodeId)", "failed to set alternate icon with error \(error.localizedDescription)")
+                   Logger.shared.log("App \(self.episodeId)", "Không đổi được biểu tượng \(requestedName ?? "mặc định"): \(error.localizedDescription). Kiểm tra CFBundleAlternateIcons và file icon trong IPA sau khi ký lại.")
                 }
                 completion(error == nil)
             })

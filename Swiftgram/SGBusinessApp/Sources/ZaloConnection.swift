@@ -143,9 +143,66 @@ extension SGBusinessApp {
         inboxLock.lock()
         inboxStore.apply([.upsert(summary)])
         inboxLock.unlock()
-        _ = coordinator.handleInbound(
-            event: normalized.event, summary: summary, customer: customer,
-            consentRecords: loadConsentRecords(), now: Date())
+        let event = normalized.event
+        let consent = loadConsentRecords()
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.automationExecutor.execute(
+                event: event, summary: summary, customer: customer,
+                consentRecords: consent,
+                route: .zalo(isGroup: raw.isGroup), now: Date())
+        }
+    }
+
+    /// Xếp bong bóng automation vào job queue Zalo của nick rồi drain.
+    /// Client tự giữ spacing 8-25s/circuit/trần lúc gửi; executor chỉ xếp.
+    func enqueueAutomationZaloJob(
+        _ request: SGAutomationSendRequest, isGroup: Bool
+    ) -> SGJob? {
+        guard let client = zaloClients[request.account] else { return nil }
+        let job = client.enqueueSend(
+            conversationID: request.recipientID, isGroup: isGroup,
+            text: request.text, priority: request.priority,
+            idempotencyKey: request.idempotencyKey,
+            metadata: request.metadata, now: request.now)
+        if job != nil { drainZaloJobs(key: request.account) }
+        return job
+    }
+
+    /// Drain hàng đợi Zalo một vòng nền duy nhất cho mỗi nick: gửi job tới
+    /// hạn, chờ spacing/circuit/backoff bằng giấc ngủ ngắn có trần, dừng
+    /// khi hết job queued hoặc nick rời trạng thái active.
+    func drainZaloJobs(key: SGAccountKey) {
+        zaloRuntime.lock.lock()
+        if zaloRuntime.draining.contains(key) {
+            zaloRuntime.lock.unlock()
+            return
+        }
+        zaloRuntime.draining.insert(key)
+        zaloRuntime.lock.unlock()
+        Task { [weak self] in
+            defer {
+                self?.zaloRuntime.lock.lock()
+                self?.zaloRuntime.draining.remove(key)
+                self?.zaloRuntime.lock.unlock()
+            }
+            while let self,
+                  let client = self.zaloClients[key],
+                  let transport = self.zaloTransports[key],
+                  self.coordinator.store.account(for: key)?.state == .active {
+                let queued = self.sqliteStore.jobs(account: key, state: .queued)
+                    .filter { $0.payload?.channel == .zaloText }
+                if queued.isEmpty { break }
+                if await client.processNext(transport: transport) != nil {
+                    continue
+                }
+                // Chưa gửi được (spacing/circuit/backoff/proxy): chờ ngắn
+                // rồi thử lại, không quay vòng đốt CPU/pin.
+                let nextDue = queued.compactMap(\.notBefore).min()
+                let wait = nextDue.map { min(60, max(2, $0.timeIntervalSinceNow)) } ?? 5
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+        }
     }
 
     private func upsertZaloCustomer(key: SGAccountKey, raw: SGZaloRawMessage) -> SGCustomer? {

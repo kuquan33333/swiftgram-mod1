@@ -325,6 +325,8 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
         customer: SGCustomer?,
         consentRecords: [SGConsentRecord] = [],
         lastManualReplyAt: Date? = nil,
+        workingHours: SGWorkingHours = SGWorkingHours(enabled: false),
+        minuteOfDay: Int? = nil,
         now: Date
     ) -> SGAutomationDecision {
         lock.lock(); defer { lock.unlock() }
@@ -359,6 +361,9 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
             consentRecords: consentRecords,
             lastManualReplyAt: lastManualReplyAt
                 ?? self.lastManualReplyAt(for: event.message.conversation),
+            workingHours: workingHours,
+            minuteOfDay: minuteOfDay ?? Calendar.current.component(.hour, from: now) * 60
+                + Calendar.current.component(.minute, from: now),
             now: now
         )
         let decision = _automation.decide(event: event, context: context)

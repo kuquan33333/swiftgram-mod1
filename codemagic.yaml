@@ -129,6 +129,22 @@ workflows:
           ls -la build/artifacts/
           test -f build/artifacts/Swiftgram.ipa
           du -h build/artifacts/Swiftgram.ipa
+          python3 - <<'PYEOF'
+          import plistlib, zipfile, sys
+          z=zipfile.ZipFile('build/artifacts/Swiftgram.ipa')
+          names=z.namelist()
+          info=[n for n in names if n.endswith('.app/Info.plist')][0]
+          plist=plistlib.loads(z.read(info))
+          alt=plist.get('CFBundleIcons',{}).get('CFBundleAlternateIcons',{})
+          required=['SGBlack','SGLegacy','SGInverted','SGWhite','SGNight','SGSky','SGTitanium','SGPro','SGDay','SGGold','SGDucky','SGNeon','SGNeonBlue','SGGlass','SGSparkling']
+          missing=[n for n in required if n not in alt]
+          missing_files=[n for n in required if not any('/'+n+'@' in x or '/'+n+'.png' in x for x in names)]
+          print('Alternate icons trong IPA:', sorted(alt.keys()))
+          if missing or missing_files:
+              print('LỖI biểu tượng ứng dụng: thiếu khai báo',missing,'thiếu file',missing_files)
+              sys.exit(1)
+          print('Kiểm tra biểu tượng ứng dụng OK')
+          PYEOF
     artifacts:
       - /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa
       - /Users/Shared/telegram-ios/build.log

@@ -20,13 +20,15 @@ public struct SGUnifiedInboxView: View {
     /// Kéo để làm mới: tầng app nạp lại tóm tắt rồi trả container mới.
     /// Trả nil nghĩa là giữ nguyên dữ liệu hiện tại (ví dụ lỗi mạng đã báo riêng).
     private let onRefresh: (() async -> SGUnifiedInboxContainer?)?
+    private let avatarImageProvider: ((String) -> UIImage?)?
 
     public init(
         container: SGUnifiedInboxContainer,
         pageSize: Int = 50,
         onSelect: @escaping (SGUnifiedInboxRoute) -> Void,
         onFilterChanged: ((SGInboxPlatformFilter) -> Void)? = nil,
-        onRefresh: (() async -> SGUnifiedInboxContainer?)? = nil
+        onRefresh: (() async -> SGUnifiedInboxContainer?)? = nil,
+        avatarImageProvider: ((String) -> UIImage?)? = nil
     ) {
         _container = State(initialValue: container)
         _visibleLimit = State(initialValue: max(1, pageSize))
@@ -34,6 +36,7 @@ public struct SGUnifiedInboxView: View {
         self.onSelect = onSelect
         self.onFilterChanged = onFilterChanged
         self.onRefresh = onRefresh
+        self.avatarImageProvider = avatarImageProvider
     }
 
     private var page: SGInboxPage {
@@ -74,7 +77,7 @@ public struct SGUnifiedInboxView: View {
                             onSelect(route)
                         }
                     } label: {
-                        SGConversationRow(item: item)
+                        SGConversationRow(item: item, avatarImageProvider: avatarImageProvider)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
@@ -165,19 +168,21 @@ public struct SGInboxFilterBar: View {
 /// giờ bên phải, pill chưa đọc, biểu tượng ghim/tắt thông báo/cần trả lời.
 public struct SGConversationRow: View {
     public let item: SGConversationSummary
+    public var avatarImageProvider: ((String) -> UIImage?)?
 
-    public init(item: SGConversationSummary) {
+    public init(item: SGConversationSummary, avatarImageProvider: ((String) -> UIImage?)? = nil) {
         self.item = item
+        self.avatarImageProvider = avatarImageProvider
     }
 
     public var body: some View {
         HStack(spacing: 12) {
-            SGConversationAvatar(title: item.title, platform: item.key.account.platform)
+            SGConversationAvatar(title: item.title, platform: item.key.account.platform, avatarCacheKey: item.avatarCacheKey, imageProvider: avatarImageProvider)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(item.title.isEmpty ? item.key.remoteConversationID : item.title)
                         .font(.body.weight(item.unreadCount > 0 ? .semibold : .regular))
-                        .lineLimit(1)
+                        .lineLimit(2)
                     if item.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.caption2)
@@ -262,29 +267,54 @@ public struct SGConversationRow: View {
 }
 
 /// Avatar chữ cái đầu với màu ổn định theo tên + huy hiệu nền tảng ở góc.
-/// Chưa có ảnh thật vì `avatarCacheKey` là khoá đệm nội bộ, không phải URL;
-/// tầng tích hợp có ảnh thật sẽ thay bằng ảnh + vẫn giữ huy hiệu này.
+/// Ảnh thật qua provider của tầng tích hợp, URL https hoặc file local; thiếu ảnh thì chữ cái.
 public struct SGConversationAvatar: View {
     public let title: String
     public let platform: SGPlatform
     public var size: CGFloat = 56
+    public var avatarCacheKey: String?
+    public var imageProvider: ((String) -> UIImage?)?
 
-    public init(title: String, platform: SGPlatform, size: CGFloat = 56) {
+    public init(title: String, platform: SGPlatform, size: CGFloat = 56, avatarCacheKey: String? = nil, imageProvider: ((String) -> UIImage?)? = nil) {
         self.title = title
         self.platform = platform
         self.size = size
+        self.avatarCacheKey = avatarCacheKey
+        self.imageProvider = imageProvider
+    }
+
+    private var resolvedImage: UIImage? {
+        guard let key = avatarCacheKey, !key.isEmpty else { return nil }
+        if let image = imageProvider?(key) { return image }
+        if key.hasPrefix("/") { return UIImage(contentsOfFile: key) }
+        return nil
+    }
+    private var remoteURL: URL? {
+        guard let key = avatarCacheKey, let url = URL(string: key), url.scheme == "https" else { return nil }
+        return url
     }
 
     public var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(Self.color(for: title))
-                .frame(width: size, height: size)
-                .overlay(
-                    Text(Self.initials(title))
-                        .font(.system(size: size * 0.36, weight: .semibold))
-                        .foregroundColor(.white)
-                )
+            Group {
+                if let image = resolvedImage {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else if let url = remoteURL {
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Circle().fill(Self.color(for: title))
+                                .overlay(Text(Self.initials(title)).font(.system(size: size * 0.36, weight: .semibold)).foregroundColor(.white))
+                        }
+                    }
+                } else {
+                    Circle().fill(Self.color(for: title))
+                        .overlay(Text(Self.initials(title)).font(.system(size: size * 0.36, weight: .semibold)).foregroundColor(.white))
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
             SGPlatformBadge(platform: platform)
                 .offset(x: 2, y: 2)
         }

@@ -39,6 +39,7 @@ swift_library(
         ":SGBusinessApp",
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
         "//Swiftgram/SGFacebookPage:SGFacebookPage",
+        "//Swiftgram/SGAIEngine:SGAIEngine",
     ],
 )
 
