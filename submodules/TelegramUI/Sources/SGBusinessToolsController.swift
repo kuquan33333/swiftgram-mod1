@@ -121,6 +121,7 @@ final class SGBusinessToolsController: ViewController {
     private let purgeButton = UIButton(type: .system)
     private let flagsStatus = UILabel()
     private var flags = ToolsFeatureFlags()
+    private var hasOpenedWorkspace = false
     private var cachedFlagsStore: ToolsFlagsStore?
     private var purgeArmed = false
     private let inboxHeading = UILabel()
@@ -340,6 +341,12 @@ final class SGBusinessToolsController: ViewController {
         self.logoutDisposable = (context.account.loggedOut |> deliverOnMainQueue).start(next: { [weak self] loggedOut in
             if loggedOut { self?.invalidateBusinessAccount() }
         })
+        // Read-only account availability for the native chat CRM entry.
+        // Do not instantiate module layouts or start Automation on startup.
+        if SGSimpleSettings.shared.businessToolsEnabled, self.accountGate.allows(accountID: self.accountID) {
+            self.flags = (try? self.flagsStore().flags()) ?? ToolsFeatureFlags()
+            self.observeAccountsIfNeeded()
+        }
     }
     required init(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit {
@@ -911,18 +918,26 @@ final class SGBusinessToolsController: ViewController {
         self.modulePage.frame = frame
     }
 
+    private func observeAccountsIfNeeded() {
+        guard SGSimpleSettings.shared.businessToolsEnabled, self.accountGate.allows(accountID: self.accountID),
+              self.accountsDisposable == nil else { return }
+        self.accountsDisposable = (self.context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
+            self.primaryID = value.primary?.int64
+            self.accounts = value.accounts
+            if self.isNodeLoaded && self.hasOpenedWorkspace {
+                self.updateAccountTools()
+                self.openCRMIfVisible()
+            }
+        })
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        self.hasOpenedWorkspace = true
         self.loadFlags()
+        self.observeAccountsIfNeeded()
         self.refreshSummary()
-        if SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID) && self.accountsDisposable == nil {
-            self.accountsDisposable = (self.context.sharedContext.activeAccountsWithInfo |> deliverOnMainQueue).start(next: { [weak self] value in
-                guard let self, self.accountGate.allows(accountID: self.accountID) else { return }
-                self.primaryID = value.primary?.int64
-                self.accounts = value.accounts
-                self.updateAccountTools()
-            })
-        }
         self.loadAccountMeta()
         self.updateAccountTools()
         self.openCRMIfVisible()
@@ -2383,7 +2398,7 @@ final class SGBusinessToolsController: ViewController {
     /// state manager. Not dependent on the Tools tab being visible after
     /// first load; gated by automation/inbox flags at event time.
     func startAutomationCoordinator() {
-        guard self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else {
+        guard self.hasOpenedWorkspace, self.moduleEnabled(.inbox) || self.moduleEnabled(.automation) else {
             self.automationDisposable?.dispose()
             self.automationDisposable = nil
             return
