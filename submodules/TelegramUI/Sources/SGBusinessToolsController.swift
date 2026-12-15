@@ -3629,6 +3629,7 @@ final class SGBusinessToolsController: ViewController {
         self.groupDisposable = nil
         self.groupRosterPeers.removeAll()
         self.groupRosterLoaded = false
+        self.groupRosterAdminOnly = false
         self.groupRosterHasMore = false
         self.groupRosterPage = 0
         self.createdGroupInvite = nil
@@ -3653,7 +3654,7 @@ final class SGBusinessToolsController: ViewController {
         disposable.set((self.context.engine.peers.resolvePeerByName(name: name, referrer: nil)
             |> deliverOnMainQueue).start(next: { [weak self] result in
             guard let self, case .result(let peer) = result, self.finishGroupRequest(request) else { return }
-            guard self.groupSearch.text == raw else { self.updateAccountTools(); return }
+            guard self.groupSearch.text == raw, self.selectedModule.flatMap({ self.screens[$0].module }) == .group else { self.updateAccountTools(); return }
             guard let peer else { self.setGroupStatus(self.text("GroupNotFound")); return }
             switch peer {
             case .channel, .legacyGroup: action(peer)
@@ -3668,7 +3669,8 @@ final class SGBusinessToolsController: ViewController {
         let alert = UIAlertController(title: self.text("GroupReviewAction"), message: title + "\n" + detail, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-            guard let self, self.moduleEnabled(.group), self.groupRequestID == nil else { return }
+            guard let self, self.moduleEnabled(.group), self.groupRequestID == nil,
+                  self.selectedModule.flatMap({ self.screens[$0].module }) == .group else { return }
             action()
         })
         self.present(alert, animated: true)
@@ -3755,13 +3757,8 @@ final class SGBusinessToolsController: ViewController {
             |> take(1)
             |> deliverOnMainQueue).start(next: { [weak self] root, archive in
                 guard let self, self.finishGroupRequest(request) else { return }
-                var seen = Set<EnginePeer.Id>()
-                self.groupRosterPeers = (root.0 + archive.0).filter { peer in
-                    self.groupIsMember(peer) && seen.insert(peer.id).inserted
-                }.sorted {
-                    let comparison = $0.debugDisplayTitle.localizedStandardCompare($1.debugDisplayTitle)
-                    return comparison == .orderedSame ? $0.id.toInt64() < $1.id.toInt64() : comparison == .orderedAscending
-                }
+                self.groupRosterPeers = GroupRosterProjection.orderedMembers(root.0 + archive.0,
+                    id: { $0.id.toInt64() }, title: { $0.debugDisplayTitle }, isMember: { self.groupIsMember($0) })
                 self.groupRosterHasMore = root.1 || archive.1
                 self.groupRosterLoaded = true
                 self.groupRosterPage = 0
@@ -3790,14 +3787,13 @@ final class SGBusinessToolsController: ViewController {
         for view in self.groupRosterRows.arrangedSubviews {
             self.groupRosterRows.removeArrangedSubview(view); view.removeFromSuperview()
         }
-        let peers = self.groupRosterPeers.filter { !self.groupRosterAdminOnly || self.groupIsAdmin($0) }
-        let pages = max(1, (peers.count + 19) / 20)
-        self.groupRosterPage = min(max(0, self.groupRosterPage), pages - 1)
-        let start = self.groupRosterPage * 20
+        let page = GroupRosterProjection.page(self.groupRosterPeers, adminOnly: self.groupRosterAdminOnly,
+            requestedPage: self.groupRosterPage, isAdmin: { self.groupIsAdmin($0) })
+        self.groupRosterPage = page.index
         self.groupRosterStatus.text = self.text("GroupRosterScope") + "\n"
-            + (peers.isEmpty ? self.text("GroupRosterEmpty") : String(peers.count) + " · " + String(self.groupRosterPage + 1) + "/" + String(pages))
+            + (page.total == 0 ? self.text("GroupRosterEmpty") : String(page.total) + " · " + String(page.index + 1) + "/" + String(page.pageCount))
             + (self.groupRosterHasMore ? "\n" + self.text("GroupRosterMore") : "")
-        for peer in peers[start..<min(peers.count, start + 20)] {
+        for peer in page.rows {
             let button = UIButton(type: .system)
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -3812,8 +3808,8 @@ final class SGBusinessToolsController: ViewController {
             self.groupRosterRows.addArrangedSubview(button)
         }
         self.groupRosterFilter.isHidden = false
-        self.groupRosterPrevious.isHidden = self.groupRosterPage == 0
-        self.groupRosterNext.isHidden = self.groupRosterPage + 1 >= pages
+        self.groupRosterPrevious.isHidden = !page.hasPrevious
+        self.groupRosterNext.isHidden = !page.hasNext
         self.updateAccountTools()
     }
 
