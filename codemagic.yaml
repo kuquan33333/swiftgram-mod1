@@ -11,13 +11,13 @@ workflows:
         default: false
     cache:
       cache_paths:
-        - $HOME/.sg-business-cache-archive-v2
+        - $HOME/.sg-business-release-cache-archive-v3
     environment:
       xcode: '27.1'
       groups:
         - telegram_api
       vars:
-        BUILD_CONFIG: debug_arm64
+        BUILD_CONFIG: release_arm64
     scripts:
       - name: Validate environment and prepare sources
         script: bash ci/codemagic-business-suite.sh prepare
