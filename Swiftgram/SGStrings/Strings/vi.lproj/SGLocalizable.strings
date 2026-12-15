@@ -838,3 +838,6 @@
 "BusinessTools.RuleActivityClaimed" = "Đã ghi nhận yêu cầu; chưa xác minh gửi thành công";
 "BusinessTools.RuleActivityOther" = "Sự kiện cục bộ; chưa xác minh kết quả";
 "BusinessTools.RuleActivityScope" = "Tối đa 20 sự kiện gần nhất trong nhật ký hiện có. Không phải thống kê tin nhắn đã gửi.";
+
+"BusinessCRM.NativeChatMenu" = "Hồ sơ khách hàng CRM";
+"BusinessCRM.NativePeerReview" = "Hồ sơ mới sẽ liên kết với hội thoại Telegram vừa chọn khi bạn nhấn Lưu. Không tự cấp quyền liên hệ hoặc gửi tin.";
