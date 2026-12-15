@@ -29,8 +29,7 @@ final class SGCRMPanel: UIStackView {
     private let filter = UIButton(type: .system)
     private let sort = UIButton(type: .system)
     private var stageFilter: CRMStage?
-    private enum SortOrder: CaseIterable, Equatable { case original, ascending, descending }
-    private var sortOrder: SortOrder = .original
+    private var sortOrder: CRMListSort = .original
     var onPageChanged: (() -> Void)?
     private var selection: CRMCustomer?
     private var selectedStage: CRMStage = .new
@@ -250,7 +249,7 @@ final class SGCRMPanel: UIStackView {
         })
         filter.showsMenuAsPrimaryAction = true
         let sortKeys = ["SortDefault", "SortAZ", "SortZA"]
-        let orders = SortOrder.allCases
+        let orders = CRMListSort.allCases
         sort.setTitle(text(sortKeys[orders.firstIndex(of: sortOrder) ?? 0]), for: .normal)
         sort.menu = UIMenu(children: zip(orders, sortKeys).map { order, key in
             UIAction(title: text(key), state: self.sortOrder == order ? .on : .off) { [weak self] _ in
@@ -317,18 +316,13 @@ final class SGCRMPanel: UIStackView {
     }
     private func render() {
         for view in results.arrangedSubviews { results.removeArrangedSubview(view); view.removeFromSuperview() }
-        let filtered = records.filter { self.stageFilter == nil || $0.stage == self.stageFilter }
-        let visible: [CRMCustomer]
-        switch sortOrder {
-        case .original: visible = filtered
-        case .ascending: visible = filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        case .descending: visible = filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
-        }
+        let projection = CRMListProjection.page(records: records, stage: stageFilter, sort: sortOrder, requestedPage: page)
+        page = projection.index
         let count = UILabel(); count.textColor = primaryColor; count.numberOfLines = 0
         count.font = .preferredFont(forTextStyle: .subheadline)
         count.adjustsFontForContentSizeCategory = true
-        count.text = text("Results") + ": " + String(visible.count); results.addArrangedSubview(count)
-        if visible.isEmpty {
+        count.text = text("Results") + ": " + String(projection.total); results.addArrangedSubview(count)
+        if projection.rows.isEmpty {
             let empty = UILabel()
             empty.font = .preferredFont(forTextStyle: .body)
             empty.adjustsFontForContentSizeCategory = true
@@ -337,15 +331,13 @@ final class SGCRMPanel: UIStackView {
             empty.text = text("EmptyCustomers")
             results.addArrangedSubview(empty)
         }
-        page = min(max(0, page), max(0, (visible.count - 1) / 30))
-        let start = min(page * 30, visible.count), end = min(start + 30, visible.count)
-        for record in visible[start..<end] {
+        for record in projection.rows {
             let button = makeButton("Name") { [weak self] in guard let self, self.allowed(), !self.busy else { return }; self.beginEdit(record) }
             button.setTitle(record.name + " · " + text(record.stage.rawValue), for: .normal)
             button.contentHorizontalAlignment = .leading; results.addArrangedSubview(button)
         }
-        if page > 0 { results.addArrangedSubview(makeButton("Previous") { [weak self] in guard let self else { return }; self.page -= 1; self.render() }) }
-        if end < visible.count { results.addArrangedSubview(makeButton("Next") { [weak self] in guard let self else { return }; self.page += 1; self.render() }) }
+        if projection.hasPrevious { results.addArrangedSubview(makeButton("Previous") { [weak self] in guard let self else { return }; self.page -= 1; self.render() }) }
+        if projection.hasNext { results.addArrangedSubview(makeButton("Next") { [weak self] in guard let self else { return }; self.page += 1; self.render() }) }
         updateMergeMenu()
     }
     private func save() {
