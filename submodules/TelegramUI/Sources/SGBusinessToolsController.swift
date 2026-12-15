@@ -46,6 +46,7 @@ final class SGBusinessToolsController: ViewController {
     private let crmStatus = UILabel()
     private var pendingImport: [CRMCustomer] = []
     private var crmBusy = false
+    private var crmWriteRequest: UUID?
     private let groupHeading = UILabel()
     private let groupSearch = UITextField()
     private let groupCheck = UIButton(type: .system)
@@ -151,6 +152,7 @@ final class SGBusinessToolsController: ViewController {
     private var reviewedQuickReply: QuickReply?
     private var inboxFilter: InboxStatus?
     private var inboxPage = 0
+    private var inboxFilteredCount = 0
     private let inboxStack = UIStackView()
     private let inboxStatus = UILabel()
     private let groupTitle = UITextField()
@@ -421,6 +423,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiStatus.text = nil
         self.botStatus.text = nil
         self.automationStatus.text = nil
+        self.cancelCRMWriteReview()
         self.pendingImport.removeAll()
         self.pendingRestore = nil
         self.mediaSelectionID = nil
@@ -1087,7 +1090,10 @@ final class SGBusinessToolsController: ViewController {
                     let existing = try store.customers()
                     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                     guard values.isRegularFile == true, let size = values.fileSize, size <= CRMCSV.maximumBytes else { throw CRMError.tooLarge }
-                    let data = try Data(contentsOf: url)
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = try handle.read(upToCount: CRMCSV.maximumBytes + 1) ?? Data()
+                    guard data.count <= CRMCSV.maximumBytes else { throw CRMError.tooLarge }
                     switch url.pathExtension.lowercased() {
                     case "csv":
                         let preview = try CRMCSV.preview(data, accountID: accountID, existing: existing, mapping: mapping)
@@ -1121,21 +1127,55 @@ final class SGBusinessToolsController: ViewController {
         })
         self.present(picker, in: .window(.root))
     }
+    private func cancelCRMWriteReview() {
+        if self.crmWriteRequest != nil {
+            self.crmWriteRequest = nil
+            self.crmBusy = false
+        }
+    }
+
+    /// A reviewed local write is admitted under the account gate, off the UI queue.
+    private func performCRMWrite(successKey: String, failureKey: String, operation: @escaping (CRMStore) throws -> Void) {
+        guard self.moduleEnabled(.crm), !self.crmBusy, self.crmWriteRequest == nil,
+              let store = try? self.crmStore(), let flags = try? self.flagsStore() else {
+            self.crmStatus.text = self.crmText(failureKey)
+            self.updateAccountTools()
+            return
+        }
+        let request = UUID()
+        let gate = self.accountGate
+        let accountID = self.accountID
+        self.crmWriteRequest = request
+        self.crmBusy = true
+        self.crmStatus.text = self.crmText("Loading")
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok: Bool
+            do {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.crm) else { throw CRMError.invalid }
+                    try operation(store)
+                }
+                ok = true
+            } catch { ok = false }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.crmWriteRequest == request else { return }
+                self.crmWriteRequest = nil
+                self.crmBusy = false
+                guard self.moduleEnabled(.crm) else { self.updateAccountTools(); return }
+                self.crmStatus.text = self.crmText(ok ? successKey : failureKey)
+                if ok { self.crmPanel?.reload() }
+                self.updateAccountTools()
+            }
+        }
+    }
+
     @objc private func confirmCRMImport() {
         guard self.moduleEnabled(.crm), !self.crmBusy, !self.pendingImport.isEmpty else { return }
         let batch = self.pendingImport
         self.pendingImport = []
-        self.crmBusy = true
-        self.updateAccountTools()
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let ok = (try? self?.crmStore().insertImported(batch)) != nil
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.crmBusy = false
-                self.crmStatus.text = self.crmText(ok ? "ImportDone" : "Error")
-                self.crmPanel?.reload()
-                self.updateAccountTools()
-            }
+        self.performCRMWrite(successKey: "ImportDone", failureKey: "Error") { store in
+            try store.insertImported(batch)
         }
     }
     @objc private func previewCRMRestore() {
@@ -1182,14 +1222,9 @@ final class SGBusinessToolsController: ViewController {
     @objc private func confirmCRMRestore() {
         guard self.moduleEnabled(.crm), !self.crmBusy, let preview = self.pendingRestore, preview.readyCount > 0 else { return }
         self.pendingRestore = nil
-        do {
-            try self.crmStore().confirmRestore(preview)
-            self.crmStatus.text = self.crmText("RestoreDone")
-            self.crmPanel?.reload()
-        } catch {
-            self.crmStatus.text = self.crmText("RestoreInvalid")
+        self.performCRMWrite(successKey: "RestoreDone", failureKey: "RestoreInvalid") { store in
+            try store.confirmRestore(preview)
         }
-        self.updateAccountTools()
     }
 
     @objc private func backupCRM() {
@@ -2548,6 +2583,7 @@ final class SGBusinessToolsController: ViewController {
         self.inboxDueOnly = false
         self.inboxPage = 0
         self.inboxQuery = ""
+        self.inboxFilteredCount = 0
         self.inboxSearchField.text = nil
         self.quickReplyTitle.text = nil
         self.quickReplyText.text = nil
@@ -2894,7 +2930,7 @@ final class SGBusinessToolsController: ViewController {
         self.quickReplyTitle.isEnabled = enabled
         self.quickReplyText.isEnabled = enabled
         self.inboxStack.isUserInteractionEnabled = enabled
-        let count = self.filteredInboxEntries().count
+        let count = self.inboxFilteredCount
         self.quickReplyDelete.isEnabled = enabled && self.reviewedQuickReply != nil
         self.inboxPrevious.isHidden = self.inboxPage == 0
         self.inboxNext.isHidden = (self.inboxPage + 1) * 30 >= count
@@ -2940,6 +2976,7 @@ final class SGBusinessToolsController: ViewController {
             view.removeFromSuperview()
         }
         let filtered = self.filteredInboxEntries()
+        self.inboxFilteredCount = filtered.count
         self.inboxPage = min(max(0, self.inboxPage), max(0, (filtered.count - 1) / 30))
         let start = min(self.inboxPage * 30, filtered.count)
         let end = min(start + 30, filtered.count)
@@ -3264,6 +3301,7 @@ final class SGBusinessToolsController: ViewController {
             if module == .story { self.mediaSelectionID = nil }
             if module == .crm {
                 self.closeCRM()
+                self.cancelCRMWriteReview()
                 self.pendingImport.removeAll()
                 self.pendingRestore = nil
             }
@@ -3284,6 +3322,7 @@ final class SGBusinessToolsController: ViewController {
         self.campaignDisposable?.dispose()
         self.campaignDisposable = nil
         self.closeCRM()
+        self.cancelCRMWriteReview()
         self.pendingImport.removeAll()
         self.pendingRestore = nil
         self.pendingProxies.removeAll()
@@ -3417,7 +3456,10 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.story) { self.storyRequest = nil; self.storySnapshot = nil; self.clearStoryRows() }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
         if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
-        if !self.moduleEnabled(.crm) { self.closeCRM() }
+        if !self.moduleEnabled(.crm) {
+            self.closeCRM()
+            self.cancelCRMWriteReview()
+        }
         if !self.moduleEnabled(.inbox), self.inboxOverviewVisible || self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || !self.inboxQuery.isEmpty || self.inboxSearchField.text != nil || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
