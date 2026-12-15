@@ -233,6 +233,11 @@ final class SGBusinessToolsController: ViewController {
     private let ruleTest = UIButton(type: .system)
     private let ruleList = UIButton(type: .system)
     private let ruleDelete = UIButton(type: .system)
+    private let ruleSelection = UIButton(type: .system)
+    private let ruleDisable = UIButton(type: .system)
+    private var ruleReviewRequest: UUID?
+    private var reviewedRule: AutomationRule?
+    private var reviewedRules: [AutomationRule] = []
     private let rulePause = UIButton(type: .system)
     private let ruleResume = UIButton(type: .system)
     private let backupPreview = UIButton(type: .system)
@@ -365,6 +370,7 @@ final class SGBusinessToolsController: ViewController {
         self.campaignRunning = false
         self.automationDisposable?.dispose()
         self.automationDisposable = nil
+        self.clearRuleReview()
         self.clearGroupWorkspace()
         self.campaignDisposable?.dispose()
         self.campaignDisposable = nil
@@ -764,7 +770,9 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.numberOfLines = 0
         }
         self.ruleList.addTarget(self, action: #selector(listRules), for: .touchUpInside)
-        self.ruleDelete.addTarget(self, action: #selector(deleteLatestRule), for: .touchUpInside)
+        self.ruleDelete.addTarget(self, action: #selector(deleteSelectedRule), for: .touchUpInside)
+        self.ruleDisable.addTarget(self, action: #selector(disableSelectedRule), for: .touchUpInside)
+        self.ruleSelection.showsMenuAsPrimaryAction = true
         for field in [self.quickReplyTitle, self.quickReplyText] {
             field.borderStyle = .roundedRect
             field.font = .preferredFont(forTextStyle: .body)
@@ -2146,18 +2154,114 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
 
-    @objc private func listRules() {
-        guard self.moduleEnabled(.automation) else { return }
-        let rules = (try? self.automationStore().rules()) ?? []
-        self.automationStatus.text = rules.isEmpty ? self.text("RuleNone")
-            : rules.map { ($0.enabled ? "● " : "○ ") + $0.name }.joined(separator: "\n")
-        self.updateAccountTools()
+    private func clearRuleReview() {
+        self.ruleReviewRequest = nil
+        self.reviewedRule = nil
+        self.reviewedRules.removeAll()
+        self.ruleSelection.menu = nil
     }
-    @objc private func deleteLatestRule() {
-        guard self.moduleEnabled(.automation),
-              let rule = try? self.automationStore().rules().last else { return }
-        _ = try? self.automationStore().deleteRule(id: rule.id)
-        self.listRules()
+
+    private func ruleReviewTitle(_ rule: AutomationRule) -> String {
+        rule.name + " · " + self.text(rule.enabled ? "RuleEnabledState" : "RuleDisabledState")
+            + " · " + String(rule.id.uuidString.prefix(8))
+    }
+
+    private func updateRuleReviewControls() {
+        let enabled = self.moduleEnabled(.automation) && self.ruleReviewRequest == nil
+        let theme = self.presentationData.theme
+        self.ruleSelection.setTitle(self.reviewedRule.map { self.ruleReviewTitle($0) } ?? self.text("RuleSelect"), for: .normal)
+        self.ruleSelection.tintColor = theme.list.itemAccentColor
+        self.ruleSelection.isEnabled = enabled && !self.reviewedRules.isEmpty
+        self.ruleDisable.setTitle(self.text("RuleDisable"), for: .normal)
+        self.ruleDisable.tintColor = theme.list.itemAccentColor
+        self.ruleDisable.isEnabled = enabled && self.reviewedRule?.enabled == true
+        self.ruleDelete.setTitle(self.text("RuleDeleteSelected"), for: .normal)
+        self.ruleDelete.isEnabled = enabled && self.reviewedRule != nil
+    }
+
+    @objc private func listRules() { self.loadRuleReview(notice: nil) }
+
+    private func loadRuleReview(notice: String?) {
+        guard self.moduleEnabled(.automation), self.ruleReviewRequest == nil else { return }
+        guard let store = try? self.automationStore(), let flags = try? self.flagsStore() else {
+            self.automationStatus.text = self.text("RuleChanged"); self.updateAccountTools(); return
+        }
+        let request = UUID(), gate = self.accountGate, accountID = self.accountID
+        self.ruleReviewRequest = request
+        self.reviewedRule = nil
+        self.reviewedRules.removeAll()
+        self.ruleSelection.menu = nil
+        self.automationStatus.text = self.text("Loading")
+        self.updateAccountTools()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.automation) else { throw CRMError.invalid }
+                    return try store.rules().sorted {
+                        let order = $0.name.localizedStandardCompare($1.name)
+                        return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+                    }
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.ruleReviewRequest == request else { return }
+                self.ruleReviewRequest = nil
+                guard self.moduleEnabled(.automation) else { self.clearRuleReview(); self.updateAccountTools(); return }
+                switch result {
+                case let .success(rules):
+                    self.reviewedRules = rules
+                    self.ruleSelection.menu = UIMenu(children: rules.map { rule in
+                        UIAction(title: self.ruleReviewTitle(rule)) { [weak self] _ in
+                            guard let self, self.moduleEnabled(.automation), self.ruleReviewRequest == nil else { return }
+                            self.reviewedRule = rule
+                            self.updateRuleReviewControls()
+                        }
+                    })
+                    self.automationStatus.text = notice ?? (rules.isEmpty ? self.text("RuleNone") : self.text("RuleList") + ": " + String(rules.count))
+                case .failure:
+                    self.automationStatus.text = self.text("RuleChanged")
+                }
+                self.updateAccountTools()
+            }
+        }
+    }
+
+    @objc private func deleteSelectedRule() { self.confirmRuleStop(delete: true) }
+    @objc private func disableSelectedRule() { self.confirmRuleStop(delete: false) }
+    private func confirmRuleStop(delete: Bool) {
+        guard self.moduleEnabled(.automation), self.ruleReviewRequest == nil,
+              let reviewed = self.reviewedRule, reviewed.accountID == self.accountID else { return }
+        let title = self.text(delete ? "RuleDeleteSelected" : "RuleDisable")
+        let alert = UIAlertController(title: title,
+            message: self.ruleReviewTitle(reviewed) + "\n" + self.text("RuleStopReview"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: self.text("InboxCancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: delete ? .destructive : .default) { [weak self] _ in
+            guard let self, self.moduleEnabled(.automation), self.ruleReviewRequest == nil,
+                  self.reviewedRule == reviewed,
+                  let store = try? self.automationStore(), let flags = try? self.flagsStore() else { return }
+            let request = UUID(), gate = self.accountGate, accountID = self.accountID
+            self.ruleReviewRequest = request
+            self.automationStatus.text = self.text("Loading")
+            self.updateAccountTools()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = Result {
+                    try gate.withLocalAccess(accountID: accountID) {
+                        guard flags.isEnabled(.automation) else { throw CRMError.invalid }
+                        try store.stopReviewedRule(reviewed, delete: delete)
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.ruleReviewRequest == request else { return }
+                    self.ruleReviewRequest = nil
+                    guard self.moduleEnabled(.automation) else { self.clearRuleReview(); self.updateAccountTools(); return }
+                    switch result {
+                    case .success: self.loadRuleReview(notice: self.text(delete ? "RuleDeleted" : "RuleDisabled"))
+                    case .failure: self.loadRuleReview(notice: self.text("RuleChanged"))
+                    }
+                }
+            }
+        })
+        self.present(alert, animated: true)
     }
     @objc private func testKeywordRule() {
         guard self.moduleEnabled(.automation) else { self.automationStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
@@ -2882,6 +2986,7 @@ final class SGBusinessToolsController: ViewController {
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
             if module == .automation {
+                self.clearRuleReview()
                 self.automationStatus.text = nil
                 self.rulePeer.text = nil
                 self.ruleKeyword.text = nil
@@ -2909,6 +3014,7 @@ final class SGBusinessToolsController: ViewController {
         self.campaignRunning = false
         self.automationDisposable?.dispose()
         self.automationDisposable = nil
+        self.clearRuleReview()
         self.stopProviderRequests()
         self.clearPublishLookup()
         self.clearGroupWorkspace()
@@ -3038,6 +3144,7 @@ final class SGBusinessToolsController: ViewController {
 
     private func updateAccountTools() {
         self.startAutomationCoordinator()
+        if !self.moduleEnabled(.automation), self.ruleReviewRequest != nil || !self.reviewedRules.isEmpty { self.clearRuleReview() }
         if !self.moduleEnabled(.group), self.groupRequestID != nil || self.groupRosterLoaded || self.createdGroupInvite != nil { self.clearGroupWorkspace() }
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) {
@@ -3153,7 +3260,7 @@ final class SGBusinessToolsController: ViewController {
         self.automationStatus.isHidden = self.automationStatus.text == nil
         self.automationCreate.tintColor = theme.list.itemAccentColor
         self.automationCreate.setTitle(self.text("AutomationCreate"), for: .normal)
-        self.automationCreate.isEnabled = self.moduleEnabled(.automation)
+        self.automationCreate.isEnabled = self.moduleEnabled(.automation) && self.ruleReviewRequest == nil
         self.flagsHeading.text = self.text("Flags")
         self.flagsHeading.textColor = theme.list.itemPrimaryTextColor
         self.flagsStatus.textColor = theme.list.itemSecondaryTextColor
@@ -3260,8 +3367,9 @@ final class SGBusinessToolsController: ViewController {
         for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest"), (self.ruleList, "RuleList"), (self.ruleDelete, "RuleDelete"), (self.rulePause, "TakeoverPause"), (self.ruleResume, "TakeoverResume")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.automation)
+            button.isEnabled = self.moduleEnabled(.automation) && self.ruleReviewRequest == nil
         }
+        self.updateRuleReviewControls()
         self.quickReplyTitle.placeholder = self.text("QuickReplyTitle")
         self.quickReplyText.placeholder = self.text("QuickReplyText")
         for field in [self.quickReplyTitle, self.quickReplyText] { field.isEnabled = self.moduleEnabled(.inbox) }
@@ -4026,7 +4134,7 @@ final class SGBusinessToolsController: ViewController {
             [self.taskHeading, self.taskRefresh, self.taskFilter, self.taskStatus, self.taskReviewRows, self.taskReviewPrevious, self.taskReviewNext, self.taskSelection, self.taskPause, self.taskCancel, self.taskRetry],
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
-            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
+            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleSelection, self.ruleDisable, self.ruleDelete, self.rulePause, self.ruleResume],
             [self.analyticsSummary, self.analyticsRefresh, self.taskExport, self.analyticsStatus],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
@@ -4059,6 +4167,7 @@ final class SGBusinessToolsController: ViewController {
             if self.moduleEnabled(.inbox) { self.runInboxOperation { _, _ in } }
         }
         if let selected, self.screens[selected].module == .group, self.moduleEnabled(.group), !self.groupRosterLoaded { self.loadGroupRoster() }
+        if let selected, self.screens[selected].module == .automation, self.moduleEnabled(.automation) { self.listRules() }
         if let selected, self.screens[selected].module == .task, self.moduleEnabled(.task) { self.refreshTaskCenter() }
         if let selected, self.screens[selected].module == .content, self.moduleEnabled(.content) { self.listContent() }
         if let selected, self.screens[selected].module == .story, self.moduleEnabled(.story) { self.listStoryDrafts() }
