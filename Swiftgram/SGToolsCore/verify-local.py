@@ -11,6 +11,23 @@ import tempfile
 
 KEY = re.compile(r'^\s*"((?:BusinessTools|BusinessCRM)\.[^"\n]+)"\s*=', re.MULTILINE)
 
+# All native Swift files modified by Business Suite at the handover checkpoint.
+# Parse only: this does not resolve iOS modules or typecheck API signatures.
+NATIVE_SOURCES = (
+    'Swiftgram/SGProUI/Sources/SGProUI.swift',
+    'Swiftgram/SGSettingsUI/Sources/SGSettingsController.swift',
+    'Swiftgram/SGSimpleSettings/Sources/SimpleSettings.swift',
+    'Swiftgram/SGStrings/Sources/LocalizationManager.swift',
+    'submodules/AccountContext/Sources/AccountContext.swift',
+    'submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift',
+    'submodules/TelegramUI/Sources/AppDelegate.swift',
+    'submodules/TelegramUI/Sources/ApplicationContext.swift',
+    'submodules/TelegramUI/Sources/ChatController.swift',
+    'submodules/TelegramUI/Sources/SGBusinessToolsController.swift',
+    'submodules/TelegramUI/Sources/SGCRMPanel.swift',
+    'submodules/TelegramUI/Sources/TelegramRootController.swift',
+)
+
 
 def check_strings(root):
     base = root / 'Swiftgram/SGStrings/Strings'
@@ -31,6 +48,8 @@ def check_strings(root):
     calls = {'BusinessTools.' + key for key in re.findall(r'self\.text\("([^"]+)"\)', controller)}
     calls.update('BusinessCRM.' + key for key in re.findall(r'self\.crmText\("([^"]+)"\)', controller))
     calls.update('BusinessCRM.' + key for key in re.findall(r'\btext\("([^"]+)"\)', panel))
+    settings = (root / 'Swiftgram/SGSettingsUI/Sources/SGSettingsController.swift').read_text(encoding='utf-8')
+    calls.update(re.findall(r'\bi18n\(\s*"((?:BusinessTools|BusinessCRM)\.[^"\n]+)"', settings))
     for language in ('en', 'vi'):
         errors.extend(f'{language}: untranslated direct key {key}' for key in sorted(calls - tables[language]))
     if errors:
@@ -65,10 +84,10 @@ def run(root, static_only):
         return
     if not shutil.which('swift') or not shutil.which('swiftc'):
         raise RuntimeError('Swift toolchain is required for the full local preflight')
-    ui = root / 'submodules/TelegramUI/Sources'
-    for name in ('SGBusinessToolsController.swift', 'SGCRMPanel.swift', 'TelegramRootController.swift', 'ApplicationContext.swift'):
-        subprocess.run(['swiftc', '-frontend', '-parse', str(ui / name)], check=True)
-    print('PASS native source syntax parse (not iOS typecheck)', flush=True)
+    for relative in NATIVE_SOURCES:
+        print(f'Parsing {relative}', flush=True)
+        subprocess.run(['swiftc', '-frontend', '-parse', str(root / relative)], check=True)
+    print(f'PASS native source syntax parse ({len(NATIVE_SOURCES)} files; not iOS typecheck)', flush=True)
     core = root / 'Swiftgram/SGToolsCore'
     with tempfile.TemporaryDirectory(prefix='sgtools-preflight-') as directory:
         package = Path(directory)
