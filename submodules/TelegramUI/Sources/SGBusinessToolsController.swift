@@ -69,6 +69,7 @@ final class SGBusinessToolsController: ViewController {
     private var aiSession: URLSession?
     private var aiRequestID: UUID?
     private var botTask: URLSessionDataTask?
+    private var botSession: URLSession?
     private var botRequestID: UUID?
     private var aiBusy = false
     private var aiOutput = ""
@@ -304,6 +305,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiTask?.cancel()
         self.aiSession?.invalidateAndCancel()
         self.botTask?.cancel()
+        self.botSession?.invalidateAndCancel()
         self.publishLookupDisposable?.dispose()
     }
 
@@ -389,6 +391,8 @@ final class SGBusinessToolsController: ViewController {
         self.botRequestID = nil
         self.botTask?.cancel()
         self.botTask = nil
+        self.botSession?.invalidateAndCancel()
+        self.botSession = nil
         self.botToken.text = nil
         self.botStatus.text = nil
     }
@@ -1629,44 +1633,77 @@ final class SGBusinessToolsController: ViewController {
               let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    private func storeBotKeychainToken(_ token: String?) {
+    private func storeBotKeychainToken(_ token: String?) -> Bool {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: "sg-business-bot",
                                    kSecAttrAccount as String: String(self.accountID)]
-        SecItemDelete(base as CFDictionary)
-        guard let token, !token.isEmpty else { return }
+        guard let token, !token.isEmpty else {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let values: [String: Any] = [kSecValueData as String: Data(token.utf8),
+                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
         var add = base
-        add[kSecValueData as String] = Data(token.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        for (key, value) in values { add[key] = value }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
+
     private func botRequest(method: BotAPIMethod, parameters: [String: Any] = [:], completion: @escaping (Data?) -> Void) {
-        guard self.moduleEnabled(.bot) else { completion(nil); return }
+        guard self.moduleEnabled(.bot), self.botTask == nil else { return }
         var token = (self.botToken.text ?? "").trimmingCharacters(in: .whitespaces)
         if token.isEmpty { token = self.botKeychainToken() ?? "" }
-        if !token.isEmpty { self.storeBotKeychainToken(token) }
-        guard self.moduleEnabled(.bot), let spec = try? BotAPI.build(token: token, method: method, parameters: parameters) else {
+        guard let spec = try? BotAPI.build(token: token, method: method, parameters: parameters) else {
             self.botStatus.text = self.text("BotInvalid")
             self.updateAccountTools()
-            completion(nil)
             return
         }
+        let reviewedToken = token
         var request = URLRequest(url: spec.url, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.httpBody = spec.body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        self.botTask?.cancel()
         let requestID = UUID()
         self.botRequestID = requestID
-        self.botTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: SGAIRejectRedirects(), delegateQueue: nil)
+        self.botSession = session
+        self.botStatus.text = self.text("Loading")
+        self.botTask = session.dataTask(with: request) { [weak self] data, response, _ in
+            session.finishTasksAndInvalidate()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.botRequestID == requestID else { return }
                 self.botRequestID = nil
                 self.botTask = nil
+                self.botSession = nil
                 guard self.moduleEnabled(.bot) else { return }
+                guard let data, data.count <= 1024 * 1024,
+                      (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
+                      BotAPI.parseOk(data) else {
+                    // Never display a transport error or URL containing credentials.
+                    self.botStatus.text = self.text("BotFailed")
+                    self.updateAccountTools()
+                    return
+                }
+                // A rejected token must never overwrite an existing valid credential.
+                // Delete-webhook completion handles local removal separately.
+                if method != .deleteWebhook {
+                    guard self.storeBotKeychainToken(reviewedToken) else {
+                        self.botStatus.text = self.text("BotStorageFailed")
+                        self.updateAccountTools()
+                        return
+                    }
+                    self.botToken.text = nil
+                }
                 completion(data)
             }
         }
+        self.updateAccountTools()
         self.botTask?.resume()
     }
     @objc private func checkBot() {
@@ -1674,8 +1711,8 @@ final class SGBusinessToolsController: ViewController {
             guard let self else { return }
             if let data, let info = try? BotAPI.parseGetMe(data) {
                 self.botStatus.text = "@" + info.username + " · " + self.text(info.canJoinGroups ? "BotCanJoin" : "BotCannotJoin")
-            } else if let data {
-                self.botStatus.text = BotAPI.errorDescription(data)
+            } else {
+                self.botStatus.text = self.text("BotFailed")
             }
             self.updateAccountTools()
         }
@@ -1701,8 +1738,7 @@ final class SGBusinessToolsController: ViewController {
             guard let self else { return }
             if data.map(BotAPI.parseOk) == true {
                 self.botToken.text = nil
-                self.storeBotKeychainToken(nil)
-                self.botStatus.text = self.text("BotDetached")
+                self.botStatus.text = self.text(self.storeBotKeychainToken(nil) ? "BotDetached" : "BotStorageFailed")
             } else {
                 self.botStatus.text = self.text("BotFailed")
             }
