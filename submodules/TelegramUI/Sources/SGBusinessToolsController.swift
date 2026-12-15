@@ -345,6 +345,7 @@ final class SGBusinessToolsController: ViewController {
         self.aiOutput = ""
         self.aiStatus.text = nil
         self.botStatus.text = nil
+        self.automationStatus.text = nil
         self.pendingImport.removeAll()
         self.pendingRestore = nil
         self.mediaSelectionID = nil
@@ -1768,10 +1769,10 @@ final class SGBusinessToolsController: ViewController {
         return peer
     }
     @objc private func createKeywordRule() {
-        guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.automation) else { self.automationStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         let keyword = (self.ruleKeyword.text ?? "").trimmingCharacters(in: .whitespaces)
         let reply = (self.ruleReply.text ?? "").trimmingCharacters(in: .whitespaces)
-        guard !keyword.isEmpty, !reply.isEmpty else { self.botStatus.text = self.text("RuleInvalid"); self.updateAccountTools(); return }
+        guard !keyword.isEmpty, !reply.isEmpty else { self.automationStatus.text = self.text("RuleInvalid"); self.updateAccountTools(); return }
         do {
             var rule = AutomationRule(accountID: self.accountID, name: keyword, trigger: .keyword)
             rule.keywords = [keyword]
@@ -1780,8 +1781,8 @@ final class SGBusinessToolsController: ViewController {
             rule.allowAllPrivateChats = false
             rule.peerScope = [try self.scopedReplyPeer()]
             try self.automationStore().saveRule(rule)
-            self.botStatus.text = self.text("RuleCreated")
-        } catch { self.botStatus.text = self.text("RuleScopeRequired") }
+            self.automationStatus.text = self.text("RuleCreated")
+        } catch { self.automationStatus.text = self.text("RuleScopeRequired") }
         self.updateAccountTools()
     }
     // Explicit local takeover. NotificationMessages does not prove a
@@ -1806,8 +1807,8 @@ final class SGBusinessToolsController: ViewController {
             try self.takeoverStore().set(peer, takenOver: paused)
             if paused { self.automationEngine.manualTakeoverPeers.insert(peer) }
             else { self.automationEngine.manualTakeoverPeers.remove(peer) }
-            self.botStatus.text = self.text(paused ? "TakeoverPaused" : "TakeoverResumed")
-        } catch { self.botStatus.text = self.text("RuleScopeRequired") }
+            self.automationStatus.text = self.text(paused ? "TakeoverPaused" : "TakeoverResumed")
+        } catch { self.automationStatus.text = self.text("RuleScopeRequired") }
         self.updateAccountTools()
     }
 
@@ -1825,7 +1826,7 @@ final class SGBusinessToolsController: ViewController {
         self.listRules()
     }
     @objc private func testKeywordRule() {
-        guard self.moduleEnabled(.automation) else { self.botStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
+        guard self.moduleEnabled(.automation) else { self.automationStatus.text = self.text("ModuleOff"); self.updateAccountTools(); return }
         do {
             let rules = try self.automationStore().rules().filter { $0.enabled && $0.trigger == .keyword }
             var engine = AutomationEngine()
@@ -1841,8 +1842,8 @@ final class SGBusinessToolsController: ViewController {
                 }
                 // Preview is not an actual delivery; never persist sample reply text as an event.
             }
-            self.botStatus.text = outcomes.isEmpty ? self.text("RuleNoneEnabled") : outcomes.joined(separator: "\n")
-        } catch { self.botStatus.text = self.text("TasksUnavailable") }
+            self.automationStatus.text = outcomes.isEmpty ? self.text("RuleNoneEnabled") : outcomes.joined(separator: "\n")
+        } catch { self.automationStatus.text = self.text("TasksUnavailable") }
         self.updateAccountTools()
     }
 
@@ -2456,6 +2457,12 @@ final class SGBusinessToolsController: ViewController {
             if module == .inbox { self.clearInboxView() }
             if module == .ai { self.stopAIRequest() }
             if module == .bot { self.stopBotRequest() }
+            if module == .automation {
+                self.automationStatus.text = nil
+                self.rulePeer.text = nil
+                self.ruleKeyword.text = nil
+                self.ruleReply.text = nil
+            }
             if module == .proxy {
                 self.pendingProxies.removeAll()
                 self.pendingProxySummary = nil
@@ -2783,14 +2790,14 @@ final class SGBusinessToolsController: ViewController {
         self.rulePeer.accessibilityLabel = self.text("RulePeer")
         self.ruleKeyword.placeholder = self.text("RuleKeyword")
         self.ruleReply.placeholder = self.text("RuleReply")
-        for field in [self.botToken, self.botWebhook] { field.isEnabled = self.moduleEnabled(.bot) }
+        for field in [self.botToken, self.botWebhook] { field.isEnabled = self.moduleEnabled(.bot) && self.botTask == nil }
         for field in [self.rulePeer, self.ruleKeyword, self.ruleReply] { field.isEnabled = self.moduleEnabled(.automation) }
         self.botStatus.textColor = theme.list.itemSecondaryTextColor
         self.botStatus.isHidden = self.botStatus.text == nil
         for (button, key) in [(self.botCheck, "BotCheck"), (self.botSetWebhook, "BotSetWebhook"), (self.botDetach, "BotDetach")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.text(key), for: .normal)
-            button.isEnabled = self.moduleEnabled(.bot)
+            button.isEnabled = self.moduleEnabled(.bot) && self.botTask == nil
         }
         for (button, key) in [(self.ruleCreate, "RuleCreate"), (self.ruleTest, "RuleTest"), (self.ruleList, "RuleList"), (self.ruleDelete, "RuleDelete"), (self.rulePause, "TakeoverPause"), (self.ruleResume, "TakeoverResume")] {
             button.tintColor = theme.list.itemAccentColor
