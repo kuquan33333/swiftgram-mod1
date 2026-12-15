@@ -218,8 +218,38 @@ final class SGBusinessToolsController: ViewController {
     private let heading = UILabel()
     private let dashboardNav = UIStackView()
     private let moduleBack = UIButton(type: .system)
-    private var moduleSections: [UIStackView] = []
+    private let workspaceStatus = UILabel()
+    private let toolsHeading = UILabel()
+    private let tasksHeading = UILabel()
+    private var taskCard: UIStackView?
+    private let modulePage = UIView()
+    private let moduleTitle = UILabel()
+    private let moduleStatus = UIButton(type: .system)
+    private let moduleKill = UIButton(type: .system)
+    private let moduleBody = UIView()
+    private let analyticsSummary = UILabel()
+    private let analyticsRefresh = UIButton(type: .system)
+    private var moduleScrolls: [UIScrollView] = []
     private var navButtons: [UIButton] = []
+    private var selectedModule: Int?
+    // UI-only navigation: the root controller continues to own the account
+    // gate, stores, subscriptions and existing native action handlers.
+    private let screens: [(key: String, icon: String, module: ToolsModule?)] = [
+        ("ScreenAccounts", "person.crop.circle", .account),
+        ("ScreenProxy", "network", .proxy),
+        ("ScreenCRM", "person.2", .crm),
+        ("ScreenInbox", "tray", .inbox),
+        ("ScreenGroups", "person.3", .group),
+        ("ScreenContent", "square.and.pencil", .content),
+        ("ScreenStory", "camera", .story),
+        ("ScreenCampaign", "megaphone", .campaign),
+        ("ScreenTasks", "checklist", .task),
+        ("ScreenAI", "sparkles", .ai),
+        ("ScreenBot", "cpu", .bot),
+        ("ScreenAutomation", "bolt.circle", .automation),
+        ("ScreenAnalytics", "chart.bar", .analytics),
+        ("ScreenSecurity", "lock.shield", nil)
+    ]
     private let descriptionLabel = UILabel()
     private let summary = UILabel()
     private let refresh = UIButton(type: .system)
@@ -236,7 +266,7 @@ final class SGBusinessToolsController: ViewController {
         self.tabBarItem.image = icon
         self.tabBarItem.selectedImage = icon
         self.updatePresentation()
-        self.scrollToTop = { [weak self] in self?.scroll.setContentOffset(.zero, animated: true) }
+        self.scrollToTop = { [weak self] in self?.visibleScroll.setContentOffset(.zero, animated: true) }
         self.presentationDisposable = (context.sharedContext.presentationData |> deliverOnMainQueue).start(next: { [weak self] data in
             guard let self else { return }
             self.presentationData = data
@@ -665,12 +695,20 @@ final class SGBusinessToolsController: ViewController {
         self.quickReplySave.addTarget(self, action: #selector(saveQuickReply), for: .touchUpInside)
         self.dashboardNav.axis = .vertical
         self.dashboardNav.spacing = 8
-        for index in 0..<8 {
+        for index in self.screens.indices {
             let button = UIButton(type: .system)
             button.tag = index
             button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.contentHorizontalAlignment = .leading
+            button.titleLabel?.numberOfLines = 0
+            button.titleLabel?.lineBreakMode = .byWordWrapping
+            button.setImage(UIImage(systemName: self.screens[index].icon), for: .normal)
+            button.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
+            button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+            button.layer.cornerRadius = 12
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            button.accessibilityIdentifier = "businessTools.screen." + self.screens[index].key
             button.addTarget(self, action: #selector(dashboardJump(_:)), for: .touchUpInside)
             self.navButtons.append(button)
             self.dashboardNav.addArrangedSubview(button)
@@ -723,23 +761,7 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        // A module container owns its visibility. Status updates inside a
-        // section cannot accidentally reveal another section.
-        self.moduleSections = self.moduleGroups().map { views in
-            let section = UIStackView(arrangedSubviews: views)
-            section.axis = .vertical
-            section.spacing = 20
-            section.alignment = .fill
-            section.isHidden = true
-            return section
-        }
-        let dashboardViews: [UIView] = [self.heading, self.descriptionLabel, self.moduleBack, self.dashboardNav, self.summary, self.refresh, self.killButton]
-        let stack = UIStackView(arrangedSubviews: dashboardViews + self.moduleSections.map { $0 as UIView })
-        stack.axis = .vertical; stack.spacing = 20; stack.alignment = .fill
-        self.moduleBack.isHidden = true
-        self.moduleBack.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        self.moduleBack.contentHorizontalAlignment = .leading
-        self.moduleBack.addTarget(self, action: #selector(moduleBackTapped), for: .touchUpInside)
+        self.configureWorkspace()
         self.rulePause.addTarget(self, action: #selector(pauseSelectedPeer), for: .touchUpInside)
         self.ruleResume.addTarget(self, action: #selector(resumeSelectedPeer), for: .touchUpInside)
         for button in [self.rulePause, self.ruleResume] {
@@ -747,15 +769,6 @@ final class SGBusinessToolsController: ViewController {
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
         }
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        self.scroll.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: self.scroll.contentLayoutGuide.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: self.scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-            stack.leadingAnchor.constraint(equalTo: self.scroll.contentLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: self.scroll.contentLayoutGuide.trailingAnchor, constant: -20),
-            stack.widthAnchor.constraint(equalTo: self.scroll.frameLayoutGuide.widthAnchor, constant: -40)
-        ])
         self.displayNodeDidLoad()
         self.updatePresentation()
         self.showModule(nil)
@@ -763,9 +776,12 @@ final class SGBusinessToolsController: ViewController {
 
     override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
-        let insets = layout.insets(options: [.input])
-        let top = max(insets.top, layout.statusBarHeight ?? 0)
-        self.scroll.frame = CGRect(x: layout.safeInsets.left, y: top, width: max(0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right), height: max(0, layout.size.height - top - insets.bottom))
+        let insets = layout.insets(options: [.input, .statusBar])
+        let top = max(insets.top, layout.safeInsets.top)
+        let bottom = max(insets.bottom, layout.safeInsets.bottom)
+        let frame = CGRect(x: layout.safeInsets.left, y: top, width: max(0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right), height: max(0, layout.size.height - top - bottom))
+        self.scroll.frame = frame
+        self.modulePage.frame = frame
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -2018,20 +2034,26 @@ final class SGBusinessToolsController: ViewController {
         for module in ToolsModule.allCases {
             let toggle = UISwitch()
             toggle.isOn = self.flags.enabledModules.contains(module)
-            toggle.accessibilityLabel = module.rawValue
+            let title = self.screens.first(where: { $0.module == module }).map { self.text($0.key) } ?? module.rawValue
+            toggle.accessibilityLabel = title
             toggle.tag = ToolsModule.allCases.firstIndex(of: module) ?? 0
             toggle.addTarget(self, action: #selector(moduleFlagChanged(_:)), for: .valueChanged)
-            self.flagsStack.addArrangedSubview(self.flagRow(title: module.rawValue, control: toggle))
+            self.flagsStack.addArrangedSubview(self.flagRow(title: title, control: toggle))
         }
     }
     private func flagRow(title: String, control: UISwitch) -> UIStackView {
         let label = UILabel()
         label.text = title
+        label.textColor = self.presentationData.theme.list.itemPrimaryTextColor
+        label.numberOfLines = 0
         label.font = .preferredFont(forTextStyle: .body)
         label.adjustsFontForContentSizeCategory = true
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [label, control])
         row.axis = .horizontal
-        row.distribution = .equalSpacing
+        row.spacing = 12
+        row.alignment = .center
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return row
     }
     private func saveFlags(allowEnable: Bool = false) {
@@ -2200,11 +2222,11 @@ final class SGBusinessToolsController: ViewController {
         if !self.moduleEnabled(.bot), self.botTask != nil { self.stopBotRequest() }
         self.crmButton.setTitle(self.crmText(self.crmPanel == nil ? "Title" : "Close"), for: .normal)
         self.crmButton.tintColor = theme.list.itemAccentColor
-        self.crmButton.isEnabled = self.toolsActive
+        self.crmButton.isEnabled = self.moduleEnabled(.crm)
         for (button, key) in [(self.crmImport, "Import"), (self.crmConfirmImport, "ConfirmImport"), (self.crmExportCSV, "ExportCSV"), (self.crmExportXLSX, "ExportXLSX"), (self.crmBackup, "Backup"), (self.crmRestore, "Restore"), (self.crmRestoreConfirm, "RestoreConfirm")] {
             button.tintColor = theme.list.itemAccentColor
             button.setTitle(self.crmText(key), for: .normal)
-            button.isEnabled = self.toolsActive && !self.crmBusy
+            button.isEnabled = self.moduleEnabled(.crm) && !self.crmBusy
         }
         self.crmConfirmImport.isHidden = self.pendingImport.isEmpty
         self.crmRestoreConfirm.isHidden = (self.pendingRestore?.readyCount ?? 0) == 0
@@ -2403,13 +2425,7 @@ final class SGBusinessToolsController: ViewController {
         self.taskRetry.tintColor = theme.list.itemAccentColor
         self.taskRetry.setTitle(self.text("TaskRetryUnavailable"), for: .normal)
         self.taskRetry.isEnabled = false
-        let navKeys = ["Accounts", "CRM", "Groups", "Content", "Campaign", "Automation", "Analytics", "Security"]
-        for (button, key) in zip(self.navButtons, navKeys) {
-            button.tintColor = theme.list.itemAccentColor
-            button.setTitle(self.text("Nav" + key), for: .normal)
-        }
-        self.moduleBack.tintColor = theme.list.itemAccentColor
-        self.moduleBack.setTitle(self.text("ModuleBack"), for: .normal)
+        self.updateWorkspacePresentation()
         self.accountHeading.text = self.text("Accounts")
         self.accountSearch.placeholder = self.text("AccountSearch")
         self.accountLabel.placeholder = self.text("AccountLabel")
@@ -2734,33 +2750,220 @@ final class SGBusinessToolsController: ViewController {
         }
     }
 
+    private var visibleScroll: UIScrollView {
+        if let selected = self.selectedModule, self.moduleScrolls.indices.contains(selected) {
+            return self.moduleScrolls[selected]
+        }
+        return self.scroll
+    }
+
+    private func installStack(_ stack: UIStackView, in scroll: UIScrollView) {
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.alignment = .fill
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.keyboardDismissMode = .interactive
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
+        ])
+    }
+
+    private func configureWorkspace() {
+        for label in [self.workspaceStatus, self.toolsHeading, self.tasksHeading, self.moduleTitle, self.analyticsSummary] {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+        }
+        self.workspaceStatus.font = .preferredFont(forTextStyle: .subheadline)
+        self.toolsHeading.font = .preferredFont(forTextStyle: .headline)
+        self.tasksHeading.font = .preferredFont(forTextStyle: .headline)
+        self.moduleTitle.font = .preferredFont(forTextStyle: .title2)
+        self.analyticsSummary.font = .preferredFont(forTextStyle: .body)
+        for label in [self.toolsHeading, self.tasksHeading, self.moduleTitle] {
+            label.accessibilityTraits.insert(.header)
+        }
+        let taskCard = UIStackView(arrangedSubviews: [self.tasksHeading, self.summary, self.refresh])
+        taskCard.axis = .vertical
+        taskCard.spacing = 8
+        taskCard.isLayoutMarginsRelativeArrangement = true
+        taskCard.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        taskCard.layer.cornerRadius = 12
+        self.taskCard = taskCard
+        self.installStack(UIStackView(arrangedSubviews: [self.heading, self.workspaceStatus, self.descriptionLabel, taskCard, self.toolsHeading, self.dashboardNav, self.killButton]), in: self.scroll)
+
+        self.moduleBack.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.moduleBack.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.moduleBack.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        self.moduleBack.contentHorizontalAlignment = .leading
+        self.moduleBack.addTarget(self, action: #selector(moduleBackTapped), for: .touchUpInside)
+        self.moduleBack.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        self.moduleKill.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        self.moduleKill.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.moduleKill.addTarget(self, action: #selector(activateKillSwitch), for: .touchUpInside)
+        self.moduleKill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        self.moduleStatus.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        self.moduleStatus.titleLabel?.adjustsFontForContentSizeCategory = true
+        self.moduleStatus.titleLabel?.numberOfLines = 0
+        self.moduleStatus.contentHorizontalAlignment = .leading
+        self.moduleStatus.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        self.moduleStatus.addTarget(self, action: #selector(openWorkspaceSettings), for: .touchUpInside)
+        let bar = UIStackView(arrangedSubviews: [self.moduleBack, self.moduleKill])
+        bar.axis = .horizontal
+        bar.distribution = .equalSpacing
+        let header = UIStackView(arrangedSubviews: [bar, self.moduleTitle, self.moduleStatus])
+        header.axis = .vertical
+        header.spacing = 4
+        header.translatesAutoresizingMaskIntoConstraints = false
+        self.moduleBody.translatesAutoresizingMaskIntoConstraints = false
+        self.modulePage.addSubview(header)
+        self.modulePage.addSubview(self.moduleBody)
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: self.modulePage.topAnchor),
+            header.leadingAnchor.constraint(equalTo: self.modulePage.leadingAnchor, constant: 20),
+            header.trailingAnchor.constraint(equalTo: self.modulePage.trailingAnchor, constant: -20),
+            self.moduleBody.topAnchor.constraint(equalTo: header.bottomAnchor),
+            self.moduleBody.bottomAnchor.constraint(equalTo: self.modulePage.bottomAnchor),
+            self.moduleBody.leadingAnchor.constraint(equalTo: self.modulePage.leadingAnchor),
+            self.moduleBody.trailingAnchor.constraint(equalTo: self.modulePage.trailingAnchor)
+        ])
+        self.analyticsRefresh.addTarget(self, action: #selector(refreshSummary), for: .touchUpInside)
+        let groups = self.moduleGroups()
+        assert(groups.count == self.screens.count)
+        for views in groups {
+            let pageScroll = UIScrollView()
+            pageScroll.translatesAutoresizingMaskIntoConstraints = false
+            pageScroll.isHidden = true
+            self.moduleBody.addSubview(pageScroll)
+            NSLayoutConstraint.activate([
+                pageScroll.topAnchor.constraint(equalTo: self.moduleBody.topAnchor),
+                pageScroll.bottomAnchor.constraint(equalTo: self.moduleBody.bottomAnchor),
+                pageScroll.leadingAnchor.constraint(equalTo: self.moduleBody.leadingAnchor),
+                pageScroll.trailingAnchor.constraint(equalTo: self.moduleBody.trailingAnchor)
+            ])
+            for view in views {
+                if let button = view as? UIButton {
+                    button.titleLabel?.numberOfLines = 0
+                    button.titleLabel?.lineBreakMode = .byWordWrapping
+                    button.contentHorizontalAlignment = .leading
+                    button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+                    button.layer.cornerRadius = 10
+                    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                }
+            }
+            self.installStack(UIStackView(arrangedSubviews: views), in: pageScroll)
+            self.moduleScrolls.append(pageScroll)
+        }
+        self.displayNode.view.addSubview(self.modulePage)
+        self.modulePage.isHidden = true
+    }
+
+    private func updateWorkspacePresentation() {
+        let theme = self.presentationData.theme
+        let accent = theme.list.itemAccentColor
+        let primary = theme.list.itemPrimaryTextColor
+        let secondary = theme.list.itemSecondaryTextColor
+        self.workspaceStatus.textColor = secondary
+        self.toolsHeading.textColor = primary
+        self.tasksHeading.textColor = primary
+        self.moduleTitle.textColor = primary
+        self.analyticsSummary.textColor = primary
+        self.toolsHeading.text = self.text("WorkspaceTools")
+        self.tasksHeading.text = self.text("WorkspaceTasks")
+        self.taskCard?.backgroundColor = primary.withAlphaComponent(0.045)
+        let account = self.accounts.first(where: { $0.account.id.int64 == self.accountID })?.peer.debugDisplayTitle ?? self.text("WorkspaceAccountPending")
+        self.workspaceStatus.text = [self.text("WorkspaceAccount") + ": " + account,
+                                     self.text("WorkspaceLocal"),
+                                     self.text(self.flags.masterEnabled ? "WorkspaceMasterOn" : "WorkspaceMasterOff")].joined(separator: "\n")
+        for (button, screen) in zip(self.navButtons, self.screens) {
+            button.tintColor = accent
+            button.backgroundColor = accent.withAlphaComponent(0.07)
+            button.setTitle(self.text(screen.key), for: .normal)
+            if let module = screen.module {
+                button.accessibilityValue = self.text(self.moduleEnabled(module) ? "WorkspaceModuleOn" : "WorkspaceEnableModule")
+            }
+        }
+        for views in self.moduleGroups() {
+            for view in views {
+                if let field = view as? UITextField {
+                    field.textColor = primary
+                    field.backgroundColor = primary.withAlphaComponent(0.035)
+                } else if let button = view as? UIButton {
+                    button.backgroundColor = primary.withAlphaComponent(0.045)
+                }
+            }
+        }
+        self.moduleBack.tintColor = accent
+        self.moduleBack.setTitle(self.text("WorkspaceBack"), for: .normal)
+        self.moduleKill.tintColor = theme.list.itemDestructiveColor
+        self.moduleKill.setTitle(self.text("WorkspaceStopShort"), for: .normal)
+        self.moduleKill.accessibilityLabel = self.text("KillSwitch")
+        self.analyticsRefresh.tintColor = accent
+        self.analyticsRefresh.setTitle(self.text("Refresh"), for: .normal)
+        self.modulePage.backgroundColor = theme.list.plainBackgroundColor
+        if let index = self.selectedModule, self.screens.indices.contains(index) {
+            let screen = self.screens[index]
+            self.moduleTitle.text = self.text(screen.key)
+            self.moduleStatus.isHidden = screen.module == nil
+            if let module = screen.module {
+                let enabled = self.moduleEnabled(module)
+                self.moduleStatus.setTitle(self.text(enabled ? "WorkspaceModuleOn" : (self.toolsActive ? "WorkspaceEnableModule" : "WorkspaceAccountPending")), for: .normal)
+                self.moduleStatus.tintColor = accent
+                self.moduleStatus.setTitleColor(secondary, for: .disabled)
+                self.moduleStatus.isEnabled = !enabled && self.toolsActive
+            }
+        }
+    }
+
     private func moduleGroups() -> [[UIView]] {
         [
-            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote, self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
-            [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm, self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
+            [self.accountHeading, self.accountSearch, self.accountRows, self.accountLabel, self.accountGroup, self.saveAccountMeta, self.accountSettings, self.backup, self.backupPreview, self.backupNote],
+            [self.proxy, self.proxyNote, self.importProxy, self.proxyStatus, self.testProxy, self.saveProxy],
+            [self.crmButton, self.crmHost, self.crmMapping, self.crmImport, self.crmStatus, self.crmConfirmImport, self.crmExportCSV, self.crmExportXLSX, self.crmBackup, self.crmRestore, self.crmRestoreConfirm],
+            [self.inboxHeading, self.inboxSync, self.inboxStack, self.inboxStatus, self.quickReplyTitle, self.quickReplyText, self.quickReplySave],
             [self.groupHeading, self.groupSearch, self.groupCheck, self.groupManaged, self.groupStatus, self.groupTitle, self.groupCreateChannel, self.groupCreateGroup, self.groupInvite, self.groupJoin, self.groupMembers, self.groupJoinRequest, self.groupOpenInfo, self.groupOpenRequests],
-            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus, self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
-            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus, self.taskHeading, self.taskRefresh, self.taskStatus, self.taskReviewRows, self.taskReviewNext, self.taskPause, self.taskCancel, self.taskRetry],
-            [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft, self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus, self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
-            [self.taskExport],
+            [self.contentHeading, self.contentNew, self.contentTitle, self.contentBody, self.contentMedia, self.contentMediaCount, self.contentClearMedia, self.contentSave, self.contentTemplate, self.contentDate, self.contentPlan, self.contentUnplan, self.contentDelete, self.contentList, self.contentDraftRows, self.contentNext, self.contentStatus, self.publishHeading, self.publishDestination, self.publishText, self.publishButton, self.publishStatus],
+            [self.storyHeading, self.storyNew, self.storyCaption, self.storyPrivacy, self.storyDuration, self.storyAttach, self.storyClearMedia, self.storyCheck, self.storySave, self.storyDelete, self.storyList, self.storyRows, self.storyNext, self.storyOpen, self.storyStatus],
+            [self.campaignHeading, self.campaignPurpose, self.campaignTemplate, self.campaignPreview, self.campaignRun, self.campaignStop, self.campaignStatus],
+            [self.taskHeading, self.taskRefresh, self.taskStatus, self.taskReviewRows, self.taskReviewNext, self.taskPause, self.taskCancel, self.taskRetry],
+            [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
+            [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
+            [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
+            [self.analyticsSummary, self.analyticsRefresh, self.taskExport],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
     }
+
     private func showModule(_ selected: Int?) {
-        for (index, section) in self.moduleSections.enumerated() {
-            section.isHidden = selected != index
+        if let selected, !self.moduleScrolls.indices.contains(selected) { return }
+        self.visibleScroll.endEditing(true)
+        if self.selectedModule != selected {
+            self.closeCRM()
         }
-        self.descriptionLabel.isHidden = selected != nil
-        self.dashboardNav.isHidden = selected != nil
-        self.moduleBack.isHidden = selected == nil
-        self.summary.isHidden = selected != nil && selected != 6
-        self.refresh.isHidden = selected != nil && selected != 6
-        self.scroll.setContentOffset(.zero, animated: false)
+        self.selectedModule = selected
+        self.scroll.isHidden = selected != nil
+        self.modulePage.isHidden = selected == nil
+        for (index, page) in self.moduleScrolls.enumerated() {
+            page.isHidden = selected != index
+        }
+        self.updateWorkspacePresentation()
+        self.visibleScroll.setContentOffset(.zero, animated: false)
+        UIAccessibility.post(notification: .screenChanged, argument: selected == nil ? self.heading : self.moduleTitle)
     }
 
     @objc private func dashboardJump(_ sender: UIButton) {
-        guard self.moduleSections.indices.contains(sender.tag) else { return }
+        guard self.moduleScrolls.indices.contains(sender.tag) else { return }
         self.showModule(sender.tag)
+    }
+
+    @objc private func openWorkspaceSettings() {
+        if let index = self.screens.firstIndex(where: { $0.module == nil }) {
+            self.showModule(index)
+        }
     }
 
     @objc private func moduleBackTapped() {
@@ -3080,5 +3283,7 @@ final class SGBusinessToolsController: ViewController {
             self.summary.text = ["\(self.text("Total")): \(total)", "\(self.text("Active")): \(active)", "\(self.text("Completed")): \(completed)", "\(self.text("Attention")): \(attention)"].joined(separator: "\n")
         }
         self.refresh.isEnabled = SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID)
+        self.analyticsSummary.text = self.summary.text
+        self.analyticsRefresh.isEnabled = self.refresh.isEnabled
     }
 }
