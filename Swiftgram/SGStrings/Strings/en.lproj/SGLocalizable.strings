@@ -784,3 +784,18 @@
 "BusinessTools.InboxLoading" = "Loading inbox…";
 
 "BusinessTools.InboxNewReply" = "New template";
+
+"BusinessTools.InboxDeleteReply" = "Delete selected template";
+"BusinessTools.InboxDeleteReplyConfirm" = "Delete the selected local template only. Sent messages are unaffected.";
+"BusinessTools.InboxReplyDeleted" = "Template deleted.";
+"BusinessTools.InboxEditLabels" = "Edit labels";
+"BusinessTools.InboxLabelsHint" = "Labels, separated by commas";
+"BusinessTools.InboxFollowUp" = "Follow-up";
+"BusinessTools.InboxDueOnly" = "Follow-up due";
+"BusinessTools.InboxTomorrow" = "Tomorrow";
+"BusinessTools.InboxNextWeek" = "Next week";
+"BusinessTools.InboxClearFollowUp" = "Clear follow-up";
+"BusinessTools.InboxLocalFollowUp" = "Local schedule; system reminders not yet supported.";
+"BusinessTools.InboxSaved" = "Changes saved.";
+"BusinessTools.InboxCancel" = "Cancel";
+"BusinessTools.InboxSave" = "Save";
