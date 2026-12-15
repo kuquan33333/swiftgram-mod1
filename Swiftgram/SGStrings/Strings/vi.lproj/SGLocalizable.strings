@@ -880,3 +880,9 @@
 "BusinessTools.InboxOverviewOpenChatNote" = "Telegram sẽ chuyển sang đúng tài khoản đang đăng nhập và mở hội thoại này. Không gửi tin nhắn.";
 "BusinessTools.InboxOverviewOpenChatAction" = "Chuyển và mở hội thoại";
 "BusinessTools.BackupPreviewOnly" = "Chỉ xem trước (20 mục đầu). Chưa giải nén hoặc khôi phục dữ liệu.";
+"BusinessTools.MediaReview" = "Xem lại tệp đính kèm";
+"BusinessTools.MediaReviewNote" = "Xem trước cục bộ hoặc chủ động chia sẻ các tệp đã chọn sang ứng dụng khác hay Tệp. Không tự động gửi đi.";
+"BusinessTools.MediaPreviewNative" = "Xem trước tệp";
+"BusinessTools.MediaShareNative" = "Chia sẻ tệp…";
+"BusinessTools.MediaPreviewUnavailable" = "Có tệp bị thiếu hoặc không xem trước được. Hãy chọn lại tệp đính kèm nếu cần.";
+"BusinessTools.MediaPreviewPartial" = "Chỉ các tệp được hỗ trợ mới hiện trong trình xem gốc.";
