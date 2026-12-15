@@ -53,23 +53,10 @@ public final class AccountMediaLibrary {
             let safeExtension = !ext.isEmpty && ext.count <= 12 && ext.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) }
             let name = UUID().uuidString + (safeExtension ? "." + ext : "")
             let destination = directory.appendingPathComponent(name)
-            let handle = try FileHandle(forReadingFrom: source)
-            defer { try? handle.close() }
-            let available = min(Self.maximumFileBytes, Self.maximumAccountBytes - occupied)
-            // Read at most the allowed size plus one byte; reject a file that
-            // grew or changed since preview, rather than copying without bound.
-            var data = Data()
-            while data.count <= available {
-                let requested = min(1024 * 1024, available + 1 - data.count)
-                guard requested > 0, let chunk = try handle.read(upToCount: requested), !chunk.isEmpty else { break }
-                data.append(chunk)
-            }
-            guard data.count == size, data.count <= available else { throw Failure.invalidFile }
-            #if os(iOS)
-            try data.write(to: destination, options: [.atomic, .completeFileProtection])
-            #else
-            try data.write(to: destination, options: .atomic)
-            #endif
+            // The validated source size also bounds the stream; a growing
+            // file is rejected before writing any bytes beyond that size.
+            do { try BoundedMediaCopy.copy(source: source, destination: destination, expectedBytes: size) }
+            catch is BoundedMediaCopy.Failure { throw Failure.invalidFile }
             return name
         }
     }
