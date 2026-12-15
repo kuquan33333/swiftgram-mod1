@@ -194,6 +194,15 @@ public final class AutomationStore {
         try data.write(to: file, options: .atomic)
         #endif
     }
+    /// Read rule state and a bounded recent activity window from one snapshot.
+    /// Activity is a local record, not evidence of remote message delivery.
+    public func reviewSnapshot() throws -> (rules: [AutomationRule], recent: [AutomationLogEntry], total: Int) {
+        try locked {
+            let snapshot = try load()
+            return (snapshot.rules, Array(snapshot.log.suffix(20).reversed()), snapshot.log.count)
+        }
+    }
+
     public func rules() throws -> [AutomationRule] { try locked { try load().rules } }
     /// Reserve one native event for at most one action. The claim is written
     /// before returning true; failure or uncertain delivery is never retried.
