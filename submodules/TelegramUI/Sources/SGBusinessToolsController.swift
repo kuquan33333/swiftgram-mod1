@@ -3141,9 +3141,9 @@ final class SGBusinessToolsController: ViewController {
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return row
     }
-    private func saveFlags(allowEnable: Bool = false) {
+    private func saveFlagChange(_ change: (ToolsFlagsStore) throws -> ToolsFeatureFlags) {
         do {
-            self.flags = try self.flagsStore().save(self.flags, allowEnable: allowEnable)
+            self.flags = try change(self.flagsStore())
             self.flagsStatus.text = nil
         } catch {
             self.flags.killSwitch()
@@ -3158,8 +3158,7 @@ final class SGBusinessToolsController: ViewController {
     @objc private func masterFlagChanged(_ sender: UISwitch) {
         if !sender.isOn { self.activateKillSwitch(); return }
         guard self.toolsActive else { self.rebuildFlagsStack(); return }
-        self.flags.masterEnabled = true
-        self.saveFlags(allowEnable: true)
+        self.saveFlagChange { try $0.enableMaster() }
     }
     @objc private func moduleFlagChanged(_ sender: UISwitch) {
         guard ToolsModule.allCases.indices.contains(sender.tag) else { return }
@@ -3193,7 +3192,8 @@ final class SGBusinessToolsController: ViewController {
                 self.pendingRestore = nil
             }
         }
-        self.saveFlags()
+        let enabled = sender.isOn
+        self.saveFlagChange { try $0.setModule(module, enabled: enabled) }
     }
     private func stopTrackedRequests() {
         self.mediaSelectionID = nil
