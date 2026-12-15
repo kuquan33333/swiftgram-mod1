@@ -5,6 +5,7 @@ import SGStrings
 import SGAPIToken
 
 import SGItemListUI
+import SGBusinessUI
 import Foundation
 import UIKit
 import Display
@@ -43,6 +44,7 @@ private enum SGControllerSection: Int32, SGItemListSection {
     case accountColors
     case other
     case mod
+    case business // MARK: Swiftgram Muse
 }
 
 private enum SGBoolSetting: String {
@@ -146,6 +148,7 @@ private enum SGDisclosureLink: String {
     case contentSettings
     case languageSettings
     case deletedMessagesLog // MARK: Swiftgram Mod
+    case businessSuite // MARK: Swiftgram Muse
 }
 
 private struct PeerNameColorScreenState: Equatable {
@@ -187,6 +190,11 @@ private func SGControllerEntries(presentationData: PresentationData, callListSet
         id.increment(1)
     }
     
+    // MARK: Swiftgram Muse — Business Suite mở từ Cài đặt, không đổi thanh tab
+    entries.append(.header(id: id.count, section: .business, text: "BUSINESS SUITE", badge: nil))
+    entries.append(.disclosure(id: id.count, section: .business, link: .businessSuite, text: "CRM · Zalo · Facebook · AI"))
+    entries.append(.notice(id: id.count, section: .business, text: "Hộp thư chung ở tab Chat. CRM, tự động hoá, tài khoản, proxy và chiến dịch quản trị tại đây."))
+
     entries.append(.header(id: id.count, section: .tabs, text: i18n("Settings.Tabs.Header", lang), badge: nil))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .hideTabBar, value: SGSimpleSettings.shared.hideTabBar, text: i18n("Settings.Tabs.HideTabBar", lang), enabled: true))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .showContactsTab, value: callListSettings.showContactsTab, text: i18n("Settings.Tabs.ShowContacts", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
@@ -810,6 +818,9 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
             // MARK: Swiftgram Mod
             case .deletedMessagesLog:
                 pushControllerImpl?(sgDeletedMessagesLogController(context: context))
+            // MARK: Swiftgram Muse
+            case .businessSuite:
+                pushControllerImpl?(sgBusinessSuiteController())
             case .contentSettings:
                 let _ = (getSGSettingsURL(context: context) |> deliverOnMainQueue).start(next: { [weak context] url in
                     guard let strongContext = context else {

@@ -11,6 +11,10 @@ swift_library(
     ],
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
+        "//Swiftgram/SGSwiftUI:SGSwiftUI",
+        "//submodules/Display:Display",
+        "//submodules/LegacyUI:LegacyUI",
+        "//submodules/TelegramPresentationData:TelegramPresentationData",
     ],
     visibility = [
         "//visibility:public",
