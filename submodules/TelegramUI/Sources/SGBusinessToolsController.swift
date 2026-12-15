@@ -47,6 +47,7 @@ final class SGBusinessToolsController: ViewController {
     private var pendingImport: [CRMCustomer] = []
     private var crmBusy = false
     private var crmWriteRequest: UUID?
+    private var crmWriteAdmission: AccountGate?
     private let groupHeading = UILabel()
     private let groupSearch = UITextField()
     private let groupCheck = UIButton(type: .system)
@@ -1129,8 +1130,8 @@ final class SGBusinessToolsController: ViewController {
     }
     private func cancelCRMWriteReview() {
         if self.crmWriteRequest != nil {
-            self.crmWriteRequest = nil
-            self.crmBusy = false
+            // Reject queued work even if the module is re-enabled before it starts.
+            self.crmWriteAdmission?.invalidate(accountID: self.accountID)
         }
     }
 
@@ -1145,6 +1146,8 @@ final class SGBusinessToolsController: ViewController {
         let request = UUID()
         let gate = self.accountGate
         let accountID = self.accountID
+        let admission = AccountGate()
+        self.crmWriteAdmission = admission
         self.crmWriteRequest = request
         self.crmBusy = true
         self.crmStatus.text = self.crmText("Loading")
@@ -1153,7 +1156,7 @@ final class SGBusinessToolsController: ViewController {
             let ok: Bool
             do {
                 try gate.withLocalAccess(accountID: accountID) {
-                    guard flags.isEnabled(.crm) else { throw CRMError.invalid }
+                    guard admission.allows(accountID: accountID), flags.isEnabled(.crm) else { throw CRMError.invalid }
                     try operation(store)
                 }
                 ok = true
@@ -1161,8 +1164,9 @@ final class SGBusinessToolsController: ViewController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.crmWriteRequest == request else { return }
                 self.crmWriteRequest = nil
+                self.crmWriteAdmission = nil
                 self.crmBusy = false
-                guard self.moduleEnabled(.crm) else { self.updateAccountTools(); return }
+                guard admission.allows(accountID: accountID), self.moduleEnabled(.crm) else { self.updateAccountTools(); return }
                 self.crmStatus.text = self.crmText(ok ? successKey : failureKey)
                 if ok { self.crmPanel?.reload() }
                 self.updateAccountTools()
