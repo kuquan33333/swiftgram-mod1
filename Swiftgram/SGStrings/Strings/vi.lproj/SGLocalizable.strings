@@ -872,3 +872,8 @@
 "BusinessTools.PublishChooseChat" = "Chọn nhóm hoặc kênh hiện có";
 "BusinessTools.PublishOpenScheduled" = "Mở bài đã lên lịch trong Telegram";
 "BusinessTools.GroupChooseExisting" = "Chọn nhóm hoặc kênh đã tham gia";
+"BusinessTools.TaskReportExport" = "Xuất báo cáo tác vụ đã chọn (CSV)";
+"BusinessTools.TaskReportLocalEnqueue" = "Đã xếp hàng cục bộ";
+"BusinessTools.TaskReportUnverified" = "Có biên nhận, chưa xác minh";
+"BusinessTools.TaskReportNoEvidence" = "Chưa ghi nhận biên nhận";
+"BusinessTools.TaskReportDisclaimer" = "Chỉ dữ liệu ghi nhận cục bộ; chưa xác minh việc gửi đến hoặc đọc. CSV không chứa người nhận, nội dung tin nhắn và biên nhận gốc.";
