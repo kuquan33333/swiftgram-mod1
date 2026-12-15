@@ -251,6 +251,8 @@ final class SGBusinessToolsController: ViewController {
     private let moduleKill = UIButton(type: .system)
     private let moduleBody = UIView()
     private let analyticsSummary = UILabel()
+    private let analyticsStatus = UILabel()
+    private var analyticsRequest: UUID?
     private let analyticsRefresh = UIButton(type: .system)
     private var moduleScrolls: [Int: UIScrollView] = [:]
     private var navButtons: [UIButton] = []
@@ -1634,21 +1636,42 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountTools()
     }
     @objc private func exportAnalytics() {
-        guard self.moduleEnabled(.analytics) || self.moduleEnabled(.task) else {
-            self.taskStatus.text = self.text("ModuleOff")
-            self.updateAccountTools()
-            return
-        }
-        do {
-            let jobs = try self.ledger().jobs()
-            let csv = AnalyticsSummary.from(jobs: jobs).csv()
-            let url = try PrivateExportFile.create(Data(csv.utf8), fileExtension: "csv")
-            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
-            self.presentNativeShare(share)
-        } catch {
-            self.taskStatus.text = self.text("TasksUnavailable")
-            self.updateAccountTools()
+        guard self.moduleEnabled(.analytics), self.analyticsRequest == nil,
+              let ledger = try? self.ledger(), let flags = try? self.flagsStore() else { return }
+        let request = UUID()
+        let accountID = self.accountID
+        let gate = self.accountGate
+        self.analyticsRequest = request
+        self.analyticsStatus.text = self.text("Loading")
+        self.taskExport.isEnabled = false
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result {
+                try gate.withLocalAccess(accountID: accountID) {
+                    guard flags.isEnabled(.analytics) else { throw ToolsStoreError.authorizationRequired }
+                    let csv = AnalyticsSummary.from(jobs: try ledger.jobs()).csv()
+                    return try PrivateExportFile.create(Data(csv.utf8), fileExtension: "csv")
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.analyticsRequest == request,
+                      self.moduleEnabled(.analytics), let selected = self.selectedModule,
+                      self.screens.indices.contains(selected), self.screens[selected].module == .analytics else {
+                    if case let .success(url) = result { try? PrivateExportFile.remove(url) }
+                    if let self, self.analyticsRequest == request { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
+                    return
+                }
+                self.analyticsRequest = nil
+                self.taskExport.isEnabled = true
+                switch result {
+                case let .success(url):
+                    self.analyticsStatus.text = nil
+                    let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    share.completionWithItemsHandler = { _, _, _, _ in try? PrivateExportFile.remove(url) }
+                    self.presentNativeShare(share)
+                case .failure:
+                    self.analyticsStatus.text = self.text("TasksUnavailable")
+                }
+            }
         }
     }
 
@@ -2606,6 +2629,8 @@ final class SGBusinessToolsController: ViewController {
         self.proxyStatusKey = nil
         self.clearInboxView()
         self.clearTaskReview()
+        self.analyticsRequest = nil
+        self.analyticsStatus.text = nil
     }
     @objc private func activateKillSwitch() {
         self.flags.killSwitch()
@@ -2718,6 +2743,7 @@ final class SGBusinessToolsController: ViewController {
         let theme = self.presentationData.theme
         if !self.moduleEnabled(.content) { self.clearPublishLookup(); self.publishStatus.text = nil }
         if !self.moduleEnabled(.task) { self.clearTaskReview() }
+        if !self.moduleEnabled(.analytics) { self.analyticsRequest = nil; self.analyticsStatus.text = nil }
         if !self.moduleEnabled(.crm) { self.closeCRM() }
         if !self.moduleEnabled(.inbox), self.inboxRequestID != nil || !self.inboxEntries.isEmpty || !self.inboxReplies.isEmpty || self.quickReplyTitle.text != nil || self.quickReplyText.text != nil { self.clearInboxView() }
         if !self.moduleEnabled(.ai), self.aiTask != nil { self.stopAIRequest() }
@@ -3427,7 +3453,11 @@ final class SGBusinessToolsController: ViewController {
         self.moduleKill.accessibilityLabel = self.text("KillSwitch")
         self.analyticsRefresh.tintColor = accent
         self.analyticsRefresh.setTitle(self.text("Refresh"), for: .normal)
-        self.taskExport.isEnabled = self.moduleEnabled(.analytics) || self.moduleEnabled(.task)
+        self.taskExport.isEnabled = self.moduleEnabled(.analytics) && self.analyticsRequest == nil
+        self.analyticsStatus.textColor = secondary
+        self.analyticsStatus.font = .preferredFont(forTextStyle: .footnote)
+        self.analyticsStatus.adjustsFontForContentSizeCategory = true
+        self.analyticsStatus.numberOfLines = 0
         self.modulePage.backgroundColor = theme.list.plainBackgroundColor
         if let index = self.selectedModule, self.screens.indices.contains(index) {
             let screen = self.screens[index]
@@ -3457,7 +3487,7 @@ final class SGBusinessToolsController: ViewController {
             [self.aiHeading, self.aiProvider, self.aiTaskPicker, self.aiModel, self.aiBaseURL, self.aiKey, self.aiInput, self.aiGenerate, self.aiStatus, self.aiSaveDraft],
             [self.botHeading, self.botToken, self.botCheck, self.botWebhook, self.botSetWebhook, self.botDetach, self.botStatus],
             [self.automationHeading, self.automationNote, self.automationCreate, self.automationStatus, self.rulePeer, self.ruleKeyword, self.ruleReply, self.ruleCreate, self.ruleTest, self.ruleList, self.ruleDelete, self.rulePause, self.ruleResume],
-            [self.analyticsSummary, self.analyticsRefresh, self.taskExport],
+            [self.analyticsSummary, self.analyticsRefresh, self.taskExport, self.analyticsStatus],
             [self.flagsHeading, self.flagsStack, self.flagsStatus, self.purgeButton, self.security]
         ]
     }
@@ -3825,6 +3855,6 @@ final class SGBusinessToolsController: ViewController {
         }
         self.refresh.isEnabled = SGSimpleSettings.shared.businessToolsEnabled && self.accountGate.allows(accountID: self.accountID)
         self.analyticsSummary.text = self.summary.text
-        self.analyticsRefresh.isEnabled = self.refresh.isEnabled
+        self.analyticsRefresh.isEnabled = self.refresh.isEnabled && self.moduleEnabled(.analytics)
     }
 }
