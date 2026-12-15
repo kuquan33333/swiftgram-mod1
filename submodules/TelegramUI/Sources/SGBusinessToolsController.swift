@@ -955,10 +955,11 @@ final class SGBusinessToolsController: ViewController {
 
     @objc private func toggleCRM() { self.openCRMPanel() }
 
-    private func openCRMPanel(reviewedLink: (id: UUID, peerID: Int64)? = nil) {
+    private func openCRMPanel(reviewedLink: (id: UUID, peerID: Int64)? = nil, nativePeer: (id: Int64, name: String)? = nil) {
         guard self.moduleEnabled(.crm) else { return }
         if let panel = self.crmPanel {
             if let reviewedLink { panel.openReviewedCustomer(id: reviewedLink.id, peerID: reviewedLink.peerID) }
+            else if let nativePeer { panel.openNativeCustomer(peerID: nativePeer.id, displayName: nativePeer.name) }
             else { self.closeCRM() }
             return
         }
@@ -1004,6 +1005,7 @@ final class SGBusinessToolsController: ViewController {
         self.crmButton.setTitle(self.crmText("Close"), for: .normal)
         panel.applyColors(primary: self.presentationData.theme.list.itemPrimaryTextColor, accent: self.presentationData.theme.list.itemAccentColor)
         if let reviewedLink { panel.openReviewedCustomer(id: reviewedLink.id, peerID: reviewedLink.peerID) }
+        else if let nativePeer { panel.openNativeCustomer(peerID: nativePeer.id, displayName: nativePeer.name) }
         else { panel.reload() }
     }
 
@@ -4166,7 +4168,20 @@ final class SGBusinessToolsController: ViewController {
         ]
     }
 
-    private func showModule(_ selected: Int?, reviewedCRM: (id: UUID, peerID: Int64)? = nil) {
+    func nativeCRMMenuTitle(accountID: Int64) -> String? {
+        guard accountID == self.accountID, self.moduleEnabled(.crm) else { return nil }
+        return self.crmText("NativeChatMenu")
+    }
+
+    func openNativeCRM(accountID: Int64, peerID: EnginePeer.Id, displayName: String) {
+        guard self.nativeCRMMenuTitle(accountID: accountID) != nil,
+              peerID.namespace == Namespaces.Peer.CloudUser, peerID != self.context.account.peerId,
+              let index = self.screens.firstIndex(where: { $0.module == .crm }) else { return }
+        self.closeCRM()
+        self.showModule(index, nativeCRM: (id: peerID.toInt64(), name: displayName))
+    }
+
+    private func showModule(_ selected: Int?, reviewedCRM: (id: UUID, peerID: Int64)? = nil, nativeCRM: (id: Int64, name: String)? = nil) {
         if let selected {
             guard self.screens.indices.contains(selected) else { return }
             self.prepareModulePage(selected)
@@ -4187,6 +4202,8 @@ final class SGBusinessToolsController: ViewController {
         self.updateAccountRows()
         if let reviewedCRM, let selected, self.screens[selected].module == .crm {
             self.openCRMPanel(reviewedLink: reviewedCRM)
+        } else if let nativeCRM, let selected, self.screens[selected].module == .crm {
+            self.openCRMPanel(nativePeer: nativeCRM)
         } else { self.openCRMIfVisible() }
         if let selected, self.screens[selected].module == .inbox {
             self.updateInboxControls()
