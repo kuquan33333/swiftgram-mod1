@@ -298,6 +298,30 @@ public final class InboxStore {
         }
     }
 
+    /// Save a new template or update only the exact version the editor opened.
+    /// A stale/deleted template must never be silently recreated or overwritten.
+    public func saveReviewedQuickReply(_ reply: QuickReply, reviewed: QuickReply?) throws {
+        guard !reply.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply.title.utf8.count <= 128, reply.text.utf8.count <= 4096 else { throw CRMError.invalid }
+        try locked {
+            var snapshot = try load()
+            let index = snapshot.quickReplies.firstIndex(where: { $0.id == reply.id })
+            if let reviewed {
+                guard reviewed.id == reply.id else { throw CRMError.invalid }
+                guard let index else { throw CRMError.missing }
+                guard snapshot.quickReplies[index] == reviewed else { throw CRMError.stale }
+                guard snapshot.quickReplies[index] != reply else { return }
+                snapshot.quickReplies[index] = reply
+            } else {
+                guard index == nil else { throw CRMError.duplicate }
+                guard snapshot.quickReplies.count < 200 else { throw CRMError.tooLarge }
+                snapshot.quickReplies.append(reply)
+            }
+            try save(snapshot)
+        }
+    }
+
     public func quickReplies() throws -> [QuickReply] { try locked { try load().quickReplies } }
     public func saveQuickReply(_ reply: QuickReply) throws {
         guard !reply.title.isEmpty, reply.title.utf8.count <= 128, reply.text.utf8.count <= 4096 else { throw CRMError.invalid }
