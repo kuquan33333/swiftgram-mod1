@@ -158,15 +158,20 @@ public enum SGBusinessSchema {
         ]),
         // v2: trạng thái an toàn bền vững (rate-limit/dedupe/takeover/cửa sổ
         // Facebook/private-replied/circuit). Key-value theo khoá có tiền tố
-        // theo module+nick; value là JSON mã hoá base64, không chứa bí mật.
+        // namespace theo module+nick; value là JSON mã hoá base64, không
+        // chứa bí mật. created_at đếm cửa sổ rate-limit, expires_at là TTL
+        // (dedupe/takeover/cửa sổ 24h/sự kiện gửi) để tự dọn, không phình DB.
         (2, [
             """
             CREATE TABLE IF NOT EXISTS safety_state (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
-                updated_at REAL NOT NULL
+                created_at REAL NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL,
+                expires_at REAL
             )
             """,
+            "CREATE INDEX IF NOT EXISTS idx_safety_state_expires ON safety_state (expires_at)",
         ]),
     ]
 

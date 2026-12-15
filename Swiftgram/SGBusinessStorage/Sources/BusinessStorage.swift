@@ -14,6 +14,8 @@ public enum SGBusinessStorageError: Error, Equatable {
     case openFailed
     case statementFailed(String)
     case integrityFailed(String)
+    /// DB được tạo bởi bản app mới hơn: không tự hạ cấp/mở mù quáng.
+    case unsupportedSchemaVersion(Int)
     case closed
     case keychainFailed(Int32)
 }
@@ -32,7 +34,7 @@ public enum SGBusinessStorageError: Error, Equatable {
 /// - Sau `close()` tường minh, thao tác tiếp theo sẽ ghi `lastError = .closed`
 ///   và không tự mở lại; gọi `openAndMigrate()` để mở lại. Nếu chưa từng mở,
 ///   thao tác đầu tiên tự mở + migration.
-public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
+public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, SGJobStore {
     public let path: String
 
     private let queue = DispatchQueue(label: "sg.business.sqlite")
@@ -99,7 +101,22 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
             try executeLocked("PRAGMA journal_mode=WAL")
             try executeLocked("PRAGMA synchronous=NORMAL")
             try executeLocked("PRAGMA foreign_keys=ON")
+            // LIKE theo tiền tố namespace phải phân biệt hoa/thường và
+            // dùng được chỉ mục khoá chính.
+            try executeLocked("PRAGMA case_sensitive_like=ON")
             let version = try userVersionLocked()
+            if version > SGBusinessSchema.currentVersion {
+                throw SGBusinessStorageError.unsupportedSchemaVersion(version)
+            }
+            if version > 0, version < SGBusinessSchema.currentVersion {
+                // Sao lưu file DB trước khi nâng cấp (best-effort: checkpoint
+                // WAL rồi chép file; lỗi sao lưu không chặn migration).
+                try? executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
+                let backupPath = path + ".pre-v\(SGBusinessSchema.currentVersion).bak"
+                if !FileManager.default.fileExists(atPath: backupPath) {
+                    try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
+                }
+            }
             if version < SGBusinessSchema.currentVersion {
                 try executeLocked("BEGIN IMMEDIATE")
                 do {
@@ -120,9 +137,12 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
                 CREATE TABLE IF NOT EXISTS safety_state (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
-                    updated_at REAL NOT NULL
+                    created_at REAL NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    expires_at REAL
                 )
                 """)
+            try ensureSafetyStateColumnsLocked()
             try integrityCheckLocked()
             applyFileProtection()
         } catch {
@@ -164,7 +184,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
         #if canImport(Darwin)
         // completeUntilFirstUserAuthentication: đọc được sau lần mở khoá đầu
         // tiên (automation nền), vẫn mã hoá khi máy chưa mở khoá sau khởi động.
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", ".pre-v\(SGBusinessSchema.currentVersion).bak"] {
             let file = path + suffix
             if FileManager.default.fileExists(atPath: file) {
                 try? FileManager.default.setAttributes(
@@ -409,6 +429,119 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
         }
     }
 
+    // MARK: - SGJobStore: hàng đợi bền vững
+
+    /// Xếp job mới với idempotency vĩnh viễn: khoá đã từng tồn tại
+    /// (kể cả job terminal) thì trả false, không ghi đè job cũ.
+    @discardableResult
+    public func enqueueJob(_ job: SGJob) -> Bool {
+        perform(false) {
+            #if canImport(SQLite3)
+            return try transactionLockedResult {
+                if try !payloadsLocked(
+                    "SELECT payload FROM jobs WHERE idempotency_key=?",
+                    [.text(job.idempotencyKey)]).isEmpty {
+                    return false
+                }
+                try insertJobLocked(job, replace: false)
+                return true
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+
+    /// Claim nguyên tử: BEGIN IMMEDIATE + chọn job queued tới hạn ưu tiên
+    /// cao nhất + chuyển running/gắn lease trong cùng giao dịch, nên hai
+    /// worker (kể cả hai tiến trình cùng file DB) không claim trùng.
+    public func claimNextJob(account: SGAccountKey, owner: String, now: Date,
+                             leaseDuration: TimeInterval) -> SGJob? {
+        perform(nil) {
+            #if canImport(SQLite3)
+            return try transactionLockedResult { () -> SGJob? in
+                // Recovery lười: lease hết hạn của nick này sang unknown
+                // trước khi claim, không để job kẹt running vĩnh viễn.
+                _ = try recoverExpiredLeasesLocked(account: account, now: now)
+                let rows = try payloadsLocked(
+                    """
+                    SELECT payload FROM jobs
+                    WHERE platform=? AND local_account_id=? AND state=? AND not_before<=?
+                    ORDER BY priority DESC, created_at ASC LIMIT 1
+                    """,
+                    [.text(account.platform.rawValue), .text(account.localAccountID),
+                     .text(SGJobState.queued.rawValue),
+                     .double(now.timeIntervalSince1970)])
+                guard var job = rows.first.flatMap({ decode(SGJob.self, $0) }),
+                      job.transition(to: .running) else { return nil }
+                job.attempts += 1
+                job.leaseOwner = owner
+                job.leaseExpiresAt = now.addingTimeInterval(leaseDuration)
+                job.updatedAt = now
+                try insertJobLocked(job, replace: true)
+                return job
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    public func updateJob(_ job: SGJob) { upsertJob(job) }
+
+    @discardableResult
+    public func recoverExpiredJobLeases(now: Date) -> [SGJob] {
+        perform([]) {
+            #if canImport(SQLite3)
+            return try transactionLockedResult {
+                try recoverExpiredLeasesLocked(account: nil, now: now)
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    #if canImport(SQLite3)
+    private func insertJobLocked(_ job: SGJob, replace: Bool) throws {
+        try runLocked(
+            """
+            INSERT \(replace ? "OR REPLACE" : "") INTO jobs (id, idempotency_key, platform, local_account_id,
+                remote_conversation_id, priority, state, attempts, created_at, not_before,
+                last_error, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [.text(job.id.uuidString), .text(job.idempotencyKey),
+             .text(job.account.platform.rawValue), .text(job.account.localAccountID),
+             .textOrNull(job.conversation?.remoteConversationID),
+             .int(Int64(job.priority.rawValue)), .text(job.state.rawValue),
+             .int(Int64(job.attempts)), .double(job.createdAt.timeIntervalSince1970),
+             .double(job.notBefore.timeIntervalSince1970), .textOrNull(job.lastError),
+             .text(try encode(job))])
+    }
+
+    private func recoverExpiredLeasesLocked(account: SGAccountKey?, now: Date) throws -> [SGJob] {
+        var sql = "SELECT payload FROM jobs WHERE state=?"
+        var binds: [Bind] = [.text(SGJobState.running.rawValue)]
+        if let account {
+            sql += " AND platform=? AND local_account_id=?"
+            binds += [.text(account.platform.rawValue), .text(account.localAccountID)]
+        }
+        var recovered: [SGJob] = []
+        for row in try payloadsLocked(sql, binds) {
+            guard var job = decode(SGJob.self, row),
+                  (job.leaseExpiresAt ?? .distantPast) <= now else { continue }
+            _ = job.transition(to: .unknown)
+            job.lastError = "lease-expired"
+            job.updatedAt = now
+            try insertJobLocked(job, replace: true)
+            recovered.append(job)
+        }
+        return recovered
+    }
+    #endif
+
     public func deleteJob(id: UUID) {
         perform(()) {
             try runLocked("DELETE FROM jobs WHERE id=?", [.text(id.uuidString)])
@@ -416,6 +549,19 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
     }
 
     // MARK: - Trạng thái an toàn bền vững (SGSafetyStateStore, bảng v2)
+
+    /// Chỉ cho test migration (@testable): hạ file DB xuống schema cũ
+    /// (bỏ bảng safety_state, đặt lại user_version) trong khi giữ nguyên
+    /// dữ liệu nghiệp vụ, để chứng minh mở lại nâng cấp không mất dữ liệu.
+    static func simulateLegacySchemaForTesting(path: String, version: Int) {
+        #if canImport(SQLite3)
+        var handle: OpaquePointer?
+        guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { return }
+        sqlite3_exec(handle, "DROP TABLE IF EXISTS safety_state", nil, nil, nil)
+        sqlite3_exec(handle, "PRAGMA user_version=\(version)", nil, nil, nil)
+        sqlite3_close(handle)
+        #endif
+    }
 
     /// Phiên bản schema hiện tại của file DB (để test/chẩn đoán migration).
     public func schemaVersion() -> Int {
@@ -428,41 +574,241 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
 
     public func safetyData(forKey key: String) -> Data? {
         perform(nil) {
-            try payloadsLocked("SELECT value FROM safety_state WHERE key=?", [.text(key)])
+            try payloadsLocked(
+                """
+                SELECT value FROM safety_state
+                WHERE key=? AND (expires_at IS NULL OR expires_at>?)
+                """,
+                [.text(key), .double(Date().timeIntervalSince1970)])
                 .first.flatMap { $0 }
                 .flatMap { Data(base64Encoded: $0) }
         }
     }
 
     public func setSafetyData(_ data: Data?, forKey key: String) {
+        setSafetyData(data, forKey: key, expiresAt: nil)
+    }
+
+    public func setSafetyData(_ data: Data?, forKey key: String, expiresAt: Date?) {
         perform(()) {
             if let data {
+                let now = Date().timeIntervalSince1970
                 try runLocked(
                     """
-                    INSERT INTO safety_state (key, value, updated_at) VALUES (?, ?, ?)
+                    INSERT INTO safety_state (key, value, created_at, updated_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET
-                        value=excluded.value, updated_at=excluded.updated_at
+                        value=excluded.value, updated_at=excluded.updated_at,
+                        expires_at=excluded.expires_at
                     """,
                     [.text(key), .text(data.base64EncodedString()),
-                     .double(Date().timeIntervalSince1970)])
+                     .double(now), .double(now),
+                     .doubleOrNull(expiresAt?.timeIntervalSince1970)])
             } else {
                 try runLocked("DELETE FROM safety_state WHERE key=?", [.text(key)])
             }
         }
     }
 
+    /// Chiếm khoá nguyên tử bằng một lệnh upsert có điều kiện: chỉ ghi
+    /// khi khoá chưa có hoặc đã hết hạn. Hai kết nối/instance cùng DB
+    /// cũng chỉ một bên nhận `changes == 1`.
+    public func claimSafetyData(
+        _ data: Data, forKey key: String, expiresAt: Date?, now: Date
+    ) -> Bool {
+        perform(false) {
+            #if canImport(SQLite3)
+            let epoch = now.timeIntervalSince1970
+            return try runLockedReturningChanges(
+                """
+                INSERT INTO safety_state (key, value, created_at, updated_at, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value=excluded.value, created_at=excluded.created_at,
+                    updated_at=excluded.updated_at, expires_at=excluded.expires_at
+                WHERE safety_state.expires_at IS NOT NULL
+                    AND safety_state.expires_at <= ?
+                """,
+                [.text(key), .text(data.base64EncodedString()),
+                 .double(epoch), .double(epoch),
+                 .doubleOrNull(expiresAt?.timeIntervalSince1970),
+                 .double(epoch)]) == 1
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    /// CAS nguyên tử: một lệnh UPDATE/DELETE có điều kiện giá trị cũ.
+    public func compareAndSwapSafetyData(
+        forKey key: String, expected: Data?, newValue: Data?,
+        expiresAt: Date?, now: Date
+    ) -> Bool {
+        perform(false) {
+            #if canImport(SQLite3)
+            let epoch = now.timeIntervalSince1970
+            switch (expected, newValue) {
+            case (nil, nil):
+                return safetyDataLocked(forKey: key, now: now) == nil
+            case (nil, let newValue?):
+                return try runLockedReturningChanges(
+                    """
+                    INSERT INTO safety_state (key, value, created_at, updated_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value, created_at=excluded.created_at,
+                        updated_at=excluded.updated_at, expires_at=excluded.expires_at
+                    WHERE safety_state.expires_at IS NOT NULL
+                        AND safety_state.expires_at <= ?
+                    """,
+                    [.text(key), .text(newValue.base64EncodedString()),
+                     .double(epoch), .double(epoch),
+                     .doubleOrNull(expiresAt?.timeIntervalSince1970),
+                     .double(epoch)]) == 1
+            case (let expected?, nil):
+                return try runLockedReturningChanges(
+                    """
+                    DELETE FROM safety_state
+                    WHERE key=? AND value=?
+                        AND (expires_at IS NULL OR expires_at>?)
+                    """,
+                    [.text(key), .text(expected.base64EncodedString()),
+                     .double(epoch)]) == 1
+            case (let expected?, let newValue?):
+                return try runLockedReturningChanges(
+                    """
+                    UPDATE safety_state
+                    SET value=?, updated_at=?, expires_at=?
+                    WHERE key=? AND value=?
+                        AND (expires_at IS NULL OR expires_at>?)
+                    """,
+                    [.text(newValue.base64EncodedString()), .double(epoch),
+                     .doubleOrNull(expiresAt?.timeIntervalSince1970),
+                     .text(key), .text(expected.base64EncodedString()),
+                     .double(epoch)]) == 1
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    public func safetyEntries(
+        withPrefix prefix: String, now: Date
+    ) -> [(key: String, data: Data)] {
+        perform([]) {
+            #if canImport(SQLite3)
+            return try rowsLocked(
+                """
+                SELECT key, value FROM safety_state
+                WHERE key LIKE ? ESCAPE '\\'
+                    AND (expires_at IS NULL OR expires_at>?)
+                ORDER BY key
+                """,
+                [.text(Self.escapedLikePrefix(prefix) + "%"),
+                 .double(now.timeIntervalSince1970)])
+                .compactMap { row in
+                    guard row.count == 2, let key = row[0], let value = row[1],
+                          let data = Data(base64Encoded: value) else { return nil }
+                    return (key: key, data: data)
+                }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    /// Chiếm suất gửi nguyên tử: BEGIN IMMEDIATE, dọn sự kiện hết hạn của
+    /// namespace, đếm cửa sổ 60 giây/24 giờ, ghi sự kiện mới nếu còn trần.
+    /// Hai instance cùng file DB không vượt trần được.
+    public func acquireSafetyRateLimitSlot(
+        namespace: String, perMinute: Int, perDay: Int, now: Date
+    ) -> Bool {
+        perform(false) {
+            #if canImport(SQLite3)
+            return try transactionLockedResult {
+                let epoch = now.timeIntervalSince1970
+                let prefix = Self.escapedLikePrefix(namespace + ".") + "%"
+                try runLocked(
+                    """
+                    DELETE FROM safety_state
+                    WHERE key LIKE ? ESCAPE '\\'
+                        AND expires_at IS NOT NULL AND expires_at<=?
+                    """,
+                    [.text(prefix), .double(epoch)])
+                func count(since cutoff: Double) throws -> Int {
+                    let rows = try payloadsLocked(
+                        """
+                        SELECT COUNT(*) FROM safety_state
+                        WHERE key LIKE ? ESCAPE '\\' AND created_at>?
+                        """,
+                        [.text(prefix), .double(cutoff)])
+                    return rows.first.flatMap { $0 }.flatMap { Int($0) } ?? 0
+                }
+                guard try count(since: epoch - 60) < perMinute,
+                      try count(since: epoch - 24 * 60 * 60) < perDay
+                else { return false }
+                try runLocked(
+                    """
+                    INSERT INTO safety_state (key, value, created_at, updated_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [.text(namespace + "." + UUID().uuidString),
+                     .text(Data("1".utf8).base64EncodedString()),
+                     .double(epoch), .double(epoch),
+                     .double(epoch + 24 * 60 * 60)])
+                return true
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    @discardableResult
+    public func pruneExpiredSafetyData(now: Date) -> Int {
+        perform(0) {
+            #if canImport(SQLite3)
+            return try runLockedReturningChanges(
+                """
+                DELETE FROM safety_state
+                WHERE expires_at IS NOT NULL AND expires_at<=?
+                """,
+                [.double(now.timeIntervalSince1970)])
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    private static func escapedLikePrefix(_ prefix: String) -> String {
+        prefix
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
+
+    #if canImport(SQLite3)
+    private func safetyDataLocked(forKey key: String, now: Date) -> Data? {
+        (try? payloadsLocked(
+            """
+            SELECT value FROM safety_state
+            WHERE key=? AND (expires_at IS NULL OR expires_at>?)
+            """,
+            [.text(key), .double(now.timeIntervalSince1970)]))?
+            .first.flatMap { $0 }
+            .flatMap { Data(base64Encoded: $0) }
+    }
+    #endif
+
     /// Xoá mọi trạng thái an toàn theo tiền tố (vd khi xoá một nick/Page:
     /// `zalo.<nick>.`, `facebookPage.<page>.`).
     public func removeSafetyValues(withPrefix prefix: String) {
         perform(()) {
             // Escape ký tự đặc biệt của LIKE để tiền tố chứa %/_ không xoá lan.
-            let escaped = prefix
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
             try runLocked(
                 "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
-                [.text(escaped + "%")])
+                [.text(Self.escapedLikePrefix(prefix) + "%")])
         }
     }
 
@@ -536,6 +882,45 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
         }
     }
 
+    /// Chạy lệnh ghi và trả số dòng bị ảnh hưởng (claim/CAS/prune).
+    private func runLockedReturningChanges(_ sql: String, _ binds: [Bind]) throws -> Int {
+        let statement = try prepareLocked(sql, binds)
+        defer { sqlite3_finalize(statement) }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_DONE || result == SQLITE_ROW else {
+            throw SGBusinessStorageError.statementFailed(
+                db.map { String(cString: sqlite3_errmsg($0)) } ?? "step failed \(result)")
+        }
+        return Int(sqlite3_changes(db))
+    }
+
+    /// Đọc mọi cột dạng text của mọi dòng; NULL giữ nguyên nil.
+    private func rowsLocked(_ sql: String, _ binds: [Bind]) throws -> [[String?]] {
+        let statement = try prepareLocked(sql, binds)
+        defer { sqlite3_finalize(statement) }
+        var rows: [[String?]] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else {
+                throw SGBusinessStorageError.statementFailed(
+                    db.map { String(cString: sqlite3_errmsg($0)) } ?? "step failed \(result)")
+            }
+            var row: [String?] = []
+            for column in 0..<sqlite3_column_count(statement) {
+                if sqlite3_column_type(statement, column) == SQLITE_NULL {
+                    row.append(nil)
+                } else if let text = sqlite3_column_text(statement, column) {
+                    row.append(String(cString: text))
+                } else {
+                    row.append(nil)
+                }
+            }
+            rows.append(row)
+        }
+        return rows
+    }
+
     /// Đọc cột payload (cột đầu tiên) của mọi dòng; NULL giữ nguyên nil.
     private func payloadsLocked(_ sql: String, _ binds: [Bind]) throws -> [String?] {
         let statement = try prepareLocked(sql, binds)
@@ -570,6 +955,18 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
         }
     }
 
+    private func transactionLockedResult<T>(_ body: () throws -> T) throws -> T {
+        try executeLocked("BEGIN IMMEDIATE")
+        do {
+            let result = try body()
+            try executeLocked("COMMIT")
+            return result
+        } catch {
+            try? executeLocked("ROLLBACK")
+            throw error
+        }
+    }
+
     private func userVersionLocked() throws -> Int {
         let statement = try prepareLocked("PRAGMA user_version", [])
         defer { sqlite3_finalize(statement) }
@@ -592,6 +989,28 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore {
                 try executeLocked("ALTER TABLE \(table) ADD COLUMN payload TEXT")
             }
         }
+    }
+
+    /// DB dev tạo trước khi safety_state có created_at/expires_at:
+    /// thêm cột thiếu tại chỗ, không phá dữ liệu đã lưu.
+    private func ensureSafetyStateColumnsLocked() throws {
+        let statement = try prepareLocked("PRAGMA table_info(safety_state)", [])
+        var columns: Set<String> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = sqlite3_column_text(statement, 1) {
+                columns.insert(String(cString: name))
+            }
+        }
+        sqlite3_finalize(statement)
+        if !columns.contains("created_at") {
+            try executeLocked(
+                "ALTER TABLE safety_state ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
+        }
+        if !columns.contains("expires_at") {
+            try executeLocked("ALTER TABLE safety_state ADD COLUMN expires_at REAL")
+        }
+        try executeLocked(
+            "CREATE INDEX IF NOT EXISTS idx_safety_state_expires ON safety_state (expires_at)")
     }
 
     private func integrityCheckLocked() throws {

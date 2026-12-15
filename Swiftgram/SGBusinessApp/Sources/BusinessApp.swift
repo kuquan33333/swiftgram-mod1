@@ -30,6 +30,10 @@ public final class SGBusinessApp {
         let dbPath = support?.appendingPathComponent("sg-business.sqlite").path ?? NSTemporaryDirectory() + "sg-business.sqlite"
         if let support { try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
         self.sqliteStore = SGBusinessSQLiteStore(path: dbPath)
+        // Mở + migration ngay lúc khởi động và dọn khoá an toàn hết hạn
+        // (dedupe/takeover/cửa sổ/sự kiện rate-limit) để DB không phình.
+        try? sqliteStore.openAndMigrate()
+        sqliteStore.pruneExpiredSafetyData(now: Date())
         // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
         // factory dưới đây cũng vậy, không còn trạng thái an toàn chỉ ở RAM.
         self.coordinator = SGBusinessCoordinator(flags: flags, store: sqliteStore)
@@ -37,7 +41,7 @@ public final class SGBusinessApp {
     }
 
     public func makeZaloClient(accountKey: SGAccountKey) -> SGZaloWebClient {
-        SGZaloWebClient(accountKey: accountKey, safetyStore: sqliteStore)
+        SGZaloWebClient(accountKey: accountKey, safetyStore: sqliteStore, jobStore: sqliteStore)
     }
 
     public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {

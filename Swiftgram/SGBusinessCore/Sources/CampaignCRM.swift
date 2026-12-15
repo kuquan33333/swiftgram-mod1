@@ -152,12 +152,24 @@ public enum SGCampaignPlanner {
                 continue
             }
             let offset = TimeInterval(result.jobs.count * campaign.spacingSeconds)
+            let recipient = customer.identities.first {
+                $0.platform == campaign.account.platform
+                    && $0.account.localAccountID == campaign.account.localAccountID
+            }?.remoteUserID ?? customer.id.uuidString
             var job = SGJob(
                 idempotencyKey: "campaign:\(campaign.id.uuidString):\(customer.id.uuidString)",
                 account: campaign.account,
                 priority: .campaign,
                 createdAt: now,
-                notBefore: now.addingTimeInterval(offset)
+                notBefore: now.addingTimeInterval(offset),
+                payload: SGJobPayload(
+                    channel: campaign.account.platform == .zalo ? .zaloText
+                        : campaign.account.platform == .facebookPage ? .facebookMessage
+                        : campaign.account.platform == .telegram ? .telegramMessage : .generic,
+                    recipientID: recipient,
+                    text: campaign.render(customerName: customer.displayName),
+                    metadata: ["campaignID": campaign.id.uuidString,
+                               "customerID": customer.id.uuidString])
             )
             job.state = .queued
             result.jobs.append(job)
@@ -181,6 +193,9 @@ public final class SGBusinessCoordinator {
     /// Nơi persist rate-limit/dedupe/takeover. Mặc định tự lấy từ `store`
     /// nếu store hỗ trợ (bản SQLite), nên tầng app không cần nối thêm.
     public let safetyStore: (any SGSafetyStateStore)?
+    /// Hàng đợi job bền vững. Mặc định tự lấy từ `store` nếu là SQLite;
+    /// không có thì bản bộ nhớ (test/xem trước).
+    public let jobStore: any SGJobStore
     private var takeoverByConversation: [SGConversationKey: Date] = [:]
 
     private enum SafetyKey {
@@ -193,12 +208,17 @@ public final class SGBusinessCoordinator {
         flags: SGFeatureFlags = SGFeatureFlags(),
         store: any SGBusinessStore = SGInMemoryBusinessStore(),
         automation: SGAutomationEngine = SGAutomationEngine(),
-        safetyStore: (any SGSafetyStateStore)? = nil
+        safetyStore: (any SGSafetyStateStore)? = nil,
+        jobStore: (any SGJobStore)? = nil
     ) {
         self.flags = flags
         self.store = store
         self.automation = automation
         self.safetyStore = safetyStore ?? (store as? any SGSafetyStateStore)
+        self.jobStore = jobStore ?? (store as? any SGJobStore) ?? SGInMemoryJobStore()
+        // Recovery lúc khởi động: job running của phiên trước (app bị giết
+        // giữa chừng) sang unknown, không tự gửi lại.
+        self.jobStore.recoverExpiredJobLeases(now: Date())
         restoreSafetyState()
     }
 
@@ -221,6 +241,13 @@ public final class SGBusinessCoordinator {
                 uniquingKeysWith: max
             )
         }
+        // Mốc takeover theo từng hội thoại (khoá riêng, có TTL) thắng ảnh
+        // chụp snapshot khi mới hơn: instance khác ghi vào cũng thấy.
+        for entry in safetyStore.safetyTakeoverEntries(now: now) {
+            if let existing = takeoverByConversation[entry.conversation],
+               existing >= entry.lastManualReplyAt { continue }
+            takeoverByConversation[entry.conversation] = entry.lastManualReplyAt
+        }
     }
 
     /// Ghi toàn bộ trạng thái an toàn xuống nơi lưu bền vững.
@@ -241,13 +268,22 @@ public final class SGBusinessCoordinator {
     /// Người thật vừa trả lời tay trong hội thoại: AI dừng đủ cooldown,
     /// kể cả khi app bị giết và mở lại giữa chừng.
     public func recordManualReply(conversation: SGConversationKey, at date: Date = Date()) {
+        // Ghi khoá riêng theo hội thoại (đơn điệu, TTL 24 giờ) trước:
+        // instance khác cùng DB đọc thấy ngay, không chờ snapshot.
+        safetyStore?.recordSafetyTakeover(conversation: conversation, at: date)
         if let existing = takeoverByConversation[conversation], existing >= date { return }
         takeoverByConversation[conversation] = date
         persistSafetyState(now: date)
     }
 
     public func lastManualReplyAt(for conversation: SGConversationKey) -> Date? {
-        takeoverByConversation[conversation]
+        let stored = safetyStore?.safetyTakeoverDate(conversation: conversation)
+        switch (takeoverByConversation[conversation], stored) {
+        case let (local?, stored?): return max(local, stored)
+        case let (local?, nil): return local
+        case let (nil, stored?): return stored
+        case (nil, nil): return nil
+        }
     }
 
     public func handleInbound(
@@ -259,7 +295,16 @@ public final class SGBusinessCoordinator {
         now: Date
     ) -> SGAutomationDecision {
         let dedupeKey = "\(event.message.conversation)/\(event.message.remoteMessageID)"
-        if !dedupe.register(dedupeKey) {
+        if let safetyStore {
+            // Claim nguyên tử theo khoá riêng có TTL: hai coordinator cùng
+            // DB nhận cùng sự kiện cũng chỉ một bên xử lý.
+            guard safetyStore.registerSafetyDedupeKey(
+                "coordinator." + dedupeKey, now: now
+            ) else {
+                return .ignore(reason: "duplicate")
+            }
+            _ = dedupe.register(dedupeKey)
+        } else if !dedupe.register(dedupeKey) {
             return .ignore(reason: "duplicate")
         }
         // Ghi dedupe ngay: app chết sau đây thì tin này vẫn bị coi là đã xử lý.
@@ -279,7 +324,7 @@ public final class SGBusinessCoordinator {
             customer: customer,
             consentRecords: consentRecords,
             lastManualReplyAt: lastManualReplyAt
-                ?? takeoverByConversation[event.message.conversation],
+                ?? self.lastManualReplyAt(for: event.message.conversation),
             now: now
         )
         let decision = automation.decide(event: event, context: context)
@@ -288,15 +333,52 @@ public final class SGBusinessCoordinator {
         return decision
     }
 
-    public func enqueueReply(account: SGAccountKey, conversation: SGConversationKey, idempotencyKey: String, priority: SGJobPriority, now: Date) -> Bool {
+    @discardableResult
+    public func enqueueReply(
+        account: SGAccountKey, conversation: SGConversationKey,
+        idempotencyKey: String, priority: SGJobPriority, now: Date,
+        text: String? = nil, channel: SGJobChannel = .generic
+    ) -> Bool {
         if flags.killSwitch { return false }
+        // Idempotency vĩnh viễn kiểm tra trước trần gửi: xếp lại khoá cũ
+        // không tốn trần và không tạo job trùng kể cả sau restart.
+        if jobStore.job(idempotencyKey: idempotencyKey) != nil { return false }
         guard let record = store.account(for: account), record.canSend else { return false }
-        if !rateLimiter.canSend(account: account, now: now) { return false }
-        var job = SGJob(idempotencyKey: idempotencyKey, account: account, conversation: conversation, priority: priority, createdAt: now)
+        if let safetyStore {
+            // Chiếm suất nguyên tử trong DB: trần phút/ngày đúng cả khi
+            // nhiều coordinator/instance cùng xếp hàng cho một nick.
+            guard safetyStore.acquireRateLimitSlot(
+                scope: "coordinator", account: account,
+                perMinute: rateLimiter.perMinute, perDay: rateLimiter.perDay,
+                now: now
+            ) else { return false }
+        } else if !rateLimiter.canSend(account: account, now: now) {
+            return false
+        }
+        var job = SGJob(
+            idempotencyKey: idempotencyKey, account: account,
+            conversation: conversation, priority: priority, createdAt: now,
+            payload: SGJobPayload(
+                channel: channel,
+                recipientID: conversation.remoteConversationID,
+                text: text))
         job.state = .queued
-        guard queue.enqueue(job) else { return false }
+        guard jobStore.enqueueJob(job) else { return false }
+        _ = queue.enqueue(job)
         rateLimiter.record(account: account, now: now)
         persistSafetyState(now: now)
         return true
+    }
+
+    /// Xếp toàn bộ job campaign vào hàng đợi bền vững; khoá trùng bị bỏ qua.
+    /// Trả về số job mới thật sự được xếp.
+    @discardableResult
+    public func enqueueCampaignPlan(_ plan: SGCampaignPlan) -> Int {
+        var enqueued = 0
+        for job in plan.jobs where jobStore.enqueueJob(job) {
+            _ = queue.enqueue(job)
+            enqueued += 1
+        }
+        return enqueued
     }
 }

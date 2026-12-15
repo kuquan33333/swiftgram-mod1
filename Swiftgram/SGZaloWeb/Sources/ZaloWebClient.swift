@@ -96,10 +96,12 @@ public protocol SGZaloTransport: Sendable {
 public final class SGZaloWebClient: @unchecked Sendable {
     public let accountKey: SGAccountKey
     public private(set) var qrState: SGZaloQRState = .idle
-    public private(set) var queue = SGJobQueue()
     public private(set) var rateLimiter: SGRateLimiter
     private var dedupe = SGDedupeRegistry()
-    private var pendingTexts: [UUID: (conversationID: String, text: String)] = [:]
+    /// Hàng đợi job bền vững (payload nằm trong job). Tầng app truyền bản
+    /// SQLite; nil thì bản bộ nhớ. Restart không mất tin đang xếp.
+    public let jobStore: any SGJobStore
+    private let workerID = "zalo-\(UUID().uuidString)"
     private let lock = NSLock()
     /// Circuit breaker: 3 lỗi gửi liên tiếp thì dừng nick 30 phút.
     public private(set) var consecutiveSendFailures = 0
@@ -143,12 +145,16 @@ public final class SGZaloWebClient: @unchecked Sendable {
     public init(
         accountKey: SGAccountKey,
         rateLimiter: SGRateLimiter = SGRateLimiter(),
-        safetyStore: (any SGSafetyStateStore)? = nil
+        safetyStore: (any SGSafetyStateStore)? = nil,
+        jobStore: (any SGJobStore)? = nil
     ) {
         precondition(accountKey.platform == .zalo, "SGZaloWebClient chỉ dùng cho tài khoản Zalo")
         self.accountKey = accountKey
         self.rateLimiter = rateLimiter
         self.safetyStore = safetyStore
+        self.jobStore = jobStore ?? SGInMemoryJobStore()
+        // Recovery: job running của phiên trước quá hạn lease -> unknown.
+        self.jobStore.recoverExpiredJobLeases(now: Date())
         restoreSafetyState()
     }
 
@@ -253,9 +259,22 @@ public final class SGZaloWebClient: @unchecked Sendable {
     public func normalize(_ raw: SGZaloRawMessage) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
         let conversationKey = SGConversationKey(account: accountKey, remoteConversationID: raw.conversationID)
         let messageKey = SGMessageKey(conversation: conversationKey, remoteMessageID: raw.messageID)
-        lock.lock()
-        let isNew = dedupe.register("\(conversationKey)/\(raw.messageID)")
-        lock.unlock()
+        let isNew: Bool
+        if let safetyStore {
+            // Claim dedupe nguyên tử có TTL: hai client cùng nick/DB nhận
+            // cùng tin cũng chỉ một bên xử lý.
+            isNew = safetyStore.registerSafetyDedupeKey(
+                "zalo.\(conversationKey)/\(raw.messageID)", now: raw.timestamp)
+            if isNew {
+                lock.lock()
+                _ = dedupe.register("\(conversationKey)/\(raw.messageID)")
+                lock.unlock()
+            }
+        } else {
+            lock.lock()
+            isNew = dedupe.register("\(conversationKey)/\(raw.messageID)")
+            lock.unlock()
+        }
         guard isNew else { return nil }
         persistSafetyState(now: raw.timestamp)
 
@@ -280,7 +299,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
 
     // MARK: - Hàng đợi gửi
 
-    /// Đưa tin vào hàng đợi của nick. Chưa gửi ngay; `processNext` mới gửi thật.
+    /// Đưa tin vào hàng đợi bền vững của nick (payload trong job).
+    /// Trùng idempotencyKey (vĩnh viễn) trả nil. Chưa gửi ngay.
     @discardableResult
     public func enqueueSend(
         conversationID: String,
@@ -289,18 +309,17 @@ public final class SGZaloWebClient: @unchecked Sendable {
         idempotencyKey: String,
         now: Date = Date()
     ) -> SGJob? {
-        lock.lock(); defer { lock.unlock() }
         var job = SGJob(
             idempotencyKey: idempotencyKey,
             account: accountKey,
             conversation: SGConversationKey(account: accountKey, remoteConversationID: conversationID),
             priority: priority,
             state: .draft,
-            createdAt: now
+            createdAt: now,
+            payload: SGJobPayload(channel: .zaloText, recipientID: conversationID, text: text)
         )
         guard job.transition(to: .validated), job.transition(to: .queued) else { return nil }
-        guard queue.enqueue(job) else { return nil }
-        pendingTexts[job.id] = (conversationID, text)
+        guard jobStore.enqueueJob(job) else { return nil }
         return job
     }
 
@@ -326,36 +345,63 @@ public final class SGZaloWebClient: @unchecked Sendable {
         jitterUnit: Double = Double.random(in: 0...1)
     ) async -> SGJob? {
         var circuitCleared = false
-        let claimed: (job: SGJob, conversationID: String, text: String)? = withLock {
+        // Kiểm tra circuit/spacing/authorized/trần trước khi claim để
+        // không đốt attempts/lease cho job chưa được phép gửi.
+        let gateOpen: Bool = withLock {
             if let until = circuitOpenUntil {
-                if now < until { return nil }
+                if now < until { return false }
                 circuitOpenUntil = nil
                 consecutiveSendFailures = 0
                 circuitCleared = true
             }
-            if let next = nextAllowedSendAt, now < next { return nil }
-            guard qrState.isAuthorized,
-                  rateLimiter.canSend(account: accountKey, now: now),
-                  var job = queue.nextReady(account: accountKey, now: now),
-                  let pending = pendingTexts[job.id]
-            else { return nil }
-            _ = job.transition(to: .running)
-            job.attempts += 1
-            // Tính trần theo lần THỬ gửi, không chỉ lần thành công:
-            // lỗi liên tục cũng không được bắn dồn dập.
-            rateLimiter.record(account: accountKey, now: now)
-            nextAllowedSendAt = now.addingTimeInterval(
-                Self.spacingDelay(textLength: pending.text.count, jitterUnit: jitterUnit)
-            )
-            queue.update(job)
-            return (job, pending.conversationID, pending.text)
+            if let next = nextAllowedSendAt, now < next { return false }
+            // Có safety store thì trần DB nguyên tử ở bước dưới là thẩm
+            // quyền; RAM chỉ là gương, không chặn oan khi snapshot cũ.
+            if safetyStore != nil { return qrState.isAuthorized }
+            return qrState.isAuthorized && rateLimiter.canSend(account: accountKey, now: now)
         }
-        guard let claimed else {
-            // Circuit vừa hết hạn mà chưa có tin để gửi: vẫn ghi lại,
-            // tránh restart xong nick bị dừng tiếp oan.
+        guard gateOpen else {
             if circuitCleared { persistSafetyState(now: now) }
             return nil
         }
+        if let safetyStore {
+            // Chỉ chiếm suất khi thật sự có job tới hạn, tránh phí trần.
+            let hasReadyJob = jobStore.jobs(account: accountKey, state: .queued)
+                .contains { $0.notBefore <= now }
+            guard hasReadyJob else {
+                if circuitCleared { persistSafetyState(now: now) }
+                return nil
+            }
+            guard safetyStore.acquireRateLimitSlot(
+                scope: "zalo", account: accountKey,
+                perMinute: rateLimiter.perMinute, perDay: rateLimiter.perDay,
+                now: now
+            ) else {
+                if circuitCleared { persistSafetyState(now: now) }
+                return nil
+            }
+        }
+        // Claim nguyên tử từ job store: hai worker/client cùng nick
+        // không gửi trùng một job.
+        guard var claimedJob = jobStore.claimNextJob(
+            account: accountKey, owner: workerID, now: now) else { return nil }
+        guard let payload = claimedJob.payload, let text = payload.text else {
+            // Job cũ không payload: không biết gửi gì, không đoán.
+            _ = claimedJob.transition(to: .unknown)
+            claimedJob.lastError = "missing-payload"
+            claimedJob.updatedAt = now
+            jobStore.updateJob(claimedJob)
+            return claimedJob
+        }
+        let claimed = (job: claimedJob, conversationID: payload.recipientID, text: text)
+        withLock {
+            // Tính trần theo lần THỬ gửi, không chỉ lần thành công.
+            rateLimiter.record(account: accountKey, now: now)
+            nextAllowedSendAt = now.addingTimeInterval(
+                Self.spacingDelay(textLength: text.count, jitterUnit: jitterUnit)
+            )
+        }
+        claimedJob.updatedAt = now
         var job = claimed.job
         // Trần lần thử + giãn cách đã tính ở bước claim: persist TRƯỚC khi
         // gửi thật, app chết giữa chừng cũng không reset trần/spacing.
@@ -367,8 +413,6 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 _ = job.transition(to: .succeeded)
                 consecutiveSendFailures = 0
                 degradedReason = nil
-                pendingTexts.removeValue(forKey: job.id)
-                queue.update(job)
             }
         } catch let error as SGZaloTransportError {
             withLock {
@@ -378,30 +422,28 @@ public final class SGZaloWebClient: @unchecked Sendable {
                 _ = job.transition(to: .unknown)
                 job.lastError = reason
             case .rejected(let reason):
+                // Lỗi rõ ràng chắc chắn chưa gửi và không tự hết: failed.
                 _ = job.transition(to: .failed)
                 job.lastError = reason
-                pendingTexts.removeValue(forKey: job.id)
             case .sessionExpired:
                 _ = job.transition(to: .failed)
                 job.lastError = "session-expired"
                 qrState = .failed(reason: "session-expired")
-                pendingTexts.removeValue(forKey: job.id)
             case .notConnected:
-                _ = job.transition(to: .failed)
-                job.lastError = "not-connected"
-                pendingTexts.removeValue(forKey: job.id)
+                // Lỗi tạm: retry backoff, hết lượt thì dead-letter.
+                sgApplyTransientFailure(&job, error: "not-connected", now: now)
             }
             recordSendFailureLocked(now: now)
-            queue.update(job)
             }
         } catch {
             withLock {
                 recordSendFailureLocked(now: now)
                 _ = job.transition(to: .unknown)
                 job.lastError = String(describing: error)
-                queue.update(job)
             }
         }
+        job.updatedAt = now
+        jobStore.updateJob(job)
         // Bộ đếm lỗi/circuit sau kết quả gửi phải bền qua restart.
         persistSafetyState(now: now)
         return job

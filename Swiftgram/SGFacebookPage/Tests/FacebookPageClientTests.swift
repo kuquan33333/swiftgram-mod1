@@ -154,4 +154,50 @@ final class FacebookPageClientTests: XCTestCase {
             now: now.addingTimeInterval(3600))
         XCTAssertEqual(ok, .sent(messageID: "fb-m1"))
     }
+
+    /// Hai client sống đồng thời cùng safety store (snapshot của client
+    /// thứ hai đã cũ): dedupe/cửa sổ/private-reply/needsLogin vẫn đúng
+    /// nhờ khoá riêng nguyên tử, không phụ thuộc ảnh chụp lúc khởi tạo.
+    func testTwoClientsShareSafetyStateAtomically() async {
+        let safety = SGInMemorySafetyStateStore()
+        let page = SGFacebookPage(
+            id: "page1", name: "Anh Khoi",
+            accountKey: SGAccountKey(platform: .facebookPage, localAccountID: "page1"))
+        let first = SGFacebookPageClient(page: page, safetyStore: safety)
+        let second = SGFacebookPageClient(page: page, safetyStore: safety)
+        let now = Date()
+        let raw = SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psid1", senderName: "Lan",
+            messageID: "m1", text: "hi", timestamp: now)
+
+        XCTAssertNotNil(first.normalize(raw))
+        XCTAssertNil(second.normalize(raw)) // dedupe claim dùng chung
+        // Cửa sổ 24h client thứ hai thấy ngay dù snapshot của nó trống.
+        XCTAssertTrue(second.window(forPSID: "psid1")
+            .canReply(now: now.addingTimeInterval(3600)))
+
+        let replied = await first.sendPrivateReply(
+            commentID: "cmt1", text: "hi", transport: StubTransport())
+        XCTAssertEqual(replied, .sent(messageID: "fb-pr1"))
+        let duplicate = await second.sendPrivateReply(
+            commentID: "cmt1", text: "hi nữa", transport: StubTransport())
+        XCTAssertEqual(duplicate, .alreadyReplied)
+        XCTAssertTrue(second.hasPrivateReplied(commentID: "cmt1"))
+
+        // Token hết hạn ở client này, client kia dừng gửi ngay.
+        let expired = await first.sendMessage(
+            toPSID: "psid1", text: "hi",
+            transport: FailingTransport(error: .tokenExpired), now: now)
+        XCTAssertEqual(expired, .needsLogin)
+        XCTAssertTrue(second.needsLogin)
+        let blocked = await second.sendMessage(
+            toPSID: "psid1", text: "hi", transport: StubTransport(), now: now)
+        XCTAssertEqual(blocked, .needsLogin)
+
+        second.markReconnected()
+        XCTAssertFalse(first.needsLogin)
+        let ok = await first.sendMessage(
+            toPSID: "psid1", text: "hi", transport: StubTransport(), now: now)
+        XCTAssertEqual(ok, .sent(messageID: "fb-m1"))
+    }
 }

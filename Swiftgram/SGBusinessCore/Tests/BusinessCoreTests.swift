@@ -175,4 +175,56 @@ final class BusinessCoreTests: XCTestCase {
         XCTAssertEqual(SGCustomer(displayName: "X", score: 150).score, 100)
         XCTAssertEqual(SGCustomer(displayName: "X", score: -5).score, 0)
     }
+
+    /// Hàng đợi bền vững: payload, claim trùng, lease recovery -> unknown,
+    /// retry backoff/dead-letter, idempotency vĩnh viễn kể cả terminal.
+    func testDurableJobQueueClaimLeaseRetryDeadLetter() {
+        let store = SGInMemoryJobStore()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var job = SGJob(
+            idempotencyKey: "job-1", account: zaloAccount, state: .queued,
+            createdAt: now,
+            payload: SGJobPayload(channel: .zaloText, recipientID: "c1", text: "Xin chào"))
+        XCTAssertTrue(store.enqueueJob(job))
+        XCTAssertFalse(store.enqueueJob(job))
+
+        // Claim trùng: worker thứ hai không lấy được job đang chạy.
+        let claimed = store.claimNextJob(account: zaloAccount, owner: "w1", now: now, leaseDuration: 60)
+        XCTAssertEqual(claimed?.state, .running)
+        XCTAssertEqual(claimed?.attempts, 1)
+        XCTAssertEqual(claimed?.payload?.text, "Xin chào")
+        XCTAssertNil(store.claimNextJob(account: zaloAccount, owner: "w2", now: now, leaseDuration: 60))
+
+        // Lease chưa hết hạn: không recovery. Quá hạn: unknown, không retry.
+        XCTAssertTrue(store.recoverExpiredJobLeases(now: now.addingTimeInterval(30)).isEmpty)
+        let recovered = store.recoverExpiredJobLeases(now: now.addingTimeInterval(61))
+        XCTAssertEqual(recovered.first?.state, .unknown)
+        XCTAssertEqual(store.job(idempotencyKey: "job-1")?.state, .unknown)
+        XCTAssertNil(store.claimNextJob(account: zaloAccount, owner: "w2",
+                                        now: now.addingTimeInterval(3600), leaseDuration: 60))
+        // Idempotency vĩnh viễn: job unknown/terminal vẫn không xếp lại.
+        XCTAssertFalse(store.enqueueJob(job))
+
+        // Retry backoff: lỗi tạm lần 1 chờ 30s, lần 2 chờ 60s, hết lượt dead-letter.
+        job = SGJob(idempotencyKey: "job-2", account: zaloAccount, state: .queued,
+                    createdAt: now, maxAttempts: 3)
+        XCTAssertTrue(store.enqueueJob(job))
+        var attempt = store.claimNextJob(account: zaloAccount, owner: "w1", now: now, leaseDuration: 60)!
+        sgApplyTransientFailure(&attempt, error: "not-connected", now: now)
+        XCTAssertEqual(attempt.state, .queued)
+        XCTAssertEqual(attempt.notBefore, now.addingTimeInterval(30))
+        store.updateJob(attempt)
+        XCTAssertNil(store.claimNextJob(account: zaloAccount, owner: "w1",
+                                        now: now.addingTimeInterval(29), leaseDuration: 60))
+        attempt = store.claimNextJob(account: zaloAccount, owner: "w1",
+                                     now: now.addingTimeInterval(30), leaseDuration: 60)!
+        sgApplyTransientFailure(&attempt, error: "not-connected", now: now.addingTimeInterval(30))
+        XCTAssertEqual(attempt.notBefore, now.addingTimeInterval(90))
+        store.updateJob(attempt)
+        attempt = store.claimNextJob(account: zaloAccount, owner: "w1",
+                                     now: now.addingTimeInterval(90), leaseDuration: 60)!
+        sgApplyTransientFailure(&attempt, error: "not-connected", now: now.addingTimeInterval(90))
+        XCTAssertEqual(attempt.state, .deadLetter)
+        XCTAssertTrue(attempt.state.isTerminal)
+    }
 }

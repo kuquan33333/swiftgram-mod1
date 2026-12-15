@@ -126,7 +126,10 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     private var privateRepliedCommentIDs: Set<String> = []
     private var privateReplyInFlight: Set<String> = []
     /// Token hết hạn: dừng mọi gửi cho tới khi kết nối lại Page.
-    public private(set) var needsLogin = false
+    /// Đọc từ khoá bền vững riêng nếu có (instance khác cùng DB đánh dấu
+    /// hết hạn thì thấy ngay), không chỉ ảnh chụp lúc khởi tạo.
+    public var needsLogin: Bool { isNeedsLogin }
+    private var needsLoginLocal = false
     private let lock = NSLock()
     /// Nơi persist cửa sổ 24h/dedupe/private-replied/needsLogin.
     /// Tầng app truyền bản SQLite; nil thì chỉ giữ trong RAM như trước.
@@ -148,12 +151,20 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     }
 
     private func restoreSafetyState() {
-        guard let snapshot = safetyStore?.safetyValue(SafetySnapshot.self, forKey: safetyKey)
-        else { return }
-        windows = snapshot.windows.mapValues { SGFBMessageWindow(lastUserMessageAt: $0) }
-        dedupe.restore(SGDedupeSnapshot(keys: snapshot.dedupeKeys))
-        privateRepliedCommentIDs = Set(snapshot.privateRepliedCommentIDs)
-        needsLogin = snapshot.needsLogin
+        if let snapshot = safetyStore?.safetyValue(SafetySnapshot.self, forKey: safetyKey) {
+            // Cửa sổ đã đóng quá 24 giờ không cần giữ nữa.
+            let cutoff = Date().addingTimeInterval(-SGFBMessageWindow.windowLength)
+            windows = snapshot.windows
+                .filter { $0.value > cutoff }
+                .mapValues { SGFBMessageWindow(lastUserMessageAt: $0) }
+            dedupe.restore(SGDedupeSnapshot(keys: snapshot.dedupeKeys))
+            privateRepliedCommentIDs = Set(snapshot.privateRepliedCommentIDs)
+            needsLoginLocal = snapshot.needsLogin
+        }
+        // Khoá needsLogin riêng thắng snapshot khi đã từng ghi.
+        if let stored = safetyStore?.safetyFacebookNeedsLogin(pageID: page.id) {
+            needsLoginLocal = stored
+        }
     }
 
     /// Chụp trạng thái dưới lock, ghi ra ngoài lock để không giữ lock
@@ -165,33 +176,42 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             windows: windows.compactMapValues { $0.lastUserMessageAt },
             dedupeKeys: dedupe.snapshot().keys,
             privateRepliedCommentIDs: Array(privateRepliedCommentIDs),
-            needsLogin: needsLogin
+            needsLogin: needsLoginLocal
         )
         lock.unlock()
         safetyStore.setSafetyValue(snapshot, forKey: safetyKey)
     }
 
     public func hasPrivateReplied(commentID: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return privateRepliedCommentIDs.contains(commentID)
+        lock.lock()
+        let local = privateRepliedCommentIDs.contains(commentID)
+        lock.unlock()
+        if local { return true }
+        // Khoá claim bền vững của instance khác/restart cũng tính là đã khoá.
+        return safetyStore?.hasSafetyPrivateReplyClaim(
+            pageID: page.id, commentID: commentID) ?? false
     }
 
     /// Gọi sau khi OAuth/kết nối lại Page thành công để mở gửi trở lại.
     public func markReconnected() {
         lock.lock()
-        needsLogin = false
+        needsLoginLocal = false
         lock.unlock()
+        safetyStore?.setSafetyFacebookNeedsLogin(pageID: page.id, false)
         persistSafetyState()
     }
 
     private var isNeedsLogin: Bool {
+        if let stored = safetyStore?.safetyFacebookNeedsLogin(pageID: page.id) {
+            return stored
+        }
         lock.lock(); defer { lock.unlock() }
-        return needsLogin
+        return needsLoginLocal
     }
 
     private func claimPrivateReply(commentID: String) -> Bool {
+        if isNeedsLogin { return false }
         lock.lock()
-        if needsLogin { lock.unlock(); return false }
         if privateRepliedCommentIDs.contains(commentID) || privateReplyInFlight.contains(commentID) {
             lock.unlock()
             return false
@@ -202,6 +222,16 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         // Chỉ khi transport báo rejected chắc chắn chưa gửi mới mở khoá lại.
         privateRepliedCommentIDs.insert(commentID)
         lock.unlock()
+        // Claim nguyên tử theo khoá riêng trong DB: client instance khác
+        // (snapshot cũ) cùng bấm cũng chỉ một bên gửi được.
+        if let safetyStore,
+           !safetyStore.claimSafetyPrivateReply(pageID: page.id, commentID: commentID) {
+            lock.lock()
+            privateReplyInFlight.remove(commentID)
+            lock.unlock()
+            persistSafetyState()
+            return false
+        }
         persistSafetyState()
         return true
     }
@@ -211,33 +241,65 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         privateReplyInFlight.remove(commentID)
         if !markReplied { privateRepliedCommentIDs.remove(commentID) }
         lock.unlock()
+        if !markReplied {
+            safetyStore?.releaseSafetyPrivateReply(pageID: page.id, commentID: commentID)
+        }
         persistSafetyState()
     }
 
     private func markNeedsLogin() {
         lock.lock()
-        needsLogin = true
+        needsLoginLocal = true
         lock.unlock()
+        safetyStore?.setSafetyFacebookNeedsLogin(pageID: page.id, true)
         persistSafetyState()
     }
 
     public func window(forPSID psid: String) -> SGFBMessageWindow {
-        lock.lock(); defer { lock.unlock() }
-        return windows[psid] ?? SGFBMessageWindow()
+        lock.lock()
+        let local = windows[psid]?.lastUserMessageAt
+        lock.unlock()
+        // Mốc cửa sổ theo khoá riêng từng khách: instance khác ghi vào
+        // (hoặc restart) vẫn thấy, lấy mốc mới nhất.
+        let stored = safetyStore?.safetyFacebookWindowDate(pageID: page.id, psid: psid)
+        switch (local, stored) {
+        case let (local?, stored?): return SGFBMessageWindow(lastUserMessageAt: max(local, stored))
+        case let (local?, nil): return SGFBMessageWindow(lastUserMessageAt: local)
+        case let (nil, stored?): return SGFBMessageWindow(lastUserMessageAt: stored)
+        case (nil, nil): return SGFBMessageWindow()
+        }
     }
 
     /// Chuẩn hoá sự kiện webhook. Trả về nil nếu sự kiện của Page khác hoặc trùng.
     /// Tin của khách sẽ mở/gia hạn cửa sổ 24h.
     public func normalize(_ raw: SGFBWebhookEvent) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
         guard raw.pageID == page.id else { return nil }
-        lock.lock()
-        let isNew = dedupe.register("\(raw.pageID)/\(raw.messageID)")
+        let isNew: Bool
+        if let safetyStore {
+            // Claim dedupe nguyên tử có TTL trước; registry RAM chỉ là
+            // ảnh chụp phụ để tương thích snapshot cũ.
+            isNew = safetyStore.registerSafetyDedupeKey(
+                "facebookPage.\(raw.pageID).\(raw.messageID)", now: raw.timestamp)
+            if isNew {
+                lock.lock()
+                _ = dedupe.register("\(raw.pageID)/\(raw.messageID)")
+                lock.unlock()
+            }
+        } else {
+            lock.lock()
+            isNew = dedupe.register("\(raw.pageID)/\(raw.messageID)")
+            lock.unlock()
+        }
         if isNew && !raw.isFromPage && (raw.kind == .message || raw.kind == .postback) {
+            lock.lock()
             var window = windows[raw.senderPSID] ?? SGFBMessageWindow()
             window.recordUserMessage(at: raw.timestamp)
             windows[raw.senderPSID] = window
+            lock.unlock()
+            // Mốc cửa sổ khoá riêng từng khách, tự hết hạn sau 24 giờ.
+            safetyStore?.recordSafetyFacebookWindow(
+                pageID: page.id, psid: raw.senderPSID, at: raw.timestamp)
         }
-        lock.unlock()
         guard isNew else { return nil }
         // Cửa sổ 24h + dedupe phải sống qua restart: mất cửa sổ là chặn
         // nhầm khách còn hạn, mất dedupe là trả lời trùng sự kiện cũ.

@@ -206,4 +206,95 @@ final class ZaloWebClientTests: XCTestCase {
         XCTAssertEqual(again.consecutiveSendFailures, 0)
         XCTAssertFalse(again.isCircuitOpen(now: now.addingTimeInterval(60 + 30 * 60 + 2)))
     }
+
+    /// Restart với cùng job store: tin đang xếp còn payload và gửi được;
+    /// ambiguous -> unknown không gửi lại; notConnected retry backoff
+    /// rồi dead-letter khi hết lượt.
+    func testDurableQueueRestartAmbiguousAndRetry() async {
+        let jobStore = SGInMemoryJobStore()
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let now = Date()
+        func authorized() -> SGZaloWebClient {
+            let client = SGZaloWebClient(
+                accountKey: accountKey,
+                rateLimiter: SGRateLimiter(perMinute: 100, perDay: 100),
+                jobStore: jobStore)
+            _ = client.apply(.qrIssued(payload: "x", expiresAt: now.addingTimeInterval(3600)), now: now)
+            _ = client.apply(.authorized(remoteAccountID: "zalo-1"), now: now)
+            return client
+        }
+        let first = authorized()
+        _ = first.enqueueSend(conversationID: "c1", text: "Tin bền", idempotencyKey: "d1", now: now)
+        _ = first.enqueueSend(conversationID: "c1", text: "Tin mơ hồ", idempotencyKey: "d2", now: now)
+        _ = first.enqueueSend(conversationID: "c1", text: "Tin retry", idempotencyKey: "d3", now: now)
+
+        // Client mới (restart) vẫn thấy hàng đợi + payload.
+        let restarted = authorized()
+        let sent = await restarted.processNext(transport: StubTransport(), now: now, jitterUnit: 0)
+        XCTAssertEqual(sent?.state, .succeeded)
+        XCTAssertEqual(sent?.payload?.text, "Tin bền")
+
+        let ambiguous = StubTransport(sendResult: .failure(SGZaloTransportError.ambiguous("timeout")))
+        let unknown = await restarted.processNext(
+            transport: ambiguous, now: now.addingTimeInterval(30), jitterUnit: 0)
+        XCTAssertEqual(unknown?.state, .unknown)
+        // Xếp lại khoá cũ bị chặn vĩnh viễn.
+        XCTAssertNil(restarted.enqueueSend(
+            conversationID: "c1", text: "Tin mơ hồ", idempotencyKey: "d2", now: now))
+
+        // notConnected: retry sau backoff 30s, không gửi ngay.
+        let offline = StubTransport(sendResult: .failure(SGZaloTransportError.notConnected))
+        let retry = await restarted.processNext(
+            transport: offline, now: now.addingTimeInterval(60), jitterUnit: 0)
+        XCTAssertEqual(retry?.state, .queued)
+        XCTAssertEqual(retry?.notBefore, now.addingTimeInterval(90))
+        let tooSoon = await restarted.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(89), jitterUnit: 0)
+        XCTAssertNil(tooSoon)
+        let done = await restarted.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(90), jitterUnit: 0)
+        XCTAssertEqual(done?.state, .succeeded)
+        XCTAssertEqual(done?.attempts, 2)
+    }
+
+    /// Hai client cùng nick/safety store sống đồng thời: dedupe claim và
+    /// trần gửi nguyên tử dùng chung, client thứ hai không vượt trần
+    /// dù bộ đếm RAM của nó còn trống.
+    func testTwoClientsShareDedupeAndRateCap() async {
+        let safety = SGInMemorySafetyStateStore()
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let now = Date()
+        func authorized() -> SGZaloWebClient {
+            let client = SGZaloWebClient(
+                accountKey: accountKey,
+                rateLimiter: SGRateLimiter(perMinute: 1, perDay: 100),
+                safetyStore: safety)
+            _ = client.apply(.qrIssued(payload: "x", expiresAt: now.addingTimeInterval(3600)), now: now)
+            _ = client.apply(.authorized(remoteAccountID: "zalo-1"), now: now)
+            return client
+        }
+        let first = authorized()
+        let second = authorized()
+        let raw = SGZaloRawMessage(
+            messageID: "m1", conversationID: "c1", senderID: "u1",
+            senderName: "Hằng", text: "hi", timestamp: now)
+        XCTAssertNotNil(first.normalize(raw))
+        XCTAssertNil(second.normalize(raw))
+
+        _ = first.enqueueSend(
+            conversationID: "c1", text: "Tin 1", idempotencyKey: "s1", now: now)
+        _ = second.enqueueSend(
+            conversationID: "c1", text: "Tin 2", idempotencyKey: "s2", now: now)
+        let sent = await first.processNext(
+            transport: StubTransport(), now: now, jitterUnit: 0)
+        XCTAssertEqual(sent?.state, .succeeded)
+        // Trần 1/phút đã bị client thứ nhất chiếm trong DB dùng chung.
+        let blocked = await second.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(30), jitterUnit: 0)
+        XCTAssertNil(blocked)
+        // Qua một phút thì gửi được.
+        let later = await second.processNext(
+            transport: StubTransport(), now: now.addingTimeInterval(61), jitterUnit: 0)
+        XCTAssertEqual(later?.state, .succeeded)
+    }
 }

@@ -202,4 +202,185 @@ final class BusinessStorageTests: XCTestCase {
         XCTAssertNil(store.lastError)
         store.close()
     }
+
+    /// Job bền vững qua restart SQLite: payload còn nguyên, claim không
+    /// trùng, job running quá lease -> unknown, idempotency vĩnh viễn.
+    func testDurableJobsSurviveRestartClaimAndRecovery() throws {
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let job = SGJob(
+            idempotencyKey: "durable-1", account: accountKey, state: .queued,
+            createdAt: now,
+            payload: SGJobPayload(channel: .zaloText, recipientID: "c9",
+                                  text: "Dạ shop còn hàng ạ",
+                                  metadata: ["campaignID": "x"]))
+        do {
+            let store = try makeStore()
+            XCTAssertTrue(store.enqueueJob(job))
+            XCTAssertFalse(store.enqueueJob(job))
+            let claimed = store.claimNextJob(account: accountKey, owner: "w1",
+                                             now: now, leaseDuration: 60)
+            XCTAssertEqual(claimed?.state, .running)
+            XCTAssertEqual(claimed?.payload?.recipientID, "c9")
+            // Claim trùng cùng lúc: không worker nào lấy thêm được.
+            XCTAssertNil(store.claimNextJob(account: accountKey, owner: "w2",
+                                            now: now, leaseDuration: 60))
+            store.close()
+        }
+        // Restart: job vẫn running với payload; quá lease -> unknown.
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.job(idempotencyKey: "durable-1")?.state, .running)
+        XCTAssertEqual(reopened.job(idempotencyKey: "durable-1")?.payload?.text,
+                       "Dạ shop còn hàng ạ")
+        XCTAssertFalse(reopened.enqueueJob(job))
+        let recovered = reopened.recoverExpiredJobLeases(now: now.addingTimeInterval(61))
+        XCTAssertEqual(recovered.first?.state, .unknown)
+        XCTAssertNil(reopened.claimNextJob(account: accountKey, owner: "w2",
+                                           now: now.addingTimeInterval(3600),
+                                           leaseDuration: 60))
+        reopened.close()
+    }
+
+    /// Claim/CAS/chiếm suất nguyên tử qua hai kết nối SQLite cùng file:
+    /// gọi đồng thời cũng chỉ đúng một bên thắng, trần không bị vượt.
+    func testSafetyAtomicClaimAndRateSlotAcrossConnections() throws {
+        let first = try makeStore()
+        let second = try makeStore()
+        let now = Date()
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+        }
+
+        let claims = Counter()
+        DispatchQueue.concurrentPerform(iterations: 50) { index in
+            let store = index % 2 == 0 ? first : second
+            if store.claimSafetyPrivateReply(pageID: "p1", commentID: "c1", now: now) {
+                claims.increment()
+            }
+        }
+        XCTAssertEqual(claims.value, 1)
+        XCTAssertTrue(second.hasSafetyPrivateReplyClaim(pageID: "p1", commentID: "c1"))
+
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let slots = Counter()
+        DispatchQueue.concurrentPerform(iterations: 50) { index in
+            let store = index % 2 == 0 ? first : second
+            if store.acquireRateLimitSlot(
+                scope: "zalo", account: accountKey,
+                perMinute: 3, perDay: 100, now: now) {
+                slots.increment()
+            }
+        }
+        XCTAssertEqual(slots.value, 3)
+
+        // CAS: giá trị cũ sai thì không ghi đè.
+        first.setSafetyData(Data("a".utf8), forKey: "cas.k")
+        XCTAssertFalse(second.compareAndSwapSafetyData(
+            forKey: "cas.k", expected: Data("x".utf8),
+            newValue: Data("b".utf8), expiresAt: nil, now: now))
+        XCTAssertTrue(second.compareAndSwapSafetyData(
+            forKey: "cas.k", expected: Data("a".utf8),
+            newValue: Data("b".utf8), expiresAt: nil, now: now))
+        XCTAssertEqual(first.safetyData(forKey: "cas.k"), Data("b".utf8))
+        first.close()
+        second.close()
+    }
+
+    /// TTL: khoá hết hạn coi như không có, claim lại được, prune dọn thật.
+    func testSafetyTTLExpiryAndPrune() throws {
+        let store = try makeStore()
+        let now = Date()
+        XCTAssertTrue(store.registerSafetyDedupeKey("evt1", ttl: 60, now: now))
+        XCTAssertFalse(store.registerSafetyDedupeKey(
+            "evt1", ttl: 60, now: now.addingTimeInterval(30)))
+        XCTAssertTrue(store.registerSafetyDedupeKey(
+            "evt1", ttl: 60, now: now.addingTimeInterval(61)))
+
+        store.setSafetyData(
+            Data("x".utf8), forKey: "ttl.k", expiresAt: now.addingTimeInterval(10))
+        XCTAssertNotNil(store.safetyData(forKey: "ttl.k"))
+        XCTAssertGreaterThanOrEqual(
+            store.pruneExpiredSafetyData(now: now.addingTimeInterval(11)), 1)
+        XCTAssertNil(store.safetyData(forKey: "ttl.k"))
+
+        // Trần ngày qua cửa sổ trượt 24 giờ bằng mốc thời gian tường minh.
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        XCTAssertTrue(store.acquireRateLimitSlot(
+            scope: "coordinator", account: accountKey,
+            perMinute: 100, perDay: 1, now: now))
+        XCTAssertFalse(store.acquireRateLimitSlot(
+            scope: "coordinator", account: accountKey,
+            perMinute: 100, perDay: 1, now: now.addingTimeInterval(3600)))
+        XCTAssertTrue(store.acquireRateLimitSlot(
+            scope: "coordinator", account: accountKey,
+            perMinute: 100, perDay: 1, now: now.addingTimeInterval(24 * 3600 + 1)))
+        store.close()
+    }
+
+    /// Trạng thái an toàn typed sống qua đóng/mở DB thật (restart).
+    func testSafetyTypedStateSurvivesReopen() throws {
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let conversation = SGConversationKey(account: accountKey, remoteConversationID: "u1")
+        let now = Date()
+        do {
+            let store = try makeStore()
+            XCTAssertTrue(store.registerSafetyDedupeKey("evt9", now: now))
+            XCTAssertTrue(store.claimSafetyPrivateReply(pageID: "p1", commentID: "c9", now: now))
+            store.recordSafetyTakeover(conversation: conversation, at: now)
+            store.recordSafetyFacebookWindow(pageID: "p1", psid: "u1", at: now)
+            store.setSafetyFacebookNeedsLogin(pageID: "p1", true)
+            store.close()
+        }
+        let reopened = try makeStore()
+        XCTAssertFalse(reopened.registerSafetyDedupeKey("evt9", now: now))
+        XCTAssertFalse(reopened.claimSafetyPrivateReply(pageID: "p1", commentID: "c9", now: now))
+        XCTAssertEqual(reopened.safetyTakeoverDate(conversation: conversation), now)
+        XCTAssertEqual(reopened.safetyFacebookWindowDate(pageID: "p1", psid: "u1"), now)
+        XCTAssertEqual(reopened.safetyFacebookNeedsLogin(pageID: "p1"), true)
+        reopened.close()
+    }
+
+    /// Migration v1 -> v2 trên DB có dữ liệu thật: giữ nguyên account,
+    /// tạo bảng safety_state, có file sao lưu trước nâng cấp, mở lại
+    /// lần nữa idempotent. DB từ bản mới hơn bị từ chối rõ ràng.
+    func testMigrationFromV1PreservesDataAndBacksUp() throws {
+        let accountKey = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        let account = SGBusinessAccount(key: accountKey, displayName: "Shop Zalo")
+        do {
+            let store = try makeStore()
+            store.upsertAccount(account)
+            store.close()
+        }
+        // Hạ xuống đúng hình dạng DB v1: chưa có safety_state, version 1.
+        SGBusinessSQLiteStore.simulateLegacySchemaForTesting(path: path, version: 1)
+
+        let migrated = try makeStore()
+        XCTAssertEqual(migrated.schemaVersion(), SGBusinessSchema.currentVersion)
+        XCTAssertEqual(migrated.account(for: accountKey), account)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".pre-v2.bak"))
+        XCTAssertTrue(migrated.claimSafetyPrivateReply(pageID: "p1", commentID: "c1"))
+        migrated.close()
+
+        // Mở lại: không migration lại, dữ liệu + claim còn nguyên.
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.schemaVersion(), SGBusinessSchema.currentVersion)
+        XCTAssertEqual(reopened.account(for: accountKey), account)
+        XCTAssertTrue(reopened.hasSafetyPrivateReplyClaim(pageID: "p1", commentID: "c1"))
+        reopened.close()
+
+        // DB của bản app mới hơn: từ chối mở thay vì phá dữ liệu.
+        SGBusinessSQLiteStore.simulateLegacySchemaForTesting(path: path, version: 99)
+        let future = SGBusinessSQLiteStore(path: path)
+        XCTAssertThrowsError(try future.openAndMigrate()) { error in
+            XCTAssertEqual(
+                error as? SGBusinessStorageError, .unsupportedSchemaVersion(99))
+        }
+        // Hạ về v1 thì nâng cấp lại được, account vẫn còn.
+        SGBusinessSQLiteStore.simulateLegacySchemaForTesting(path: path, version: 1)
+        let recovered = try makeStore()
+        XCTAssertEqual(recovered.account(for: accountKey), account)
+        recovered.close()
+    }
 }

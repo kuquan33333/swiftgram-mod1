@@ -62,11 +62,16 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
 - **UI thao tác thật**: màn hình Business Suite chủ yếu hiển thị; chưa đủ
   thêm/sửa/xoá khách, thêm nick/quét QR, nhập key AI/chọn model, kiểm tra
   proxy, tạo/dừng campaign ngay trong app.
-- **Hàng đợi gửi chưa bền vững đầy đủ**: trạng thái an toàn đã persist
-  (xem trên), nhưng queue Zalo/coordinator còn trong RAM, job chưa có
-  payload/claim-lease-recovery — giết app giữa chừng chưa chứng minh
-  không mất tin đang xếp hàng.
-- **Encrypted backup**: backup xuất ra chưa mã hoá bằng mật khẩu.
+- **Hàng đợi gửi bền vững**: job có payload nội dung/người nhận/kênh,
+  claim nguyên tử có lease trong SQLite, recovery job running quá lease
+  sang `unknown` (không tự gửi lại), retry backoff lỗi tạm, dead-letter
+  khi hết lượt, idempotency vĩnh viễn kể cả job terminal. Coordinator,
+  campaign planner và Zalo queue đã nối job store; test restart/claim
+  trùng/ambiguous xanh trên Linux. Chưa chứng minh trên iOS/Codemagic.
+- **Encrypted backup**: đã có xuất/nhập mã hoá mật khẩu PBKDF2-HMAC-SHA256
+  (mặc định 600.000 vòng) + ChaCha20-Poly1305, metadata/xem trước khôi phục,
+  sai mật khẩu hoặc sửa file đều báo lỗi xác thực; backup không chứa bí mật.
+  Chưa nối nút xuất/nhập vào giao diện và chưa typecheck iOS/Codemagic.
 - Push/APNs/App Group/Keychain sau ký ESign chưa kiểm chứng; dung lượng
   IPA/RAM/pin chưa đo baseline.
 

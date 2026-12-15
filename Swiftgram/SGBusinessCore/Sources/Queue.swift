@@ -11,10 +11,13 @@ public enum SGJobState: String, Codable, Sendable {
     case paused
     case cancelRequested
     case cancelled
+    /// Hết lượt retry lỗi tạm: giữ lại để người vận hành xem/xử lý tay,
+    /// không tự gửi lại.
+    case deadLetter
 
     public var isTerminal: Bool {
         switch self {
-        case .succeeded, .failed, .cancelled: return true
+        case .succeeded, .failed, .cancelled, .deadLetter: return true
         default: return false
         }
     }
@@ -26,6 +29,7 @@ public enum SGJobState: String, Codable, Sendable {
              (.validated, .queued), (.validated, .cancelled),
              (.queued, .running), (.queued, .paused), (.queued, .cancelled),
              (.running, .succeeded), (.running, .failed), (.running, .unknown), (.running, .cancelRequested),
+             (.running, .queued), (.running, .deadLetter), (.queued, .deadLetter),
              (.paused, .queued), (.paused, .cancelled),
              (.cancelRequested, .cancelled), (.cancelRequested, .unknown),
              (.unknown, .succeeded), (.unknown, .failed):
@@ -47,6 +51,53 @@ public enum SGJobPriority: Int, Codable, Sendable, Comparable {
     }
 }
 
+
+/// Kênh gửi của job. Payload mang đủ dữ kiện để restart app vẫn biết
+/// gửi gì, cho ai, qua kênh nào mà không cần bộ nhớ RAM.
+public enum SGJobChannel: String, Codable, Sendable {
+    case zaloText
+    case facebookMessage
+    case facebookPrivateReply
+    case telegramMessage
+    case generic
+}
+
+public struct SGJobPayload: Codable, Sendable, Equatable {
+    public var channel: SGJobChannel
+    /// ID người nhận/hội thoại phía nền tảng (conversationID, PSID, commentID...).
+    public var recipientID: String
+    public var text: String?
+    /// Tham chiếu file đính kèm đã lưu trên máy (không chứa dữ liệu thô/bí mật).
+    public var attachmentRef: String?
+    public var metadata: [String: String]
+
+    public init(channel: SGJobChannel, recipientID: String, text: String? = nil,
+                attachmentRef: String? = nil, metadata: [String: String] = [:]) {
+        self.channel = channel
+        self.recipientID = recipientID
+        self.text = text
+        self.attachmentRef = attachmentRef
+        self.metadata = metadata
+    }
+}
+
+/// Chính sách retry lỗi tạm: backoff nhân đôi có trần, hết lượt thì dead-letter.
+public struct SGJobRetryPolicy: Codable, Sendable, Equatable {
+    public var maxAttempts: Int
+    public var baseDelay: TimeInterval
+    public var maxDelay: TimeInterval
+    public init(maxAttempts: Int = 3, baseDelay: TimeInterval = 30, maxDelay: TimeInterval = 30 * 60) {
+        self.maxAttempts = max(1, maxAttempts)
+        self.baseDelay = max(0, baseDelay)
+        self.maxDelay = max(self.baseDelay, maxDelay)
+    }
+    /// Độ trễ trước lần thử kế tiếp sau khi lần `attempt` (1-based) lỗi tạm.
+    public func delay(afterAttempt attempt: Int) -> TimeInterval {
+        let exponent = Double(max(0, attempt - 1))
+        return min(maxDelay, baseDelay * pow(2, exponent))
+    }
+}
+
 public struct SGJob: Codable, Sendable, Equatable {
     public let id: UUID
     public let idempotencyKey: String
@@ -58,6 +109,15 @@ public struct SGJob: Codable, Sendable, Equatable {
     public var createdAt: Date
     public var notBefore: Date
     public var lastError: String?
+    /// Nội dung/người nhận/kênh bền vững; nil với job cũ trước bản này.
+    public var payload: SGJobPayload?
+    public var maxAttempts: Int
+    /// Worker đang giữ job và hạn lease. Lease hết hạn khi app bị giết
+    /// giữa chừng: recovery chuyển job sang `unknown`, không tự gửi lại
+    /// vì không rõ phía nền tảng đã nhận hay chưa.
+    public var leaseOwner: String?
+    public var leaseExpiresAt: Date?
+    public var updatedAt: Date
 
     public init(
         id: UUID = UUID(),
@@ -69,7 +129,12 @@ public struct SGJob: Codable, Sendable, Equatable {
         attempts: Int = 0,
         createdAt: Date,
         notBefore: Date? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        payload: SGJobPayload? = nil,
+        maxAttempts: Int = 3,
+        leaseOwner: String? = nil,
+        leaseExpiresAt: Date? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.idempotencyKey = idempotencyKey
@@ -81,11 +146,46 @@ public struct SGJob: Codable, Sendable, Equatable {
         self.createdAt = createdAt
         self.notBefore = notBefore ?? createdAt
         self.lastError = lastError
+        self.payload = payload
+        self.maxAttempts = max(1, maxAttempts)
+        self.leaseOwner = leaseOwner
+        self.leaseExpiresAt = leaseExpiresAt
+        self.updatedAt = updatedAt ?? createdAt
+    }
+
+    // Decode tương thích ngược: payload job cũ trong SQLite thiếu trường mới.
+    private enum CodingKeys: String, CodingKey {
+        case id, idempotencyKey, account, conversation, priority, state
+        case attempts, createdAt, notBefore, lastError
+        case payload, maxAttempts, leaseOwner, leaseExpiresAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        idempotencyKey = try c.decode(String.self, forKey: .idempotencyKey)
+        account = try c.decode(SGAccountKey.self, forKey: .account)
+        conversation = try c.decodeIfPresent(SGConversationKey.self, forKey: .conversation)
+        priority = try c.decode(SGJobPriority.self, forKey: .priority)
+        state = try c.decode(SGJobState.self, forKey: .state)
+        attempts = try c.decode(Int.self, forKey: .attempts)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        notBefore = try c.decode(Date.self, forKey: .notBefore)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        payload = try c.decodeIfPresent(SGJobPayload.self, forKey: .payload)
+        maxAttempts = max(1, try c.decodeIfPresent(Int.self, forKey: .maxAttempts) ?? 3)
+        leaseOwner = try c.decodeIfPresent(String.self, forKey: .leaseOwner)
+        leaseExpiresAt = try c.decodeIfPresent(Date.self, forKey: .leaseExpiresAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
     }
 
     public mutating func transition(to next: SGJobState) -> Bool {
         guard state.canTransition(to: next) else { return false }
         state = next
+        if next != .running {
+            leaseOwner = nil
+            leaseExpiresAt = nil
+        }
         return true
     }
 }
@@ -132,12 +232,55 @@ public struct SGJobQueue: Sendable {
 
     public init() {}
 
+    /// Idempotency vĩnh viễn: khoá đã từng xếp hàng (kể cả đã xong/hỏng)
+    /// không bao giờ xếp lại, tránh gửi trùng khi campaign chạy lại.
     public mutating func enqueue(_ job: SGJob) -> Bool {
-        if jobs.contains(where: { $0.idempotencyKey == job.idempotencyKey && !$0.state.isTerminal }) {
+        if jobs.contains(where: { $0.idempotencyKey == job.idempotencyKey }) {
             return false
         }
         jobs.append(job)
         return true
+    }
+
+    public func job(idempotencyKey: String) -> SGJob? {
+        jobs.first { $0.idempotencyKey == idempotencyKey }
+    }
+
+    /// Claim nguyên tử trong hàng đợi RAM: chuyển running, tăng attempts,
+    /// gắn lease. Hai worker cùng claim chỉ một được job.
+    public mutating func claimNext(
+        account: SGAccountKey, owner: String, now: Date,
+        leaseDuration: TimeInterval = 120
+    ) -> SGJob? {
+        guard let candidate = nextReady(account: account, now: now),
+              let index = jobs.firstIndex(where: { $0.id == candidate.id })
+        else { return nil }
+        var job = jobs[index]
+        guard job.transition(to: .running) else { return nil }
+        job.attempts += 1
+        job.leaseOwner = owner
+        job.leaseExpiresAt = now.addingTimeInterval(leaseDuration)
+        job.updatedAt = now
+        jobs[index] = job
+        return job
+    }
+
+    /// Job running quá hạn lease (worker/app chết): sang unknown,
+    /// tuyệt đối không tự retry vì có thể đã gửi thật.
+    @discardableResult
+    public mutating func recoverExpiredLeases(now: Date) -> [SGJob] {
+        var recovered: [SGJob] = []
+        for index in jobs.indices
+        where jobs[index].state == .running
+            && (jobs[index].leaseExpiresAt ?? .distantPast) <= now {
+            var job = jobs[index]
+            _ = job.transition(to: .unknown)
+            job.lastError = "lease-expired"
+            job.updatedAt = now
+            jobs[index] = job
+            recovered.append(job)
+        }
+        return recovered
     }
 
     public func nextReady(account: SGAccountKey, now: Date) -> SGJob? {
@@ -158,5 +301,97 @@ public struct SGJobQueue: Sendable {
 
     public func activeCount(account: SGAccountKey) -> Int {
         jobs.filter { $0.account == account && !$0.state.isTerminal }.count
+    }
+
+    /// Đã có tác vụ chưa kết thúc với khoá idempotency này chưa.
+    /// Kiểm tra trước khi chiếm suất rate-limit để không phí trần gửi.
+    public func containsActive(idempotencyKey: String) -> Bool {
+        jobs.contains { $0.idempotencyKey == idempotencyKey && !$0.state.isTerminal }
+    }
+}
+
+
+/// Nơi lưu job bền vững. Bản SQLite ở SGBusinessStorage; bản bộ nhớ cho
+/// test/xem trước. Mọi thao tác claim phải nguyên tử để hai worker
+/// không cùng gửi một job.
+public protocol SGJobStore: AnyObject {
+    /// Xếp job mới. Trả false nếu idempotencyKey đã từng tồn tại
+    /// (vĩnh viễn, kể cả job đã terminal).
+    @discardableResult func enqueueJob(_ job: SGJob) -> Bool
+    func job(id: UUID) -> SGJob?
+    func job(idempotencyKey: String) -> SGJob?
+    func jobs(account: SGAccountKey?, state: SGJobState?) -> [SGJob]
+    /// Claim job tới hạn ưu tiên cao nhất của nick: queued -> running,
+    /// attempts + 1, gắn lease. Nil nếu không có job sẵn sàng.
+    func claimNextJob(account: SGAccountKey, owner: String, now: Date,
+                      leaseDuration: TimeInterval) -> SGJob?
+    /// Ghi kết quả/cập nhật job đã claim (succeeded/failed/unknown/
+    /// queued retry/deadLetter...).
+    func updateJob(_ job: SGJob)
+    /// Recovery lúc khởi động/định kỳ: running quá hạn lease -> unknown.
+    @discardableResult func recoverExpiredJobLeases(now: Date) -> [SGJob]
+}
+
+public extension SGJobStore {
+    func claimNextJob(account: SGAccountKey, owner: String, now: Date = Date(),
+                      leaseDuration: TimeInterval = 120) -> SGJob? {
+        claimNextJob(account: account, owner: owner, now: now, leaseDuration: leaseDuration)
+    }
+}
+
+/// Áp kết quả lỗi tạm lên job đã claim: còn lượt thì queued lại với
+/// backoff, hết lượt thì dead-letter. Dùng chung cho mọi kênh gửi.
+public func sgApplyTransientFailure(
+    _ job: inout SGJob, error: String, now: Date,
+    policy: SGJobRetryPolicy = SGJobRetryPolicy()
+) {
+    job.lastError = error
+    job.updatedAt = now
+    if job.attempts >= min(job.maxAttempts, policy.maxAttempts) {
+        _ = job.transition(to: .deadLetter)
+    } else {
+        job.notBefore = now.addingTimeInterval(policy.delay(afterAttempt: job.attempts))
+        _ = job.transition(to: .queued)
+    }
+}
+
+public final class SGInMemoryJobStore: SGJobStore, @unchecked Sendable {
+    private var queue = SGJobQueue()
+    private let lock = NSLock()
+    public init() {}
+
+    @discardableResult
+    public func enqueueJob(_ job: SGJob) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return queue.enqueue(job)
+    }
+    public func job(id: UUID) -> SGJob? {
+        lock.lock(); defer { lock.unlock() }
+        return queue.jobs.first { $0.id == id }
+    }
+    public func job(idempotencyKey: String) -> SGJob? {
+        lock.lock(); defer { lock.unlock() }
+        return queue.job(idempotencyKey: idempotencyKey)
+    }
+    public func jobs(account: SGAccountKey?, state: SGJobState?) -> [SGJob] {
+        lock.lock(); defer { lock.unlock() }
+        return queue.jobs.filter {
+            (account == nil || $0.account == account) && (state == nil || $0.state == state)
+        }
+    }
+    public func claimNextJob(account: SGAccountKey, owner: String, now: Date,
+                             leaseDuration: TimeInterval) -> SGJob? {
+        lock.lock(); defer { lock.unlock() }
+        return queue.claimNext(account: account, owner: owner, now: now,
+                               leaseDuration: leaseDuration)
+    }
+    public func updateJob(_ job: SGJob) {
+        lock.lock(); defer { lock.unlock() }
+        queue.update(job)
+    }
+    @discardableResult
+    public func recoverExpiredJobLeases(now: Date) -> [SGJob] {
+        lock.lock(); defer { lock.unlock() }
+        return queue.recoverExpiredLeases(now: now)
     }
 }
