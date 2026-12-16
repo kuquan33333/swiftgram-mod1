@@ -1,0 +1,443 @@
+# Bitrise — build Swiftgram Muse IPA (unsigned, ký ESign sau)
+# Tương đương codemagic.yaml. Trước khi build thủ công:
+# 1) Workflow Editor > Secrets: thêm TELEGRAM_API_ID, TELEGRAM_API_HASH
+#    (Secret Env Vars, bật Protected; lấy tại https://my.telegram.org/apps).
+#    KHÔNG ghi secret vào file này.
+# 2) Stack: chọn máy macOS có Xcode khớp versions.json (hiện 27.1);
+#    bước "Chọn Xcode" sẽ dừng ngay nếu stack sai bản.
+# 3) Start build thủ công: branch swiftgram-muse, workflow swiftgram-muse-ipa.
+# Cache Bazel: cache-pull/cache-push hai thư mục disk-cache + repository-cache
+# (cờ .bazelrc ghi ở bước Build IPA, cap GC disk 2G, tỉa repository <=768MB).
+# cache-push chạy cả khi build lỗi để lần sửa sau không compile lại từ đầu.
+# Artifact: Swiftgram-slim.ipa (cài ESign), Swiftgram.ipa gốc, build.log.
+# Không khai trigger_map: chỉ build thủ công, push không tự chạy.
+
+format_version: '13'
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+app:
+  envs:
+  - BUILD_CONFIG: release_arm64
+    opts:
+      is_expand: false
+workflows:
+  swiftgram-muse-ipa:
+    description: Build Swiftgram Muse IPA unsigned (ký ESign sau), tương đương codemagic.yaml
+    steps:
+    - git-clone@8:
+        title: Git clone
+    - cache-pull@2:
+        title: Khôi phục cache Bazel
+    - script@1:
+        title: Preflight + đúng nhánh + đủ file repo gốc
+        inputs:
+        - content: |
+            set -euo pipefail
+            echo "Nhánh Bitrise báo: ${BITRISE_GIT_BRANCH:-<không có>} — commit: $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+            # ${BITRISE_GIT_BRANCH:-} bắt buộc: set -u + biến chưa đặt sẽ abort trước
+            # thông báo lỗi rõ ràng (cổng fail-fast tự chết vì chính nó).
+            if [ -n "${BITRISE_GIT_BRANCH:-}" ] && [ "${BITRISE_GIT_BRANCH:-}" != "swiftgram-muse" ]; then
+              echo "LỖI: đang build nhánh '${BITRISE_GIT_BRANCH:-}', không phải 'swiftgram-muse'. Dừng ngay, chọn lại đúng nhánh rồi build."
+              exit 1
+            fi
+            for p in versions.json build_number_offset build-system/Make/Make.py build-system/Make/ImportCertificates.py build-system/fake-codesigning scripts/swiftgram-muse-preflight.py; do
+              if [ ! -e "$p" ]; then
+                echo "LỖI: thiếu '$p' — checkout chưa đủ (sai nhánh/submodule?) hoặc file chưa được push."
+                exit 1
+              fi
+            done
+            python3 scripts/swiftgram-muse-preflight.py
+    - script@1:
+        title: Kiểm chứng cache Bazel đã khôi phục (restore/size)
+        inputs:
+        - content: |
+            set -euo pipefail
+            # Bitrise cache-pull khôi phục TRƯỚC script đầu tiên; thư mục
+            # có nội dung ở đây = cache đã restore, rỗng/thiếu = build lạnh
+            # (lần đầu, cache hết hạn, hoặc build trước chưa thành
+            # công nên chưa sinh cache). Tạo sẵn thư mục để cache_paths luôn
+            # tồn tại lúc Bitrise cache-push thu cache, kể cả build chết trước Bazel.
+            for d in "$HOME/Library/Caches/swiftgram-bazel/disk-cache" "$HOME/Library/Caches/swiftgram-bazel/repository-cache"; do
+              mkdir -p "$d"
+              echo "Cache Bazel khôi phục: $d — dung lượng $(du -sh "$d" | cut -f1), $(find "$d" -type f | wc -l | tr -d ' ') file"
+            done
+    - script@1:
+        title: Kiểm tra secrets
+        inputs:
+        - content: |
+            set -euo pipefail
+            # ${...:-} bắt buộc: thiếu env group thì set -u abort với
+            # "unbound variable" trước khi in được hướng dẫn sửa (nhóm telegram_api).
+            if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
+              echo "Thiếu TELEGRAM_API_ID / TELEGRAM_API_HASH trong Bitrise Secrets (Workflow Editor > Secrets)"
+              exit 1
+            fi
+            if [ -z "${BUILD_CONFIG:-}" ]; then
+              echo "LỖI: thiếu BUILD_CONFIG trong environment.vars của codemagic.yaml."
+              exit 1
+            fi
+            case "${TELEGRAM_API_ID:-}" in
+              *[!0-9]*)
+                echo "LỖI: TELEGRAM_API_ID phải là số (lấy tại my.telegram.org/apps), giá trị hiện tại không phải số."
+                exit 1
+                ;;
+            esac
+    - script@1:
+        title: Chọn Xcode theo versions.json
+        inputs:
+        - content: |
+            set -euo pipefail
+            XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+            echo "Xcode yêu cầu: $XCODE_VERSION"
+            ls /Applications | grep -i xcode || true
+            # Bitrise đặt tên Xcode-27.1.app (dấu gạch ngang); một số máy dùng
+            # Xcode_27.1.app. Nhận cả hai, vẫn verify đúng phiên bản ở dưới.
+            XCODE_APP=""
+            for candidate in "/Applications/Xcode-${XCODE_VERSION}.app" "/Applications/Xcode_${XCODE_VERSION}.app"; do
+              if [ -d "$candidate" ]; then
+                XCODE_APP="$candidate"
+                break
+              fi
+            done
+            if [ -z "$XCODE_APP" ]; then
+              echo "LỖI: máy build không có Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay để không tốn 1-2 giờ build sai toolchain."
+              echo "Cách xử lý: kiểm tra stack Xcode trong Bitrise khớp versions.json, hoặc hạ pin Xcode/Bazel sau khi test lại."
+              exit 1
+            fi
+            echo "Dùng Xcode tại: $XCODE_APP"
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+            xcodebuild -version
+            # Verify bản ĐÃ CHỌN đúng pin, không lặng lẽ chạy bản khác (bài học fmt/Xcode mới).
+            # Khớp cả dòng: grep tiền tố "Xcode 27.1" sẽ khớp oan "Xcode 27.10".
+            if [ "$(xcodebuild -version | head -1)" != "Xcode ${XCODE_VERSION}" ]; then
+              echo "LỖI: xcodebuild đang dùng bản khác Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay."
+              exit 1
+            fi
+    - script@1:
+        title: Tải Metal Toolchain (Xcode 27 tách riêng)
+        inputs:
+        - content: |
+            set -euo pipefail
+            xcodebuild -downloadComponent MetalToolchain || true
+            xcrun -sdk iphoneos metal --version
+    - script@1:
+        title: Shim ccache/sysctl cho genrule td (PATH hẹp)
+        inputs:
+        - content: |
+            set -euo pipefail
+            # Genrule td chạy với PATH hẹp, không thấy ccache/sysctl thật
+            # (lỗi ecd2404). Shim phải phân loại tham số: ccache --version/-s
+            # không được exec thành lệnh, sysctl khoá khác hw.ncpu phải chuyển
+            # cho /usr/sbin/sysctl thật (echo 4 cho mọi khoá sẽ sai memsize...).
+            sudo tee /usr/local/bin/ccache >/dev/null <<'EOS'
+            #!/bin/sh
+            case "${1:-}" in
+              ""|--version|-V|--help|-h) echo "ccache shim (passthrough, không cache)"; exit 0 ;;
+              -s|--show-stats|--print-stats|-z|--zero-stats|-C|--clear|-c|--cleanup) exit 0 ;;
+              -p|--print-config|--show-config|-o|--set-config|-F|--config-path) exit 0 ;;
+              -M|--max-size|--max-files) exit 0 ;;
+              *) exec "$@" ;;
+            esac
+            EOS
+            sudo tee /usr/local/bin/sysctl >/dev/null <<'EOS'
+            #!/bin/sh
+            # sysctl không -n in "hw.ncpu: 4", có -n in "4": shim phải khớp
+            # cả hai dạng, caller parse tiền tố khoá sẽ hỏng nếu chỉ echo 4.
+            nflag=0
+            for arg in "$@"; do
+              case "$arg" in
+                -n) nflag=1 ;;
+                hw.ncpu|hw.logicalcpu|hw.physicalcpu|machdep.cpu.core_count)
+                  if [ "$nflag" = "1" ]; then echo 4; else echo "$arg: 4"; fi
+                  exit 0 ;;
+              esac
+            done
+            exec /usr/sbin/sysctl "$@"
+            EOS
+            sudo chmod +x /usr/local/bin/ccache /usr/local/bin/sysctl
+            /usr/local/bin/ccache --version
+            /usr/local/bin/ccache /usr/bin/true
+            test "$(/usr/local/bin/sysctl -n hw.ncpu)" = "4"
+            test "$(/usr/local/bin/sysctl hw.ncpu)" = "hw.ncpu: 4"
+            /usr/local/bin/sysctl -n hw.memsize >/dev/null
+    - script@1:
+        title: Chuẩn bị thư mục nguồn chuẩn
+        inputs:
+        - content: |
+            set -euo pipefail
+            set +x
+            sudo mkdir -p /Users/Shared
+            rm -rf /Users/Shared/telegram-ios
+            cp -R "${BITRISE_SOURCE_DIR:?BITRISE_SOURCE_DIR chưa được Bitrise đặt}" /Users/Shared/telegram-ios
+            cd /Users/Shared/telegram-ios
+            git submodule update --init --recursive
+            # Submodule còn dấu '-' = chưa init: build sẽ chết muộn, dừng ngay tại đây.
+            if git submodule status --recursive | grep -q '^-'; then
+              echo "LỖI: còn submodule chưa khởi tạo:"
+              git submodule status --recursive | grep '^-' || true
+              exit 1
+            fi
+            git submodule status --recursive | head -20
+    - script@1:
+        title: Import fake codesigning
+        inputs:
+        - content: |
+            set -euo pipefail
+            cd /Users/Shared/telegram-ios
+            python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+    - script@1:
+        title: Tạo cấu hình build
+        inputs:
+        - content: |
+            set -euo pipefail
+            set +x
+            umask 077
+            cd /Users/Shared/telegram-ios
+            cat > build-system/ci-configuration.json <<EOF
+            {
+              "bundle_id": "app.swiftgram.mod",
+              "api_id": "${TELEGRAM_API_ID}",
+              "api_hash": "${TELEGRAM_API_HASH}",
+              "team_id": "C67CF9S4VU",
+              "app_center_id": "0",
+              "is_internal_build": "false",
+              "is_appstore_build": "true",
+              "appstore_id": "686449807",
+              "app_specific_url_scheme": "sgmod",
+              "premium_iap_product_id": "",
+              "enable_siri": false,
+              "enable_icloud": false,
+              "sg_config": ""
+            }
+            EOF
+            chmod 600 build-system/ci-configuration.json
+    - script@1:
+        title: Build IPA bằng Bazel
+        inputs:
+        - content: |
+            set -euo pipefail
+            set +x
+            cd /Users/Shared/telegram-ios
+            BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+            case "$BUILD_NUMBER_OFFSET" in
+              ""|*[!0-9]*)
+                echo "LỖI: build_number_offset phải là số nguyên không âm, nội dung hiện tại không phải số."
+                exit 1
+                ;;
+            esac
+            export APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')
+            export BUILD_NUMBER=$(( $(git rev-list --count HEAD) + BUILD_NUMBER_OFFSET ))
+            # Giới hạn song song: máy m2 ít RAM, td/CMake + Bazel chạy hết lõi dễ OOM (exit 2).
+            # Cache ổn định: disk_cache (kết quả action, cap GC 2G) +
+            # repository_cache (archive external đã tải) đúng hai đường trong
+            # cache.cache_paths — lệch một ký tự là Bitrise cache thư mục
+            # rỗng còn Bazel ghi chỗ khác (preflight chặn). Đường tuyệt đối
+            # expand từ $HOME lúc chạy, không đoán user máy build.
+            printf '\nbuild --jobs=4\nbuild --local_resources=memory=6144\nbuild --disk_cache=%s/Library/Caches/swiftgram-bazel/disk-cache\nbuild --experimental_disk_cache_gc_max_size=2G\ncommon --repository_cache=%s/Library/Caches/swiftgram-bazel/repository-cache\n' "$HOME" "$HOME" >> .bazelrc
+            echo "Cờ cache Bazel đã ghi vào .bazelrc:"
+            grep -E 'disk_cache|repository_cache' .bazelrc
+            export CMAKE_BUILD_PARALLEL_LEVEL=2
+            set +e
+            python3 -u build-system/Make/Make.py \
+              build \
+              --configurationPath="build-system/ci-configuration.json" \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration="$BUILD_CONFIG" \
+              --buildNumber="$BUILD_NUMBER" \
+              --outputBuildArtifactsPath="build/artifacts" > build.log 2>&1
+            BUILD_RC=$?
+            set -e
+            echo "=== Dòng lỗi gốc (nếu có) ==="
+            grep -n -i -E "error:|fatal|killed|out of memory|no space|exit 2" build.log | head -60 || true
+            echo "=== 120 dòng cuối ==="
+            tail -120 build.log
+            # Kiểm chứng cache có ăn thật không: dòng tổng kết processes của
+            # Bazel ghi số action lấy từ disk cache (vd "123 processes: 100
+            # disk cache hit, 23 internal"). Không thấy dòng này = chưa kết
+            # luận được hit, xem dung lượng cache ở bước cuối.
+            echo "=== Cache Bazel hit (từ build.log) ==="
+            grep -i -E "disk cache hit|processes:" build.log | tail -5 || echo "Không thấy dòng processes/disk cache hit trong build.log — cache chưa ăn hoặc Make.py không in tổng kết Bazel."
+            if [ "$BUILD_RC" -ne 0 ]; then exit "$BUILD_RC"; fi
+            ls -la build/artifacts/
+            test -f build/artifacts/Swiftgram.ipa
+            du -h build/artifacts/Swiftgram.ipa
+            python3 - <<'PYEOF'
+            import plistlib, zipfile
+            # Cổng CHỈ CẢNH BÁO: IPA đã build xong ở bước này, kiểm tra biểu tượng
+            # không kết luận được (plist Watch, icon nằm trong Assets.car, khoá
+            # ~iphone) thì in cảnh báo rõ ràng chứ không dừng build làm mất artifact.
+            try:
+                z=zipfile.ZipFile('build/artifacts/Swiftgram.ipa')
+                names=z.namelist()
+                # App chính = Payload/<App>.app/Info.plist nông nhất, loại Watch/PlugIns.
+                candidates=[n for n in names
+                            if n.startswith('Payload/') and n.endswith('.app/Info.plist')
+                            and '/Watch/' not in n and '/PlugIns/' not in n]
+                candidates.sort(key=lambda n: (n.count('/'), len(n)))
+                if not candidates:
+                    print('CẢNH BÁO biểu tượng: không tìm thấy Info.plist của app chính trong IPA — bỏ qua kiểm tra, không chặn build.')
+                else:
+                    info=candidates[0]
+                    prefix=info[:-len('Info.plist')]
+                    plist=plistlib.loads(z.read(info))
+                    # Gộp cả CFBundleIcons lẫn CFBundleIcons~iphone.
+                    alt={}
+                    for key in ('CFBundleIcons', 'CFBundleIcons~iphone'):
+                        icons=plist.get(key)
+                        if isinstance(icons, dict):
+                            declared=icons.get('CFBundleAlternateIcons')
+                            if isinstance(declared, dict):
+                                alt.update(declared)
+                    required=['SGBlack','SGLegacy','SGInverted','SGWhite','SGNight','SGSky','SGTitanium','SGPro','SGDay','SGGold','SGDucky','SGNeon','SGNeonBlue','SGGlass','SGSparkling']
+                    has_assets_car=(prefix+'Assets.car') in names
+                    def loose_file(n):
+                        return any(x.startswith(prefix) and ('/'+n+'@' in x or '/'+n+'.png' in x or '/'+n+'~iphone' in x) for x in names)
+                    # Đạt nếu có khai báo trong plist HOẶC file rời HOẶC Assets.car.
+                    inconclusive=[n for n in required if n not in alt and not loose_file(n) and not has_assets_car]
+                    print('Info.plist app chính:', info)
+                    print('Alternate icons khai báo trong IPA:', sorted(alt.keys()))
+                    print('Assets.car trong app chính:', 'có' if has_assets_car else 'không')
+                    if inconclusive:
+                        print('CẢNH BÁO biểu tượng: chưa thấy khai báo/file/Assets.car cho', inconclusive,
+                              '— kiểm tra tay trên iPhone, không chặn build vì IPA đã tạo xong.')
+                    else:
+                        print('Kiểm tra biểu tượng ứng dụng OK (khai báo plist / file rời / Assets.car)')
+            except Exception as exc:
+                print('CẢNH BÁO biểu tượng: không đọc được Info.plist app chính (%s) — bỏ qua kiểm tra, không chặn build.' % exc)
+            PYEOF
+    - script@1:
+        title: Rút gọn IPA + báo cáo dung lượng
+        inputs:
+        - content: |
+            set -euo pipefail
+            cd /Users/Shared/telegram-ios
+            python3 scripts/inject-alternate-icons.py build/artifacts/Swiftgram.ipa
+            python3 scripts/slim-ipa.py build/artifacts/Swiftgram.ipa
+            python3 - <<'PYEOF'
+            import os, plistlib, zipfile, sys
+            orig = zipfile.ZipFile('build/artifacts/Swiftgram.ipa').namelist()
+            slim_zip = zipfile.ZipFile('build/artifacts/Swiftgram-slim.ipa')
+            names = slim_zip.namelist()
+            # Gửi file cần Share extension + thông báo cần Notification*:
+            # slim phải giữ MỌI appex Share/Notification mà IPA gốc có (không
+            # đoán tên cứng), thiếu là lỗi đóng gói, dừng rõ thay vì giao IPA hỏng.
+            def appex_set(all_names):
+                return {p for n in all_names for p in n.split('/') if p.endswith('.appex')}
+            must_keep = {a for a in appex_set(orig) if 'Share' in a or 'Notification' in a}
+            missing = sorted(must_keep - appex_set(names))
+            if missing:
+                print('LỖI đóng gói: IPA slim làm mất extension', missing, '— kiểm tra scripts/slim-ipa.py')
+                sys.exit(1)
+            for need in ('Share.appex/', 'NotificationService.appex/'):
+                if not any(need in n for n in names):
+                    print('LỖI đóng gói: IPA slim thiếu', need, '— kiểm tra scripts/slim-ipa.py')
+                    sys.exit(1)
+            # Verify artifact CUỐI (sau inject + slim): Face ID + biểu tượng thay thế.
+            cands = [n for n in names if n.startswith('Payload/') and n.endswith('.app/Info.plist')
+                     and '/Watch/' not in n and '/PlugIns/' not in n]
+            cands.sort(key=lambda n: (n.count('/'), len(n)))
+            if not cands:
+                print('LỖI đóng gói: IPA slim không có Info.plist app chính')
+                sys.exit(1)
+            plist = plistlib.loads(slim_zip.read(cands[0]))
+            face_id = plist.get('NSFaceIDUsageDescription')
+            if not isinstance(face_id, str) or not face_id.strip():
+                print('LỖI đóng gói: IPA slim thiếu NSFaceIDUsageDescription — Face ID sẽ không hiện')
+                sys.exit(1)
+            alt = {}
+            for key in ('CFBundleIcons', 'CFBundleIcons~iphone'):
+                icons = plist.get(key)
+                if isinstance(icons, dict) and isinstance(icons.get('CFBundleAlternateIcons'), dict):
+                    alt.update(icons['CFBundleAlternateIcons'])
+            if 'SGBlack' not in alt:
+                print('LỖI đóng gói: IPA slim thiếu khai báo biểu tượng thay thế SGBlack')
+                sys.exit(1)
+            orig_mb = os.path.getsize('build/artifacts/Swiftgram.ipa') / 1048576
+            slim_mb = os.path.getsize('build/artifacts/Swiftgram-slim.ipa') / 1048576
+            print(f'Dung lượng IPA: gốc {orig_mb:.1f} MB -> slim {slim_mb:.1f} MB (mục tiêu slim <=80 MB)')
+            if slim_mb > 80:
+                print(f'CẢNH BÁO dung lượng: IPA slim {slim_mb:.1f} MB vượt mục tiêu 80 MB — vẫn giao artifact, cần quyết định cắt tiếp.')
+            print('Kiểm tra extension gửi file/thông báo + Face ID + biểu tượng trong IPA slim OK')
+            PYEOF
+            ls -lh build/artifacts/
+    - script@1:
+        title: Tỉa + báo cáo dung lượng cache Bazel trước khi Bitrise thu cache
+        inputs:
+        - content: |
+            set -euo pipefail
+            # Giới hạn cache Bitrise: 3GB (cá nhân) / 10GB (team) mỗi
+            # workflow, vượt là cache không thu được. Disk cache đã cap GC
+            # 2G bằng cờ Bazel (GC chạy lúc Bazel rảnh nên chưa chắc kịp
+            # trước khi máy tắt — vì vậy vẫn đo và cảnh báo ở đây, KHÔNG tự
+            # xoá file trong disk cache vì xoá lẻ làm hỏng tham chiếu
+            # action-cache -> CAS). Repository cache xoá lẻ an toàn (thiếu
+            # thì tải lại) nên tỉa file cũ nhất còn <=768MB. Bước này không
+            # được giết build đã ra IPA: lỗi tỉa chỉ cảnh báo.
+            python3 - <<'PYEOF'
+            import os, pathlib
+            home = pathlib.Path.home()
+            disk = home / "Library/Caches/swiftgram-bazel/disk-cache"
+            repo = home / "Library/Caches/swiftgram-bazel/repository-cache"
+            def total_bytes(root):
+                total = 0
+                for dirpath, _dirs, files in os.walk(root):
+                    for name in files:
+                        try:
+                            total += os.path.getsize(os.path.join(dirpath, name))
+                        except OSError:
+                            pass
+                return total
+            try:
+                cap = 768 * 1048576
+                entries = []
+                for dirpath, _dirs, files in os.walk(repo):
+                    for name in files:
+                        path = os.path.join(dirpath, name)
+                        try:
+                            entries.append((os.path.getmtime(path), os.path.getsize(path), path))
+                        except OSError:
+                            pass
+                entries.sort()
+                size = sum(e[1] for e in entries)
+                pruned = 0
+                for _mtime, file_size, path in entries:
+                    if size <= cap:
+                        break
+                    try:
+                        os.remove(path)
+                        size -= file_size
+                        pruned += 1
+                    except OSError:
+                        pass
+                if pruned:
+                    print(f"Đã tỉa {pruned} file repository cache cũ nhất để còn <=768MB.")
+            except Exception as exc:
+                print(f"CẢNH BÁO cache: tỉa repository cache lỗi ({exc}) — IPA không ảnh hưởng, kiểm tra dung lượng dưới đây.")
+            disk_mb = total_bytes(disk) / 1048576
+            repo_mb = total_bytes(repo) / 1048576
+            print(f"Dung lượng cache Bazel sẽ thu: disk-cache {disk_mb:.0f} MB + repository-cache {repo_mb:.0f} MB = {disk_mb + repo_mb:.0f} MB (Bitrise giới hạn theo gói).")
+            if disk_mb + repo_mb > 3072:
+                print("CẢNH BÁO cache: tổng vượt 3GB — cache có thể không thu được; giảm cap GC disk cache.")
+            PYEOF
+        is_always_run: true
+    - cache-push@2:
+        title: Lưu cache Bazel
+        is_always_run: true
+        inputs:
+        - cache_paths: |-
+            $HOME/Library/Caches/swiftgram-bazel/disk-cache
+            $HOME/Library/Caches/swiftgram-bazel/repository-cache
+    - script@1:
+        title: Gom artifact IPA slim + gốc + build.log
+        is_always_run: true
+        inputs:
+        - content: |
+            set -uo pipefail
+            mkdir -p "$BITRISE_DEPLOY_DIR"
+            for f in /Users/Shared/telegram-ios/build/artifacts/Swiftgram-slim.ipa /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa /Users/Shared/telegram-ios/build.log; do
+              if [ -f "$f" ]; then cp "$f" "$BITRISE_DEPLOY_DIR/"; echo "Artifact: $(basename "$f") $(du -h "$f" | cut -f1)"; else echo "Chưa có artifact: $f"; fi
+            done
+            ls -lh "$BITRISE_DEPLOY_DIR" || true
+    - deploy-to-bitrise-io@2:
+        title: Deploy artifact lên Bitrise
+        is_always_run: true
