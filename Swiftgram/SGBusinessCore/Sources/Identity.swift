@@ -59,14 +59,29 @@ public struct SGBusinessAccount: Codable, Sendable, Equatable {
     public var displayName: String
     public var state: SGAccountState
     public var proxyID: String?
+    /// Người dùng chọn rõ không dùng proxy (chạy IP thật). Mặc định false:
+    /// chưa chọn thì vẫn bắt buộc proxy, không tự suy diễn.
+    public var allowsNoProxy: Bool
     public var dailySendLimit: Int
 
-    public init(key: SGAccountKey, displayName: String, state: SGAccountState = .active, proxyID: String? = nil, dailySendLimit: Int = 100) {
+    public init(key: SGAccountKey, displayName: String, state: SGAccountState = .active, proxyID: String? = nil, allowsNoProxy: Bool = false, dailySendLimit: Int = 100) {
         self.key = key
         self.displayName = displayName
         self.state = state
         self.proxyID = proxyID
+        self.allowsNoProxy = allowsNoProxy && proxyID == nil
         self.dailySendLimit = max(0, dailySendLimit)
+    }
+
+    private enum CodingKeys: String, CodingKey { case key, displayName, state, proxyID, allowsNoProxy, dailySendLimit }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(SGAccountKey.self, forKey: .key)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        state = try c.decode(SGAccountState.self, forKey: .state)
+        proxyID = try c.decodeIfPresent(String.self, forKey: .proxyID)
+        allowsNoProxy = (try c.decodeIfPresent(Bool.self, forKey: .allowsNoProxy) ?? false) && proxyID == nil
+        dailySendLimit = try c.decodeIfPresent(Int.self, forKey: .dailySendLimit) ?? 100
     }
 
     /// Proxy lỗi hoặc bị hạn chế thì không được gửi, không fallback IP thật.

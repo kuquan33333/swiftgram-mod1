@@ -108,3 +108,20 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
 5. Test Zalo Web transport thật một nick + proxy với nick của chủ dự án trên iPhone.
 6. Nối Facebook Fanpage relay/OAuth/APNs, AI API thật trên thiết bị, chiến dịch nhóm nhỏ.
 7. Backup mã hoá, tối ưu dung lượng/hiệu năng, nghiệm thu hằng ngày.
+
+## Thiết kế lại giai đoạn 1 (2026-12-16, staging, chưa push/build)
+
+- Điều hướng: bỏ `.id(refreshRevision)` ở trang chủ Business Suite — refresh
+  xong lúc đang ở màn con không còn dựng lại cây giao diện/làm mất ngăn xếp,
+  back đúng một cấp, giữ trạng thái.
+- Tài khoản gộp 3 nền tảng: mục "Tài khoản" có Thêm tài khoản chọn
+  Telegram/Zalo/Fanpage, danh sách nick nhóm theo nền tảng; bỏ lối
+  "Kết nối Fanpage" riêng ở Vận hành. Telegram hiện ghi rõ đồng bộ ở
+  giai đoạn 2, chưa giả vờ đã nối.
+- Fanpage: relay/App ID/khoá chuyển vào "Cài đặt nâng cao" thu gọn cuối
+  màn; luồng thường chỉ đăng nhập Facebook và chọn Fanpage.
+- Business Suite lên Cài đặt chính: chưa làm — clone thưa không có module
+  Cài đặt chính của nhánh đích, không đoán API. Lối vào vẫn Cài đặt →
+  Swiftgram → Business Suite.
+- Kiểm chứng: parse Swift 6.2.1 hai file UI OK, preflight OK. Chưa
+  typecheck iOS/Codemagic/iPhone.

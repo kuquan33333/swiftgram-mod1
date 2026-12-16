@@ -14,20 +14,26 @@ extension SGBusinessApp {
         set { zaloRuntime.transports = newValue }
     }
 
-    public func beginZaloQR(name: String, proxyID: String?) async -> (SGZaloConnectionSummary?, String?) {
-        guard let proxyID, let profile = proxyManager.profile(id: proxyID) else {
-            return (nil, "Chọn proxy cho nick trước khi quét QR.")
-        }
-        guard profile.kind == .http || profile.kind == .socks5 else {
-            return (nil, "Nick Zalo cần proxy HTTP hoặc SOCKS5.")
+    public func beginZaloQR(name: String, proxyID: String?, allowsNoProxy: Bool = false) async -> (SGZaloConnectionSummary?, String?) {
+        if let proxyID {
+            guard let profile = proxyManager.profile(id: proxyID) else {
+                return (nil, "Không tìm thấy proxy đã chọn.")
+            }
+            guard profile.kind == .http || profile.kind == .socks5 else {
+                return (nil, "Nick Zalo cần proxy HTTP hoặc SOCKS5.")
+            }
+        } else if !allowsNoProxy {
+            return (nil, "Chọn proxy cho nick, hoặc chọn Không dùng proxy, trước khi quét QR.")
         }
         let key = SGAccountKey(platform: .zalo, localAccountID: UUID().uuidString)
-        do { try proxyManager.assign(profileID: proxyID, to: key) }
-        catch { return (nil, "Không gán được proxy cho nick.") }
+        if let proxyID {
+            do { try proxyManager.assign(profileID: proxyID, to: key) }
+            catch { return (nil, "Không gán được proxy cho nick.") }
+        }
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         coordinator.store.upsertAccount(SGBusinessAccount(
             key: key, displayName: displayName.isEmpty ? "Nick Zalo" : displayName,
-            state: .needsLogin, proxyID: proxyID))
+            state: .needsLogin, proxyID: proxyID, allowsNoProxy: allowsNoProxy && proxyID == nil))
         return await startZaloQR(key: key)
     }
 

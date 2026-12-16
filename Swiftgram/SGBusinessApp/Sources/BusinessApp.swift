@@ -122,6 +122,15 @@ public final class SGBusinessApp: @unchecked Sendable {
         // lại mỗi request để đổi proxy/mật khẩu có hiệu lực ngay và
         // không có đường nào chạy bằng IP thật.
         let urlSessionClient = SGZaloURLSessionClient(configurationProvider: {
+            let record = store.account(for: accountKey)
+            if record?.proxyID == nil, record?.allowsNoProxy == true,
+               proxyManager.profile(for: accountKey) == nil {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 65
+                configuration.timeoutIntervalForResource = 120
+                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+                return configuration
+            }
             guard let profile = proxyManager.profile(for: accountKey),
                   profile.kind == .http || profile.kind == .socks5 else {
                 throw SGProxyError.proxyRequired(account: accountKey)
@@ -150,6 +159,13 @@ public final class SGBusinessApp: @unchecked Sendable {
             if let recordedProxyID = store.account(for: accountKey)?.proxyID,
                proxyManager.profile(for: accountKey)?.id != recordedProxyID {
                 throw SGProxyError.proxyRequired(account: accountKey)
+            }
+            // Chỉ khi người dùng chọn rõ Không dùng proxy mới qua cổng;
+            // proxy đã gắn mà lỗi vẫn chặn ở dưới, không fallback IP thật.
+            if store.account(for: accountKey)?.proxyID == nil,
+               store.account(for: accountKey)?.allowsNoProxy == true,
+               proxyManager.profile(for: accountKey) == nil {
+                return
             }
             guard let profile = proxyManager.profile(for: accountKey),
                   profile.kind == .http || profile.kind == .socks5 else {
@@ -381,6 +397,7 @@ public final class SGBusinessApp: @unchecked Sendable {
             do { try proxyManager.assign(profileID: profileID, to: account) }
             catch { return (nil, "Không gán được proxy cho nick.") }
             record.proxyID = profileID
+            record.allowsNoProxy = false
         } else {
             proxyManager.unassign(account: account)
             record.proxyID = nil
@@ -442,6 +459,7 @@ public final class SGBusinessApp: @unchecked Sendable {
         let record = coordinator.store.account(for: account)
         let assigned = proxyManager.profile(for: account)
         if record?.proxyID != nil && assigned == nil { return false }
+        if record?.proxyID == nil, record?.allowsNoProxy == true, assigned == nil { return true }
         if assigned == nil { return true }
         return proxyManager.canRun(account: account, requiresProxy: true)
     }
@@ -709,9 +727,9 @@ public final class SGBusinessApp: @unchecked Sendable {
                 guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
                 return self.disconnectFanpage()
             },
-            onBeginZaloQR: { [weak self] name, proxyID in
+            onBeginZaloQR: { [weak self] name, proxyID, allowsNoProxy in
                 guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }
-                return await self.beginZaloQR(name: name, proxyID: proxyID)
+                return await self.beginZaloQR(name: name, proxyID: proxyID, allowsNoProxy: allowsNoProxy)
             },
             onPollZaloQR: { [weak self] key in
                 guard let self else { return (nil, "Ứng dụng chưa sẵn sàng.") }

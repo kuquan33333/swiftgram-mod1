@@ -424,22 +424,6 @@ public struct SGFanpageConnectionView: View {
             if let errorMessage {
                 Section { SGErrorBanner(message: errorMessage) }
             }
-            Section("Máy chủ relay") {
-                TextField("Địa chỉ relay https://…", text: $relayURL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                TextField("Meta App ID", text: $appID)
-                    .keyboardType(.numberPad)
-                    .textInputAutocapitalization(.never)
-                SecureField(summary.hasRelayAPIKey ? "Khoá relay đã lưu — nhập để đổi" : "Khoá relay (RELAY_API_KEY)", text: $relayAPIKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                Text("Relay giữ App Secret, nhận webhook Meta và gửi thông báo về máy. Khoá relay bắt buộc từ 32 ký tự, cất trong Keychain; thiếu khoá relay sẽ từ chối mọi yêu cầu của app.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Button("Lưu cấu hình Fanpage") { save() }
-            }
             Section("Kết nối") {
                 Button {
                     connect()
@@ -497,6 +481,27 @@ public struct SGFanpageConnectionView: View {
                     Text("Ngắt kết nối sẽ xoá token Page khỏi Keychain và tạm dừng nick Fanpage. Lịch sử CRM vẫn giữ.")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+            }
+            Section {
+                DisclosureGroup("Cài đặt nâng cao") {
+                    TextField("Địa chỉ relay https://…", text: $relayURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                    TextField("Meta App ID", text: $appID)
+                        .keyboardType(.numberPad)
+                        .textInputAutocapitalization(.never)
+                    SecureField(summary.hasRelayAPIKey ? "Khoá relay đã lưu — nhập để đổi" : "Khoá relay (RELAY_API_KEY)", text: $relayAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                    Text("Relay giữ App Secret, nhận webhook Meta và gửi thông báo về máy. Khoá relay bắt buộc từ 32 ký tự, cất trong Keychain; thiếu khoá relay sẽ từ chối mọi yêu cầu của app.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Button("Lưu cấu hình Fanpage") { save() }
+            
+                    Text("Chỉ quản trị viên mới cần sửa phần này. Người dùng thường chỉ đăng nhập Facebook và chọn Fanpage ở trên.")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
         }

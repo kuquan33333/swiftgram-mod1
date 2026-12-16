@@ -235,7 +235,7 @@ public struct SGBusinessUIActions {
     public var onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))?
     public var onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))?
     public var onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)?
-    public var onBeginZaloQR: ((String, String?) async -> (SGZaloConnectionSummary?, String?))?
+    public var onBeginZaloQR: ((String, String?, Bool) async -> (SGZaloConnectionSummary?, String?))?
     public var onPollZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
     public var onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
     public var onLogoutZalo: ((SGAccountKey) -> String?)?
@@ -263,7 +263,7 @@ public struct SGBusinessUIActions {
         onConnectFanpage: (() async -> (SGFanpageConnectionSummary?, String?))? = nil,
         onSelectFanpagePage: ((String) async -> (SGFanpageConnectionSummary?, String?))? = nil,
         onDisconnectFanpage: (() -> (SGFanpageConnectionSummary?, String?))? = nil,
-        onBeginZaloQR: ((String, String?) async -> (SGZaloConnectionSummary?, String?))? = nil,
+        onBeginZaloQR: ((String, String?, Bool) async -> (SGZaloConnectionSummary?, String?))? = nil,
         onPollZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))? = nil,
         onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))? = nil,
         onLogoutZalo: ((SGAccountKey) -> String?)? = nil,
@@ -330,7 +330,6 @@ struct SGErrorBanner: View {
 
 public struct SGBusinessSuiteHomeView: View {
     @State private var data: SGBusinessHomeData
-    @State private var refreshRevision = 0
     @State private var isRefreshing = false
     @State private var refreshError: String?
     public let actions: SGBusinessUIActions
@@ -348,7 +347,6 @@ public struct SGBusinessSuiteHomeView: View {
         defer { isRefreshing = false }
         if let updated = await onRefreshData() {
             data = updated
-            refreshRevision += 1
             refreshError = nil
         } else {
             refreshError = "Chưa làm mới được dữ liệu. Kiểm tra kết nối rồi kéo xuống thử lại."
@@ -382,13 +380,13 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount, proxies: data.proxies, onAccountEnabledChanged: actions.onAccountEnabledChanged, actions: actions)
+                    SGAccountsView(accounts: data.accounts, sentTodayByAccount: data.sentTodayByAccount, proxies: data.proxies, fanpageConnection: data.fanpageConnection, onAccountEnabledChanged: actions.onAccountEnabledChanged, actions: actions)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.crop.circle.badge.checkmark",
                         color: Color(red: 0, green: 0.41, blue: 1),
-                        title: "Tài khoản Zalo / Facebook",
-                        value: "\(data.externalAccountCount) nick"
+                        title: "Tài khoản",
+                        value: "\(data.accounts.count) nick"
                     )
                 }
                 NavigationLink {
@@ -413,12 +411,26 @@ public struct SGBusinessSuiteHomeView: View {
                 }
             }
 
+            Section("Hiển thị") {
+                Toggle("Hiện tab CRM ở thanh dưới", isOn: Binding(
+                    get: { data.flags.crmBottomTab },
+                    set: { newValue in
+                        guard let onFlagsChanged = actions.onFlagsChanged else {
+                            refreshError = "Chưa nối lưu cấu hình nên lựa chọn chưa được lưu."
+                            return
+                        }
+                        var flags = data.flags
+                        flags.crmBottomTab = newValue
+                        data.flags = flags
+                        onFlagsChanged(flags)
+                        NotificationCenter.default.post(name: .sgCRMTabPreferenceChanged, object: nil)
+                    }
+                ))
+                Text("Mặc định tắt để giữ thanh tab gốc. Bật lên sẽ thêm tab CRM; tắt đi chỉ ẩn tab, dữ liệu CRM vẫn giữ nguyên.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+
             Section("Vận hành") {
-                NavigationLink {
-                    SGFanpageConnectionView(summary: data.fanpageConnection, onSave: actions.onSaveFanpageConnection, onConnect: actions.onConnectFanpage, onSelectPage: actions.onSelectFanpagePage, onDisconnect: actions.onDisconnectFanpage)
-                } label: {
-                    SGMenuRow(systemImage: "f.square.fill", color: Color(red: 0.09, green: 0.47, blue: 0.95), title: "Kết nối Fanpage", value: data.fanpageConnection.state.title)
-                }
                 NavigationLink {
                     SGJobIssuesView(jobs: data.jobIssues, onResolve: actions.onResolveJobIssue)
                 } label: {
@@ -443,7 +455,6 @@ public struct SGBusinessSuiteHomeView: View {
                 }
             }
         }
-        .id(refreshRevision)
         .listStyle(.insetGrouped)
         .refreshable { await refresh() }
         .task { await refresh() }
@@ -556,12 +567,12 @@ public struct SGCRMView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            SGCustomerFormView(customer: nil, accounts: accounts, consentRecords: consentRecords) { customer, consents in
+            SGCustomerFormView(customer: nil, accounts: accounts, consentRecords: consentRecords, onCancel: { showingAdd = false }) { customer, consents in
                 save(customer, consents: consents)
             }
         }
         .sheet(item: $editingCustomer) { item in
-            SGCustomerFormView(customer: item.customer, accounts: accounts, consentRecords: consentRecords) { customer, consents in
+            SGCustomerFormView(customer: item.customer, accounts: accounts, consentRecords: consentRecords, onCancel: { editingCustomer = nil }) { customer, consents in
                 save(customer, consents: consents)
             }
         }
@@ -609,8 +620,10 @@ struct SGCustomerEditItem: Identifiable {
 struct SGCustomerFormView: View {
     let customer: SGCustomer?
     let accounts: [SGBusinessAccount]
+    var onCancel: (() -> Void)?
     let onSave: (SGCustomer, [SGConsentRecord]) -> Void
     @Environment(\.dismiss) private var dismiss
+    private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name: String
     @State private var phone: String
     @State private var tags: String
@@ -624,10 +637,12 @@ struct SGCustomerFormView: View {
     init(
         customer: SGCustomer?, accounts: [SGBusinessAccount] = [],
         consentRecords: [SGConsentRecord] = [],
+        onCancel: (() -> Void)? = nil,
         onSave: @escaping (SGCustomer, [SGConsentRecord]) -> Void
     ) {
         self.customer = customer
         self.accounts = accounts
+        self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: customer?.displayName ?? "")
         _phone = State(initialValue: customer?.phone ?? "")
@@ -700,7 +715,7 @@ struct SGCustomerFormView: View {
         .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Huỷ") { dismiss() }
+                    Button("Huỷ") { close() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu") { save() }
@@ -756,7 +771,7 @@ struct SGCustomerFormView: View {
             }
         }
         onSave(value, consents)
-        dismiss()
+        close()
     }
 }
 
@@ -903,7 +918,7 @@ public struct SGAutomationView: View {
         .navigationTitle("Tự động hoá & AI")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingAddRule) {
-            SGKeywordRuleFormView { rule in
+            SGKeywordRuleFormView(onCancel: { showingAddRule = false }) { rule in
                 guard let onRulesChanged else {
                     aiError = "Chưa nối lưu luật trả lời nên luật chưa được lưu."
                     return
@@ -1008,8 +1023,10 @@ public struct SGAutomationView: View {
 }
 
 struct SGKeywordRuleFormView: View {
+    var onCancel: (() -> Void)?
     let onSave: (SGKeywordRule) -> Void
     @Environment(\.dismiss) private var dismiss
+    private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var keywords = ""
     @State private var reply = ""
     @State private var errorMessage: String?
@@ -1028,7 +1045,7 @@ struct SGKeywordRuleFormView: View {
             .navigationTitle("Thêm luật")
         .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { close() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu") {
                         let words = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -1038,7 +1055,7 @@ struct SGKeywordRuleFormView: View {
                             return
                         }
                         onSave(SGKeywordRule(id: UUID().uuidString, keywords: words, replyTemplate: text))
-                        dismiss()
+                        close()
                     }
                 }
             }
@@ -1055,7 +1072,9 @@ public struct SGAccountsView: View {
     public let sentTodayByAccount: [String: Int]
     public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
     public let proxies: [SGProxySummary]
+    public let fanpageConnection: SGFanpageConnectionSummary
     public var actions: SGBusinessUIActions
+    @State private var addingPlatform: SGPlatform = .zalo
     @State private var errorMessage: String?
     @State private var newZaloName = ""
     @State private var selectedProxyID: String?
@@ -1064,10 +1083,11 @@ public struct SGAccountsView: View {
     @State private var confirmLogout: SGBusinessAccount?
     @State private var confirmDelete: SGBusinessAccount?
 
-    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], proxies: [SGProxySummary] = [], onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil, actions: SGBusinessUIActions = SGBusinessUIActions()) {
+    public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], proxies: [SGProxySummary] = [], fanpageConnection: SGFanpageConnectionSummary = SGFanpageConnectionSummary(), onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil, actions: SGBusinessUIActions = SGBusinessUIActions()) {
         _accounts = State(initialValue: accounts)
         self.sentTodayByAccount = sentTodayByAccount
         self.proxies = proxies
+        self.fanpageConnection = fanpageConnection
         self.onAccountEnabledChanged = onAccountEnabledChanged
         self.actions = actions
     }
@@ -1082,24 +1102,53 @@ public struct SGAccountsView: View {
             if let errorMessage {
                 Section { SGErrorBanner(message: errorMessage) }
             }
+            Section("Thêm tài khoản") {
+                Picker("Nền tảng", selection: $addingPlatform) {
+                    Text("Telegram").tag(SGPlatform.telegram)
+                    Text("Zalo").tag(SGPlatform.zalo)
+                    Text("Fanpage").tag(SGPlatform.facebookPage)
+                }
+                .pickerStyle(.segmented)
+                if addingPlatform == .telegram {
+                    Text("Nick Telegram đang đăng nhập trong app. Đồng bộ nick, danh bạ và tin nhắn Telegram vào CRM ở giai đoạn tiếp theo.")
+                        .font(.subheadline).foregroundColor(.secondary)
+                } else if addingPlatform == .facebookPage {
+                    NavigationLink {
+                        SGFanpageConnectionView(summary: fanpageConnection, onSave: actions.onSaveFanpageConnection, onConnect: actions.onConnectFanpage, onSelectPage: actions.onSelectFanpagePage, onDisconnect: actions.onDisconnectFanpage)
+                    } label: {
+                        SGMenuRow(systemImage: "f.square.fill", color: Color(red: 0.09, green: 0.47, blue: 0.95), title: "Đăng nhập Facebook, chọn Fanpage", value: fanpageConnection.state.title)
+                    }
+                }
+            }
+            if addingPlatform == .zalo {
             Section("Thêm nick Zalo") {
                 TextField("Tên gợi nhớ của nick", text: $newZaloName)
                 Picker("Proxy của nick", selection: $selectedProxyID) {
                     Text("Chọn proxy").tag(String?.none)
+                    Text("Không dùng proxy (IP thật)").tag(String?.some("__none__"))
                     ForEach(proxies.filter { $0.kind != "MTPROTO" }) { proxy in
                         Text(proxy.isHealthy ? proxy.name : "\(proxy.name) (chưa kiểm tra/lỗi)").tag(String?.some(proxy.id))
                     }
                 }
                 Button(isAddingZalo ? "Đang lấy mã QR…" : "Quét QR đăng nhập Zalo") { beginZalo() }
                     .disabled(isAddingZalo)
-                Text("Nick Zalo bắt buộc proxy HTTP/SOCKS5 đang khoẻ; proxy lỗi thì không đăng nhập bằng IP thật.")
+                Text(selectedProxyID == "__none__"
+                    ? "Cảnh báo: nick sẽ chạy bằng IP thật của máy. Nhiều nick cùng IP dễ bị Zalo chú ý/hạn chế hơn."
+                    : "Khuyến nghị dùng proxy HTTP/SOCKS5 đang khoẻ. Proxy đã gắn mà lỗi thì nick dừng, không tự chuyển IP thật.")
                     .font(.caption).foregroundColor(.secondary)
             }
-            Section("Tài khoản") {
-                if accounts.isEmpty {
-                    SGEmptyState(systemImage: "person.crop.circle.badge.plus", title: "Chưa có tài khoản", message: "Kết nối Zalo/Facebook để nick xuất hiện tại đây.")
-                } else {
-                    ForEach(accounts.indices, id: \.self) { index in
+            }
+            if accounts.isEmpty {
+                Section("Tài khoản") {
+                    SGEmptyState(systemImage: "person.crop.circle.badge.plus", title: "Chưa có tài khoản", message: "Thêm nick Telegram, Zalo hoặc Fanpage ở trên để quản lý tại đây.")
+                }
+            }
+            ForEach([SGPlatform.telegram, .zalo, .facebookPage, .facebookPersonal], id: \.self) { platform in
+                let platformAccounts = accounts.filter { $0.key.platform == platform }
+                if !platformAccounts.isEmpty {
+            Section(platformTitle(platform)) {
+                    ForEach(platformAccounts, id: \.key) { account in
+                        let index = accounts.firstIndex(where: { $0.key == account.key }) ?? 0
                         VStack(alignment: .leading, spacing: 8) {
                             SGAccountRow(
                                 account: accounts[index],
@@ -1120,6 +1169,7 @@ public struct SGAccountsView: View {
                             }
                         }
                     }
+            }
                 }
             }
         }
@@ -1153,19 +1203,29 @@ public struct SGAccountsView: View {
         } message: { Text("Nick, phiên đăng nhập và tác vụ đang chờ của nick sẽ bị xoá.") }
     }
 
+    private func platformTitle(_ platform: SGPlatform) -> String {
+        switch platform {
+        case .telegram: return "Telegram"
+        case .zalo: return "Zalo"
+        case .facebookPage: return "Facebook Fanpage"
+        case .facebookPersonal: return "Facebook cá nhân"
+        }
+    }
+
     private func beginZalo() {
         guard let onBeginZaloQR = actions.onBeginZaloQR else {
             errorMessage = "Chưa nối đăng nhập Zalo."
             return
         }
         guard selectedProxyID != nil else {
-            errorMessage = "Chọn proxy khoẻ cho nick trước khi quét QR."
+            errorMessage = "Chọn proxy cho nick, hoặc chọn Không dùng proxy, trước khi quét QR."
             return
         }
         isAddingZalo = true
         errorMessage = nil
         Task {
-            let (summary, error) = await onBeginZaloQR(newZaloName, selectedProxyID)
+            let noProxy = selectedProxyID == "__none__"
+            let (summary, error) = await onBeginZaloQR(newZaloName, noProxy ? nil : selectedProxyID, noProxy)
             isAddingZalo = false
             errorMessage = error
             qrSummary = summary
@@ -1259,10 +1319,10 @@ public struct SGProxyView: View {
             }
         }
         .sheet(isPresented: $showingAdd) {
-            SGProxyFormView(proxy: nil) { save($0) }
+            SGProxyFormView(proxy: nil, onCancel: { showingAdd = false }) { save($0) }
         }
         .sheet(item: $editingProxy) { proxy in
-            SGProxyFormView(proxy: proxy) { save($0) }
+            SGProxyFormView(proxy: proxy, onCancel: { editingProxy = nil }) { save($0) }
         }
         .confirmationDialog(
             "Xoá proxy này?",
@@ -1459,8 +1519,10 @@ public struct SGProxyView: View {
 
 struct SGProxyFormView: View {
     let proxy: SGProxySummary?
+    var onCancel: (() -> Void)?
     let onSave: (SGProxyFormData) -> Void
     @Environment(\.dismiss) private var dismiss
+    private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name: String
     @State private var kind: String
     @State private var host: String
@@ -1470,8 +1532,9 @@ struct SGProxyFormView: View {
     @State private var countryCode: String
     @State private var errorMessage: String?
 
-    init(proxy: SGProxySummary?, onSave: @escaping (SGProxyFormData) -> Void) {
+    init(proxy: SGProxySummary?, onCancel: (() -> Void)? = nil, onSave: @escaping (SGProxyFormData) -> Void) {
         self.proxy = proxy
+        self.onCancel = onCancel
         self.onSave = onSave
         _name = State(initialValue: proxy?.name ?? "")
         _kind = State(initialValue: proxy?.kind ?? "SOCKS5")
@@ -1520,7 +1583,7 @@ struct SGProxyFormView: View {
             .navigationTitle(proxy == nil ? "Thêm proxy" : "Sửa proxy")
         .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { close() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Lưu") { save() } }
             }
         }
@@ -1548,7 +1611,7 @@ struct SGProxyFormView: View {
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             password: password,
             countryCode: countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
-        dismiss()
+        close()
     }
 }
 
@@ -1628,7 +1691,7 @@ public struct SGCampaignsView: View {
         .navigationTitle("Chiến dịch & Báo cáo")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingCreate) {
-            SGCampaignFormView(accountNames: accountNames) { name, account, template in
+            SGCampaignFormView(accountNames: accountNames, onCancel: { showingCreate = false }) { name, account, template in
                 create(name: name, account: account, template: template)
             }
         }
@@ -1661,15 +1724,18 @@ public struct SGCampaignsView: View {
 
 struct SGCampaignFormView: View {
     let accountNames: [String]
+    var onCancel: (() -> Void)?
     let onSave: (String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
+    private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name = ""
     @State private var account: String
     @State private var template = ""
     @State private var errorMessage: String?
 
-    init(accountNames: [String], onSave: @escaping (String, String, String) -> Void) {
+    init(accountNames: [String], onCancel: (() -> Void)? = nil, onSave: @escaping (String, String, String) -> Void) {
         self.accountNames = accountNames
+        self.onCancel = onCancel
         self.onSave = onSave
         _account = State(initialValue: accountNames.first ?? "")
     }
@@ -1700,7 +1766,7 @@ struct SGCampaignFormView: View {
             .navigationTitle("Tạo chiến dịch")
         .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Huỷ") { close() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Tạo") {
                         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1710,7 +1776,7 @@ struct SGCampaignFormView: View {
                             return
                         }
                         onSave(cleanName, account, cleanTemplate)
-                        dismiss()
+                        close()
                     }
                 }
             }

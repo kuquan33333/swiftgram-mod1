@@ -11,6 +11,8 @@ public struct SGFeatureFlags: Codable, Sendable, Equatable {
     public var zalo: Bool
     public var facebookPage: Bool
     public var facebookPersonalExperiment: Bool
+    /// Hiện tab CRM ở thanh dưới. Mặc định tắt, giữ tab gốc.
+    public var crmBottomTab: Bool
 
     public init(
         killSwitch: Bool = false,
@@ -21,7 +23,8 @@ public struct SGFeatureFlags: Codable, Sendable, Equatable {
         campaigns: Bool = false,
         zalo: Bool = false,
         facebookPage: Bool = false,
-        facebookPersonalExperiment: Bool = false
+        facebookPersonalExperiment: Bool = false,
+        crmBottomTab: Bool = false
     ) {
         self.killSwitch = killSwitch
         self.unifiedInbox = unifiedInbox
@@ -32,6 +35,25 @@ public struct SGFeatureFlags: Codable, Sendable, Equatable {
         self.zalo = zalo
         self.facebookPage = facebookPage
         self.facebookPersonalExperiment = facebookPersonalExperiment
+        self.crmBottomTab = crmBottomTab
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case killSwitch, unifiedInbox, crm, automation, aiAutoReply, campaigns, zalo, facebookPage, facebookPersonalExperiment, crmBottomTab
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        killSwitch = try c.decodeIfPresent(Bool.self, forKey: .killSwitch) ?? false
+        unifiedInbox = try c.decodeIfPresent(Bool.self, forKey: .unifiedInbox) ?? true
+        crm = try c.decodeIfPresent(Bool.self, forKey: .crm) ?? true
+        automation = try c.decodeIfPresent(Bool.self, forKey: .automation) ?? false
+        aiAutoReply = try c.decodeIfPresent(Bool.self, forKey: .aiAutoReply) ?? false
+        campaigns = try c.decodeIfPresent(Bool.self, forKey: .campaigns) ?? false
+        zalo = try c.decodeIfPresent(Bool.self, forKey: .zalo) ?? false
+        facebookPage = try c.decodeIfPresent(Bool.self, forKey: .facebookPage) ?? false
+        facebookPersonalExperiment = try c.decodeIfPresent(Bool.self, forKey: .facebookPersonalExperiment) ?? false
+        crmBottomTab = try c.decodeIfPresent(Bool.self, forKey: .crmBottomTab) ?? false
     }
 
     public func platformEnabled(_ platform: SGPlatform) -> Bool {
@@ -218,5 +240,17 @@ public struct SGWorkingHours: Codable, Sendable, Equatable {
             return minuteOfDay >= startMinute && minuteOfDay < endMinute
         }
         return minuteOfDay >= startMinute || minuteOfDay < endMinute
+    }
+}
+
+/// Mô tả tab CRM tuỳ chọn ở thanh dưới. Tầng TelegramUI chỉ gắn khi
+/// `shouldShow` đúng; tắt chỉ ẩn tab, không xoá dữ liệu CRM.
+public struct SGCRMTabDescriptor: Equatable, Sendable {
+    public let title = "CRM"
+    public let systemImage = "person.2.fill"
+    public let badge: Int
+    public init(followUpCount: Int) { badge = max(0, followUpCount) }
+    public static func shouldShow(flags: SGFeatureFlags) -> Bool {
+        flags.crmBottomTab && flags.crm && !flags.killSwitch
     }
 }
