@@ -412,4 +412,96 @@ extension SGBusinessApp {
         }
         return summary
     }
+
+    // MARK: - Sao lưu mã hoá v2 (đơn/lịch/catalog/VietQR)
+
+    /// Bản sao lưu đầy đủ hiện tại. Không chứa token/cookie/API key/
+    /// mật khẩu proxy; tài khoản VietQR chỉ là thông tin in trên mã QR.
+    public func makeBusinessBackup() -> SGBusinessBackup {
+        let bank = loadBankAccountConfig()
+        return SGBusinessBackup(
+            exportedAt: Date(),
+            accounts: coordinator.store.allAccounts(),
+            customers: coordinator.store.allCustomers(),
+            flags: coordinator.flags,
+            orders: sqliteStore.allOrders(),
+            appointments: sqliteStore.allAppointments(),
+            catalog: Self.backupCatalog(loadShopCatalog()),
+            bankAccount: bank.isConfigured ? bank : nil)
+    }
+
+    /// Khôi phục theo luật gộp an toàn của Core: dữ liệu hiện tại thắng
+    /// khi trùng mã (đơn đã thu tiền/tài khoản nhận tiền không bị bản
+    /// cũ ghi đè), backup bổ sung phần máy chưa có. Không trừ tồn kho
+    /// lại cho đơn khôi phục (stockApplied giữ nguyên từ backup).
+    public func restoreBusinessBackup(_ backup: SGBusinessBackup) -> String? {
+        let merged = backup.mergedSafely(
+            currentAccounts: coordinator.store.allAccounts(),
+            currentCustomers: coordinator.store.allCustomers(),
+            currentFlags: coordinator.flags,
+            currentOrders: sqliteStore.allOrders(),
+            currentAppointments: sqliteStore.allAppointments(),
+            currentCatalog: Self.backupCatalog(loadShopCatalog()),
+            currentBankAccount: loadBankAccountConfig())
+        for account in merged.accounts { coordinator.store.upsertAccount(account) }
+        for customer in merged.customers { coordinator.store.upsertCustomer(customer) }
+        var failedWrites = 0
+        for order in merged.orders where !sqliteStore.upsertOrder(order) {
+            failedWrites += 1
+        }
+        for appointment in merged.appointments
+        where !sqliteStore.upsertAppointment(appointment) {
+            failedWrites += 1
+        }
+        let catalog = Self.shopCatalog(merged.catalog)
+        saveShopCatalog(catalog)
+        if !sqliteStore.syncCatalogProducts(Self.productRecords(catalog)) {
+            failedWrites += 1
+        }
+        if let bank = merged.bankAccount, bank.isConfigured,
+           bank != loadBankAccountConfig() {
+            sqliteStore.setSafetyValue(bank, forKey: Self.bankAccountKey)
+            if loadBankAccountConfig() != bank { failedWrites += 1 }
+        }
+        flags = merged.flags
+        persist()
+        // Lịch khôi phục còn hạn phải có nhắc trên máy như lịch tạo tay.
+        rescheduleAppointmentReminders()
+        guard failedWrites == 0 else {
+            return "Khôi phục chưa trọn vẹn: \(failedWrites) mục chưa lưu được. Kiểm tra lại đơn/lịch/catalog rồi thử khôi phục lại."
+        }
+        return nil
+    }
+
+    private static func backupCatalog(_ catalog: SGShopCatalog) -> SGBackupCatalog {
+        SGBackupCatalog(
+            products: catalog.products.map {
+                SGBackupProduct(
+                    id: $0.id, name: $0.name, priceVND: $0.priceVND,
+                    stock: $0.stock, variants: $0.variants, keywords: $0.keywords)
+            },
+            knowledge: catalog.knowledge.map {
+                SGBackupKnowledgeItem(
+                    id: $0.id, title: $0.title, content: $0.content,
+                    keywords: $0.keywords)
+            },
+            knownFeesVND: catalog.knownFeesVND,
+            knownDiscountPercents: catalog.knownDiscountPercents)
+    }
+
+    private static func shopCatalog(_ backup: SGBackupCatalog) -> SGShopCatalog {
+        SGShopCatalog(
+            products: backup.products.map {
+                SGProduct(
+                    id: $0.id, name: $0.name, priceVND: $0.priceVND,
+                    stock: $0.stock, variants: $0.variants, keywords: $0.keywords)
+            },
+            knowledge: backup.knowledge.map {
+                SGKnowledgeItem(
+                    id: $0.id, title: $0.title, content: $0.content,
+                    keywords: $0.keywords)
+            },
+            knownFeesVND: backup.knownFeesVND,
+            knownDiscountPercents: backup.knownDiscountPercents)
+    }
 }

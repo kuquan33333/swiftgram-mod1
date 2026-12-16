@@ -39,6 +39,7 @@ SYSTEM_MODULES = {
     "CryptoKit", "Network", "Darwin", "Dispatch", "Observation", "os",
     "CoreGraphics", "CoreImage", "CoreLocation", "MapKit", "StoreKit", "AuthenticationServices",
     "UniformTypeIdentifiers", "QuickLook", "SafariServices", "Intents",
+    "LocalAuthentication", "LocalAuthentication",
     "WidgetKit", "ActivityKit", "SwiftData", "CoreData", "BackgroundTasks",
 }
 
@@ -280,6 +281,30 @@ def check(root):
         except Exception as exc:
             errors.append(f"versions.json không parse được JSON: {exc}")
 
+    # 9b) Overlay TelegramUI/PeerInfoScreen (docs 20): file Muse gắn vào
+    # module gốc phải có dep Business tương ứng trong BUILD overlay,
+    # nếu không build Bazel chết ở import. Chỉ kiểm khi overlay có mặt.
+    overlay_pairs = [
+        ("submodules/TelegramUI/Sources/SGBusinessIntegration.swift",
+         "submodules/TelegramUI/BUILD"),
+        ("submodules/TelegramUI/Sources/TelegramRootController.swift",
+         "submodules/TelegramUI/BUILD"),
+        ("Swiftgram/SGPeerInfoRows/Sources/SGPeerInfoRows.swift",
+         "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD"),
+    ]
+    for src_rel, build_rel in overlay_pairs:
+        src, build = root / src_rel, root / build_rel
+        if not src.exists():
+            continue
+        if not build.exists():
+            errors.append(f"{src_rel} có trong staging nhưng thiếu overlay {build_rel} "
+                          f"để khai dep Business (build sẽ chết ở import)")
+            continue
+        build_deps, _, _ = parse_build(build.read_text(errors="ignore"))
+        for imp in sorted(set(import_re.findall(src.read_text(errors="ignore")))):
+            if imp.startswith("SG") and imp not in build_deps:
+                errors.append(f"{src_rel} import {imp} nhưng {build_rel} không khai dep {imp}")
+
     total_files = sum(len(m["files"]) for m in modules.values())
     return errors, warnings, infos, total_files, min_ios
 
@@ -462,6 +487,8 @@ def self_test(root):
             dst = pathlib.Path(tmp) / f"case{idx}"
             (dst / "scripts").mkdir(parents=True)
             shutil.copytree(root / "Swiftgram", dst / "Swiftgram")
+            if (root / "submodules").exists():
+                shutil.copytree(root / "submodules", dst / "submodules")
             shutil.copy2(root / "codemagic.yaml", dst / "codemagic.yaml")
             if (root / "scripts/slim-ipa.py").exists():
                 shutil.copy2(root / "scripts/slim-ipa.py", dst / "scripts/slim-ipa.py")

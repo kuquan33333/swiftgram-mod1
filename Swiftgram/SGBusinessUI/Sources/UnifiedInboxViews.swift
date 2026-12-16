@@ -329,7 +329,11 @@ public struct SGConversationAvatar: View {
         return nil
     }
     private var remoteURL: URL? {
-        guard let key = avatarCacheKey, let url = URL(string: key), url.scheme == "https" else { return nil }
+        // Tầng app đã cấp provider cache có trần dung lượng thì không
+        // tải thẳng bằng AsyncImage/URLCache không trần nữa: ảnh trượt
+        // cache hiện chữ cái đầu, provider tải nền và cất vào cache.
+        guard imageProvider == nil,
+              let key = avatarCacheKey, let url = URL(string: key), url.scheme == "https" else { return nil }
         return url
     }
 

@@ -14,6 +14,28 @@ extension SGBusinessApp {
         set { zaloRuntime.transports = newValue }
     }
 
+    func zaloClient(for key: SGAccountKey) -> SGZaloWebClient? { zaloClients[key] }
+    func zaloTransport(for key: SGAccountKey) -> SGZaloWebTransport? { zaloTransports[key] }
+
+    /// Danh bạ/kết bạn/typing/seen của nick Zalo đang hoạt động.
+    /// Nick chưa đăng nhập/bị dừng thì nil để tầng trên báo rõ, không
+    /// tự mở phiên mạng ngoài cổng proxy của nick.
+    public func zaloSocialTransport(for key: SGAccountKey) -> SGZaloSocialTransport? {
+        guard key.platform == .zalo,
+              coordinator.store.account(for: key)?.state == .active,
+              let transport = zaloTransport(for: key) else { return nil }
+        return transport.socialTransport()
+    }
+
+    /// Gửi media (ảnh/video/file/GIF) của nick Zalo đang hoạt động,
+    /// cùng cổng proxy/cookie jar với gửi text.
+    public func zaloMediaTransport(for key: SGAccountKey) -> SGZaloMediaTransport? {
+        guard key.platform == .zalo,
+              coordinator.store.account(for: key)?.state == .active,
+              let transport = zaloTransport(for: key) else { return nil }
+        return transport.mediaTransport()
+    }
+
     public func beginZaloQR(name: String, proxyID: String?, allowsNoProxy: Bool = false) async -> (SGZaloConnectionSummary?, String?) {
         if let proxyID {
             guard let profile = proxyManager.profile(id: proxyID) else {
@@ -90,6 +112,13 @@ extension SGBusinessApp {
         _ = logoutZalo(key: key)
         proxyManager.unassign(account: key)
         coordinator.store.deleteAccount(key)
+        // Lịch sử chat + trần/báo cáo mời của nick không sống lại sau xoá.
+        sqliteStore.removeSafetyValues(
+            withPrefix: "chat-history.v1.\(key.platform.rawValue).\(key.localAccountID).")
+        sqliteStore.removeSafetyValues(
+            withPrefix: "group-invited.\(key.platform.rawValue).\(key.localAccountID).")
+        sqliteStore.removeSafetyValues(
+            withPrefix: "group-invite-log.v1.\(key.platform.rawValue).\(key.localAccountID)")
         return nil
     }
 
@@ -147,6 +176,12 @@ extension SGBusinessApp {
         let customer = upsertZaloCustomer(key: key, raw: raw)
         summary.customerID = customer?.id
         applyInboxUpsert(summary)
+        let incoming = Self.chatContent(fromIncomingText: raw.text)
+        recordChatMessage(
+            conversation: summary.key, messageID: raw.messageID,
+            text: incoming.text, isOutgoing: raw.isFromSelf,
+            senderName: raw.senderName.isEmpty ? nil : raw.senderName,
+            sentAt: raw.timestamp, kind: incoming.kind)
         let event = normalized.event
         let consent = loadConsentRecords()
         Task { [weak self] in

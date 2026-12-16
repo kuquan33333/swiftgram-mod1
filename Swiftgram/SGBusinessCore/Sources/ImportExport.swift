@@ -23,29 +23,54 @@ public enum SGImportExport {
         let delimiter: Character = (!firstLine.contains(",") && firstLine.contains(";")) ? ";" : ","
         let records = splitCSVRecords(cleaned, delimiter: delimiter)
             .filter { !$0.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
-        guard let header = records.first else { return result }
-        let columns = header.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
-        let nameIndex = columns.firstIndex(where: { ["name", "ten", "tên", "displayname", "display_name"].contains($0) }) ?? 0
-        let phoneIndex = columns.firstIndex(where: { ["phone", "sdt", "sđt", "số điện thoại", "phone_number", "mobile"].contains($0) })
-        let tagIndex = columns.firstIndex(where: { ["tag", "tags", "nhãn", "nhan"].contains($0) })
+        return parseRows(records)
+    }
+
+    /// Nhập khách từ bảng dòng/cột (CSV đã tách, XLSX). Dòng đầu là
+    /// tiêu đề khi có ô khớp tên cột quen thuộc; không có tiêu đề thì
+    /// hiểu cột 1 = tên, cột 2 = số điện thoại, cột 3 = nhãn.
+    static func parseRows(
+        _ records: [[String]],
+        phoneFixup: (String) -> String = { $0 }
+    ) -> ImportResult {
+        var result = ImportResult(customers: [], errors: [])
+        guard let first = records.first else { return result }
+        let nameHeaders = ["name", "ten", "tên", "họ tên", "ho ten", "khách hàng",
+                           "khach hang", "displayname", "display_name"]
+        let phoneHeaders = ["phone", "sdt", "sđt", "số điện thoại", "so dien thoai",
+                            "điện thoại", "dien thoai", "phone_number", "mobile", "di động"]
+        let tagHeaders = ["tag", "tags", "nhãn", "nhan"]
+        let columns = first.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }
+        let hasHeader = columns.contains {
+            nameHeaders.contains($0) || phoneHeaders.contains($0) || tagHeaders.contains($0)
+        }
+        let nameIndex = hasHeader
+            ? (columns.firstIndex(where: { nameHeaders.contains($0) }) ?? 0) : 0
+        let phoneIndex = hasHeader
+            ? columns.firstIndex(where: { phoneHeaders.contains($0) }) : 1
+        let tagIndex = hasHeader
+            ? columns.firstIndex(where: { tagHeaders.contains($0) }) : 2
+        let dataRows = hasHeader ? Array(records.dropFirst()) : records
+        let firstDataLine = hasHeader ? 2 : 1
         var seenPhones = Set<String>()
-        for (offset, fields) in records.dropFirst().enumerated() {
+        for (offset, fields) in dataRows.enumerated() {
+            let line = offset + firstDataLine
             guard fields.indices.contains(nameIndex) else {
-                result.errors.append("Dòng \(offset + 2): thiếu cột tên")
+                result.errors.append("Dòng \(line): thiếu cột tên")
                 continue
             }
             let name = unescapeFormula(fields[nameIndex].trimmingCharacters(in: .whitespaces))
             if name.isEmpty {
-                result.errors.append("Dòng \(offset + 2): tên trống")
+                result.errors.append("Dòng \(line): tên trống")
                 continue
             }
             var phone: String?
             if let phoneIndex, fields.indices.contains(phoneIndex) {
-                let raw = fields[phoneIndex].trimmingCharacters(in: .whitespaces)
+                let raw = phoneFixup(fields[phoneIndex].trimmingCharacters(in: .whitespaces))
                 if !raw.isEmpty {
                     let normalized = normalizePhone(raw)
                     if seenPhones.contains(normalized) {
-                        result.errors.append("Dòng \(offset + 2): trùng số điện thoại")
+                        result.errors.append("Dòng \(line): trùng số điện thoại")
                         continue
                     }
                     seenPhones.insert(normalized)
@@ -213,7 +238,10 @@ public enum SGImportExport {
                 index += 1
                 continue
             }
-            if char == "\r" || char == "\n" {
+            // Swift gộp CRLF thành một Character "\r\n" duy nhất nên
+            // phải xét cả dạng đó, nếu không CSV Excel Windows (CRLF)
+            // bị hiểu là một dòng duy nhất.
+            if char == "\r" || char == "\n" || char == "\r\n" {
                 record.append(field)
                 records.append(record)
                 record = []
@@ -250,20 +278,127 @@ public enum SGImportExport {
     }
 }
 
-/// Sao lưu Business Suite dạng JSON có phiên bản. Không chứa bí mật.
+/// Catalog trong sao lưu. Định nghĩa ở Core (không phụ thuộc module AI)
+/// với đúng các trường của SGShopCatalog; tầng app chuyển đổi hai chiều.
+public struct SGBackupProduct: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var priceVND: Int
+    public var stock: Int?
+    public var variants: [String]
+    public var keywords: [String]
+
+    public init(id: String, name: String, priceVND: Int, stock: Int? = nil,
+                variants: [String] = [], keywords: [String] = []) {
+        self.id = id
+        self.name = name
+        self.priceVND = max(0, priceVND)
+        self.stock = stock.map { max(0, $0) }
+        self.variants = variants
+        self.keywords = keywords
+    }
+}
+
+public struct SGBackupKnowledgeItem: Codable, Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var content: String
+    public var keywords: [String]
+
+    public init(id: String, title: String, content: String, keywords: [String] = []) {
+        self.id = id
+        self.title = title
+        self.content = content
+        self.keywords = keywords
+    }
+}
+
+public struct SGBackupCatalog: Codable, Sendable, Equatable {
+    public var products: [SGBackupProduct]
+    public var knowledge: [SGBackupKnowledgeItem]
+    public var knownFeesVND: [Int]
+    public var knownDiscountPercents: [Double]
+
+    public init(products: [SGBackupProduct] = [],
+                knowledge: [SGBackupKnowledgeItem] = [],
+                knownFeesVND: [Int] = [],
+                knownDiscountPercents: [Double] = []) {
+        self.products = products
+        self.knowledge = knowledge
+        self.knownFeesVND = knownFeesVND
+        self.knownDiscountPercents = knownDiscountPercents
+    }
+
+    public var isEmpty: Bool {
+        products.isEmpty && knowledge.isEmpty
+            && knownFeesVND.isEmpty && knownDiscountPercents.isEmpty
+    }
+}
+
+/// Sao lưu Business Suite dạng JSON có phiên bản. Không chứa bí mật
+/// (token/cookie/API key/mật khẩu proxy không bao giờ vào đây).
+/// v1: tài khoản/khách/cờ. v2 thêm đơn hàng, lịch hẹn, catalog AI và
+/// tài khoản nhận VietQR; file v1 cũ vẫn khôi phục được.
 public struct SGBusinessBackup: Codable, Sendable {
     public var version: Int
     public var exportedAt: Date
     public var accounts: [SGBusinessAccount]
     public var customers: [SGCustomer]
     public var flags: SGFeatureFlags
+    public var orders: [SGOrder]
+    public var appointments: [SGAppointment]
+    public var catalog: SGBackupCatalog
+    /// Chỉ thông tin in trên mã QR (BIN/số TK/tên), không phải bí mật.
+    public var bankAccount: SGBankAccountConfig?
 
-    public init(version: Int = 1, exportedAt: Date, accounts: [SGBusinessAccount], customers: [SGCustomer], flags: SGFeatureFlags) {
+    public init(version: Int = 2, exportedAt: Date, accounts: [SGBusinessAccount],
+                customers: [SGCustomer], flags: SGFeatureFlags,
+                orders: [SGOrder] = [], appointments: [SGAppointment] = [],
+                catalog: SGBackupCatalog = SGBackupCatalog(),
+                bankAccount: SGBankAccountConfig? = nil) {
         self.version = version
         self.exportedAt = exportedAt
         self.accounts = accounts
         self.customers = customers
         self.flags = flags
+        self.orders = orders
+        self.appointments = appointments
+        self.catalog = catalog
+        self.bankAccount = bankAccount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, exportedAt, accounts, customers, flags
+        case orders, appointments, catalog, bankAccount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        exportedAt = try container.decode(Date.self, forKey: .exportedAt)
+        accounts = try container.decode([SGBusinessAccount].self, forKey: .accounts)
+        customers = try container.decode([SGCustomer].self, forKey: .customers)
+        flags = try container.decode(SGFeatureFlags.self, forKey: .flags)
+        orders = try container.decodeIfPresent([SGOrder].self, forKey: .orders) ?? []
+        appointments = try container.decodeIfPresent(
+            [SGAppointment].self, forKey: .appointments) ?? []
+        catalog = try container.decodeIfPresent(
+            SGBackupCatalog.self, forKey: .catalog) ?? SGBackupCatalog()
+        bankAccount = try container.decodeIfPresent(
+            SGBankAccountConfig.self, forKey: .bankAccount)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(exportedAt, forKey: .exportedAt)
+        try container.encode(accounts, forKey: .accounts)
+        try container.encode(customers, forKey: .customers)
+        try container.encode(flags, forKey: .flags)
+        try container.encode(orders, forKey: .orders)
+        try container.encode(appointments, forKey: .appointments)
+        try container.encode(catalog, forKey: .catalog)
+        try container.encodeIfPresent(bankAccount, forKey: .bankAccount)
     }
 
     public func encoded() throws -> Data {
@@ -277,7 +412,7 @@ public struct SGBusinessBackup: Codable, Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(SGBusinessBackup.self, from: data)
-        guard backup.version == 1 else {
+        guard (1...2).contains(backup.version) else {
             throw NSError(domain: "SGBusinessBackup", code: 1, userInfo: [NSLocalizedDescriptionKey: "Phiên bản sao lưu không hỗ trợ"])
         }
         return backup
@@ -290,10 +425,19 @@ extension SGBusinessBackup {
     /// đang bật không bị tắt bởi backup, automation/AI/campaign chỉ giữ
     /// khi cả hai phía đều bật. Tài khoản đang bị hạn chế/proxy lỗi/
     /// cần đăng nhập không bị backup nâng lại thành active.
+    /// Đơn/lịch/catalog/VietQR gộp theo hướng dữ liệu hiện tại thắng
+    /// khi trùng mã: backup chỉ bổ sung phần máy này chưa có, không
+    /// hạ trạng thái đơn đã thu tiền, không đổi tài khoản nhận tiền
+    /// đang dùng, không trừ tồn kho lại. Đơn/lịch của khách không có
+    /// trong backup lẫn dữ liệu hiện tại bị bỏ (không tạo mồ côi).
     public func mergedSafely(
         currentAccounts: [SGBusinessAccount],
         currentCustomers: [SGCustomer],
-        currentFlags: SGFeatureFlags
+        currentFlags: SGFeatureFlags,
+        currentOrders: [SGOrder] = [],
+        currentAppointments: [SGAppointment] = [],
+        currentCatalog: SGBackupCatalog = SGBackupCatalog(),
+        currentBankAccount: SGBankAccountConfig? = nil
     ) -> SGBusinessBackup {
         // Khách trùng ID trong backup: gộp theo hướng an toàn nhất
         // (opt-out thắng), nếu không bản ghi sau ghi đè làm sống lại
@@ -358,9 +502,83 @@ extension SGBusinessBackup {
         mergedFlags.facebookPersonalExperiment =
             currentFlags.facebookPersonalExperiment && flags.facebookPersonalExperiment
         mergedFlags.crmBottomTab = currentFlags.crmBottomTab && flags.crmBottomTab
+
+        let knownCustomerIDs = Set(mergedCustomers.map(\.id))
+            .union(currentCustomers.map(\.id))
+        // Đơn trùng mã trong backup: bản đã thu tiền/mới hơn thắng để
+        // không mất doanh thu; trùng với máy này thì bản hiện tại thắng.
+        var backupOrdersByID: [UUID: SGOrder] = [:]
+        for order in orders where knownCustomerIDs.contains(order.customerID) {
+            if let existing = backupOrdersByID[order.id] {
+                let existingRank = (existing.state.countsAsRevenue ? 1 : 0)
+                let orderRank = (order.state.countsAsRevenue ? 1 : 0)
+                if orderRank > existingRank
+                    || (orderRank == existingRank && order.updatedAt > existing.updatedAt) {
+                    backupOrdersByID[order.id] = order
+                }
+            } else {
+                backupOrdersByID[order.id] = order
+            }
+        }
+        let currentOrderIDs = Set(currentOrders.map(\.id))
+        let mergedOrders = currentOrders + backupOrdersByID.values
+            .filter { !currentOrderIDs.contains($0.id) }
+            .sorted { $0.createdAt < $1.createdAt }
+
+        var backupAppointmentsByID: [UUID: SGAppointment] = [:]
+        for appointment in appointments
+        where knownCustomerIDs.contains(appointment.customerID) {
+            if let existing = backupAppointmentsByID[appointment.id] {
+                // Đã xong thắng chưa xong; còn lại bản mới hơn thắng.
+                if (appointment.isDone && !existing.isDone)
+                    || (appointment.isDone == existing.isDone
+                        && appointment.updatedAt > existing.updatedAt) {
+                    backupAppointmentsByID[appointment.id] = appointment
+                }
+            } else {
+                backupAppointmentsByID[appointment.id] = appointment
+            }
+        }
+        let currentAppointmentIDs = Set(currentAppointments.map(\.id))
+        let mergedAppointments = currentAppointments + backupAppointmentsByID.values
+            .filter { !currentAppointmentIDs.contains($0.id) }
+            .sorted { $0.dueAt < $1.dueAt }
+
+        var mergedCatalog = currentCatalog
+        let currentProductIDs = Set(currentCatalog.products.map(\.id))
+        var seenProductIDs = currentProductIDs
+        for product in catalog.products
+        where !product.id.isEmpty && seenProductIDs.insert(product.id).inserted {
+            mergedCatalog.products.append(product)
+        }
+        var seenKnowledgeIDs = Set(currentCatalog.knowledge.map(\.id))
+        for item in catalog.knowledge
+        where !item.id.isEmpty && seenKnowledgeIDs.insert(item.id).inserted {
+            mergedCatalog.knowledge.append(item)
+        }
+        mergedCatalog.knownFeesVND = Array(Set(
+            currentCatalog.knownFeesVND + catalog.knownFeesVND)).sorted()
+        mergedCatalog.knownDiscountPercents = Array(Set(
+            (currentCatalog.knownDiscountPercents + catalog.knownDiscountPercents)
+                .filter { $0.isFinite && (0...100).contains($0) })).sorted()
+
+        // Tài khoản nhận tiền đang dùng không bị backup đổi lặng lẽ
+        // (tiền khách chuyển nhầm tài khoản); máy chưa cấu hình mới lấy
+        // từ backup và chỉ khi cấu hình đó hợp lệ.
+        let mergedBankAccount: SGBankAccountConfig?
+        if let currentBankAccount, currentBankAccount.isConfigured {
+            mergedBankAccount = currentBankAccount
+        } else if let bankAccount, bankAccount.isConfigured {
+            mergedBankAccount = bankAccount
+        } else {
+            mergedBankAccount = currentBankAccount
+        }
+
         return SGBusinessBackup(
-            version: version, exportedAt: exportedAt,
+            version: 2, exportedAt: exportedAt,
             accounts: mergedAccounts, customers: mergedCustomers,
-            flags: mergedFlags)
+            flags: mergedFlags, orders: mergedOrders,
+            appointments: mergedAppointments, catalog: mergedCatalog,
+            bankAccount: mergedBankAccount)
     }
 }

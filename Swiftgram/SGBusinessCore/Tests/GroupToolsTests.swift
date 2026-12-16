@@ -120,6 +120,7 @@ final class GroupToolsTests: XCTestCase {
             spacingSeconds: 5, sleep: { await sleeps.record($0) }, isCancelled: { false })
         XCTAssertEqual(report.invitedMemberIDs, ["1", "2", "3"])
         XCTAssertNil(report.stoppedReason)
+        XCTAssertEqual(report.targetGroupID, "g1")
         XCTAssertEqual(transport.invited, ["1", "2", "3"])
         let recorded = await sleeps.values
         XCTAssertEqual(recorded, [5, 5])

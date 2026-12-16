@@ -3,11 +3,23 @@
 //   FB_APP_ID, FB_APP_SECRET, FB_VERIFY_TOKEN,
 //   APNS_TEAM_ID, APNS_KEY_ID, APNS_KEY_P8 (nội dung .p8),
 //   RELAY_API_KEY (BẮT BUỘC >=32 ký tự, app gửi header X-Relay-Key; thiếu là fail-closed)
+// Tuỳ chọn: OAUTH_REDIRECT_URIS (danh sách redirect_uri chính xác, cách nhau
+//   dấu phẩy — chỉ khi callback công khai khác host của request exchange;
+//   mặc định allowlist suy ra từ chính URL exchange của relay).
 // Bindings: KV EVENTS (hàng đợi sự kiện + dedupe), KV DEVICES (thiết bị APNs)
+// Thiếu binding KV cần thiết là fail-closed 503, không báo thành công giả.
 
 const MAX_BODY = 256 * 1024;
 const EVENT_TTL = 7 * 24 * 3600;
 const DEDUPE_TTL = 3 * 24 * 3600;
+const POLL_DEFAULT_LIMIT = 100;
+const POLL_MAX_LIMIT = 100;
+// APNs provider token sống 1 giờ; Apple yêu cầu không cấp mới quá 1 lần/20
+// phút. Cache 45 phút: tái dùng trong isolate, vẫn còn biên an toàn 15 phút.
+const APNS_JWT_TTL_MS = 45 * 60 * 1000;
+// Push chờ thiết bị offline tối đa 24 giờ; quá hạn APNs bỏ push nhưng sự
+// kiện vẫn nằm trong hàng đợi KV 7 ngày để app poll.
+const APNS_EXPIRATION_SECONDS = 24 * 3600;
 
 // ---------- Tiện ích thuần (test được) ----------
 
@@ -59,6 +71,39 @@ export function oauthCallbackRedirect(params) {
     if (value) target.searchParams.set(name, value.slice(0, 1024));
   }
   return target.toString();
+}
+
+// Allowlist redirect_uri cho /facebook/oauth/exchange: app dựng redirect_uri
+// = <relay base>/facebook/oauth/callback (SGFanpageRelayConfig.redirectURI)
+// và gọi exchange tại <relay base>/facebook/oauth/exchange, nên callback hợp
+// lệ suy ra trực tiếp từ URL request exchange (đúng cả khi relay base có
+// tiền tố đường dẫn). Không nhận redirect_uri tuỳ ý từ client: code OAuth
+// chỉ được đổi với đúng callback của relay này. Trường hợp callback công
+// khai khác host request (custom domain đứng trước workers.dev...) khai thêm
+// OAUTH_REDIRECT_URIS — vẫn chỉ nhận khớp chính xác từng chuỗi đã khai.
+export function expectedOAuthRedirectURI(requestURL) {
+  const url = new URL(requestURL);
+  if (!url.pathname.endsWith("/facebook/oauth/exchange")) return null;
+  url.pathname = url.pathname.slice(0, -"/exchange".length) + "/callback";
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+function isWellFormedCallbackURI(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password &&
+      !url.search && !url.hash && url.pathname.endsWith("/facebook/oauth/callback");
+  } catch { return false; }
+}
+
+export function isAllowedOAuthRedirectURI(redirectURI, requestURL, env) {
+  if (typeof redirectURI !== "string" || !isWellFormedCallbackURI(redirectURI)) return false;
+  if (redirectURI === expectedOAuthRedirectURI(requestURL)) return true;
+  const extra = typeof env?.OAUTH_REDIRECT_URIS === "string"
+    ? env.OAUTH_REDIRECT_URIS.split(/[,\s]+/).filter(Boolean) : [];
+  return extra.some((entry) => isWellFormedCallbackURI(entry) && entry === redirectURI);
 }
 
 export function parseEvents(payload) {
@@ -144,6 +189,8 @@ export function apnsPayload(event) {
       },
       sound: "default",
       "mutable-content": 1,
+      // Gom thông báo cùng một hội thoại trên iOS.
+      "thread-id": `fb:${event.page_id}:${event.sender_psid}`.slice(0, 64),
     },
     sg_type: "facebook_message",
     page_id: event.page_id,
@@ -161,39 +208,100 @@ function b64url(bytes) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-async function apnsJWT(env) {
-  const pem = (env.APNS_KEY_P8 || "").replace(/-----[^-]+-----/g, "").replace(/\s/g, "");
-  if (!pem || !env.APNS_TEAM_ID || !env.APNS_KEY_ID) return null;
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Cache provider token trong isolate: ký lại mỗi push vừa tốn CPU vừa dễ
+// chạm giới hạn cấp token của Apple (429 TooManyProviderTokenUpdates).
+// Khoá cache theo fingerprint của team/key/.p8 để xoay key là token cũ bị
+// bỏ ngay; promise dùng chung để các push đồng thời chỉ ký một lần.
+let apnsJWTCache = null; // { fingerprint, issuedAtMs, promise }
+export function _resetAPNsJWTCache() { apnsJWTCache = null; }
+function invalidateAPNsJWT(jwt) {
+  if (apnsJWTCache?.jwt === jwt) apnsJWTCache = null;
+}
+
+async function signAPNsJWT(env, pem, nowMs) {
   const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
   const key = await crypto.subtle.importKey(
     "pkcs8", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
   const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: "ES256", kid: env.APNS_KEY_ID })));
   const claims = b64url(new TextEncoder().encode(
-    JSON.stringify({ iss: env.APNS_TEAM_ID, iat: Math.floor(Date.now() / 1000) })));
+    JSON.stringify({ iss: env.APNS_TEAM_ID, iat: Math.floor(nowMs / 1000) })));
   const unsigned = `${header}.${claims}`;
   const sig = await crypto.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(unsigned));
   return `${unsigned}.${b64url(sig)}`;
 }
 
-async function sendAPNs(env, device, event) {
-  const jwt = await apnsJWT(env);
-  if (!jwt || !device.device_token || !device.bundle_id) return { skipped: true };
+export async function getAPNsJWT(env, nowMs = Date.now()) {
+  const pem = (env.APNS_KEY_P8 || "").replace(/-----[^-]+-----/g, "").replace(/\s/g, "");
+  if (!pem || !env.APNS_TEAM_ID || !env.APNS_KEY_ID) return null;
+  const fingerprint = await sha256Hex(`${env.APNS_TEAM_ID}|${env.APNS_KEY_ID}|${pem}`);
+  const cached = apnsJWTCache;
+  if (cached?.fingerprint === fingerprint &&
+      nowMs >= cached.issuedAtMs && nowMs - cached.issuedAtMs < APNS_JWT_TTL_MS) {
+    return cached.promise;
+  }
+  const entry = { fingerprint, issuedAtMs: nowMs, jwt: null, promise: null };
+  entry.promise = signAPNsJWT(env, pem, nowMs).then(
+    (jwt) => { entry.jwt = jwt; return jwt; },
+    (error) => { if (apnsJWTCache === entry) apnsJWTCache = null; throw error; });
+  apnsJWTCache = entry;
+  return entry.promise;
+}
+
+// Token chết hẳn: 410 Unregistered, hoặc 400 với reason thuộc về chính
+// device token. 400 khác (BadTopic, PayloadTooLarge...) là lỗi cấu hình/
+// payload — không xoá thiết bị, tránh một lỗi config quét sạch danh sách.
+const DEAD_TOKEN_REASONS = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"]);
+export function isDeadAPNsToken(status, reason) {
+  return status === 410 || (status === 400 && DEAD_TOKEN_REASONS.has(reason));
+}
+
+// Collapse-id theo hội thoại (Page + khách): push chưa giao của cùng hội
+// thoại bị push mới nhất thay thế, thiết bị offline không nhận một chồng
+// thông báo cũ. Giới hạn APNs 64 byte nên dùng hash hex đúng 64 ký tự.
+export async function apnsCollapseID(event) {
+  return sha256Hex(`${event.page_id}:${event.sender_psid}`);
+}
+
+export async function sendAPNs(env, device, event, fetchFn = fetch, nowMs = Date.now()) {
+  if (!device.device_token || !device.bundle_id) return { skipped: true };
   const host = device.environment === "sandbox"
     ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
-  const res = await fetch(`${host}/3/device/${device.device_token}`, {
-    method: "POST",
-    headers: {
-      authorization: `bearer ${jwt}`,
-      "apns-topic": device.bundle_id,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(apnsPayload(event)),
-  });
-  // 410 = token chết: caller xoá thiết bị.
-  return { status: res.status, dead: res.status === 410 };
+  const collapseID = await apnsCollapseID(event);
+  const body = JSON.stringify(apnsPayload(event));
+  // Token hết hạn phía Apple (lệch đồng hồ/cache cũ): bỏ cache, ký mới,
+  // thử lại đúng một lần.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const jwt = await getAPNsJWT(env, nowMs);
+    if (!jwt) return { skipped: true };
+    const res = await fetchFn(`${host}/3/device/${device.device_token}`, {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${jwt}`,
+        "apns-topic": device.bundle_id,
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-collapse-id": collapseID,
+        "apns-expiration": String(Math.floor(nowMs / 1000) + APNS_EXPIRATION_SECONDS),
+        "content-type": "application/json",
+      },
+      body,
+    });
+    let reason = null;
+    if (res.status !== 200) {
+      reason = (await res.json().catch(() => ({})))?.reason || null;
+    }
+    if (attempt === 0 && res.status === 403 && reason === "ExpiredProviderToken") {
+      invalidateAPNsJWT(jwt);
+      continue;
+    }
+    return { status: res.status, reason, dead: isDeadAPNsToken(res.status, reason) };
+  }
 }
 
 // ---------- HTTP ----------
@@ -208,6 +316,23 @@ export function relayAuthError(request, env) {
   return timingSafeEqual(request.headers.get("x-relay-key") || "", env.RELAY_API_KEY)
     ? null : json({ error: "unauthorized" }, 401);
 }
+// /health chỉ báo boolean đã-cấu-hay-chưa, không bao giờ lộ giá trị/độ dài
+// của secret. `ready` = đủ phần lõi (Facebook + verify + relay key + KV);
+// APNs thiếu vẫn ready vì webhook xếp hàng/poll hoạt động, chỉ không push.
+export function healthStatus(env) {
+  const configured = {
+    facebook_app: Boolean(env.FB_APP_ID && env.FB_APP_SECRET),
+    webhook_verify: Boolean(env.FB_VERIFY_TOKEN),
+    relay_key: typeof env.RELAY_API_KEY === "string" && env.RELAY_API_KEY.length >= 32,
+    apns: Boolean(env.APNS_TEAM_ID && env.APNS_KEY_ID && env.APNS_KEY_P8),
+    kv_events: Boolean(env.EVENTS),
+    kv_devices: Boolean(env.DEVICES),
+  };
+  const ready = configured.facebook_app && configured.webhook_verify &&
+    configured.relay_key && configured.kv_events && configured.kv_devices;
+  return { ok: true, service: "swiftgram-relay", ready, configured };
+}
+
 export const isValidPageID = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 export function deviceCanReceivePush(device, event) {
   return Array.isArray(device?.page_ids) && device.page_ids.includes(event.page_id);
@@ -223,6 +348,9 @@ async function handleWebhookPost(request, env, ctx) {
   const body = await readBody(request);
   const ok = await verifySignature(body, request.headers.get("x-hub-signature-256"), env.FB_APP_SECRET);
   if (!ok) return json({ error: "bad-signature" }, 403);
+  // Thiếu KV hàng đợi là fail-closed: trả 503 để Meta gửi lại sau khi sửa
+  // cấu hình, tuyệt đối không báo queued cho sự kiện không hề được lưu.
+  if (!env.EVENTS) return json({ error: "relay-not-configured" }, 503);
   if (await rateLimited(env.EVENTS, "webhook", 600, 60)) return json({ error: "rate-limited" }, 429);
 
   let payload;
@@ -231,11 +359,11 @@ async function handleWebhookPost(request, env, ctx) {
 
   let queued = 0;
   for (const event of events) {
-    if (env.EVENTS) {
-      if (await env.EVENTS.get(dedupeKey(event))) continue;
-      await env.EVENTS.put(dedupeKey(event), "1", { expirationTtl: DEDUPE_TTL });
-      await env.EVENTS.put(eventKey(event), JSON.stringify(event), { expirationTtl: EVENT_TTL });
-    }
+    if (await env.EVENTS.get(dedupeKey(event))) continue;
+    // Lưu sự kiện trước, dedupe sau: nếu ghi dedupe lỗi, Meta gửi lại chỉ
+    // tạo bản trùng (app chống trùng theo message_id) thay vì mất sự kiện.
+    await env.EVENTS.put(eventKey(event), JSON.stringify(event), { expirationTtl: EVENT_TTL });
+    await env.EVENTS.put(dedupeKey(event), "1", { expirationTtl: DEDUPE_TTL });
     queued++;
     ctx.waitUntil(pushToDevices(env, event));
   }
@@ -243,18 +371,28 @@ async function handleWebhookPost(request, env, ctx) {
   return json({ ok: true, queued });
 }
 
-async function pushToDevices(env, event) {
+export async function pushToDevices(env, event, fetchFn = fetch, nowMs = Date.now()) {
   if (!env.DEVICES) return;
-  const list = await env.DEVICES.list({ prefix: "device:" });
-  for (const { name } of list.keys) {
-    const raw = await env.DEVICES.get(name);
-    if (!raw) continue;
-    const device = JSON.parse(raw);
-    if (!deviceCanReceivePush(device, event)) continue;
-    try {
-      const result = await sendAPNs(env, device, event);
-      if (result.dead) await env.DEVICES.delete(name);
-    } catch { /* push lỗi không làm hỏng webhook */ }
+  // Liệt kê hết thiết bị theo cursor KV (một trang tối đa 1000 khoá),
+  // gửi theo lô nhỏ để không chờ tuần tự từng thiết bị.
+  const names = [];
+  let cursor;
+  do {
+    const list = await env.DEVICES.list({ prefix: "device:", cursor });
+    names.push(...list.keys.map((k) => k.name));
+    cursor = list.list_complete ? undefined : list.cursor;
+  } while (cursor);
+  for (let i = 0; i < names.length; i += 10) {
+    await Promise.all(names.slice(i, i + 10).map(async (name) => {
+      try {
+        const raw = await env.DEVICES.get(name);
+        if (!raw) return;
+        const device = JSON.parse(raw);
+        if (!deviceCanReceivePush(device, event)) return;
+        const result = await sendAPNs(env, device, event, fetchFn, nowMs);
+        if (result.dead) await env.DEVICES.delete(name);
+      } catch { /* push lỗi không làm hỏng webhook */ }
+    }));
   }
 }
 
@@ -263,7 +401,12 @@ async function handleOAuthExchange(request, env) {
   if (!env.FB_APP_ID || !env.FB_APP_SECRET) return json({ error: "relay-not-configured" }, 500);
   if (await rateLimited(env.EVENTS, "oauth", 30, 60)) return json({ error: "rate-limited" }, 429);
   const { code, redirect_uri } = JSON.parse(await readBody(request) || "{}");
-  if (!code || !redirect_uri) return json({ error: "missing-code" }, 400);
+  if (!code || typeof code !== "string" || code.length > 2048 || !redirect_uri) {
+    return json({ error: "missing-code" }, 400);
+  }
+  if (!isAllowedOAuthRedirectURI(redirect_uri, request.url, env)) {
+    return json({ error: "redirect-uri-not-allowed" }, 400);
+  }
 
   const version = env.FB_GRAPH_VERSION || "v21.0";
   const tokenURL = new URL(`https://graph.facebook.com/${version}/oauth/access_token`);
@@ -292,11 +435,15 @@ async function handleOAuthExchange(request, env) {
   return json({ access_token: data.access_token, expires_in: data.expires_in || null });
 }
 
+const isValidDeviceToken = (v) => typeof v === "string" && /^[0-9a-f]{32,200}$/.test(v);
+
 async function handleDeviceRegister(request, env) {
   const authError = relayAuthError(request, env); if (authError) return authError;
+  if (!env.DEVICES) return json({ error: "relay-not-configured" }, 503);
   const body = JSON.parse(await readBody(request) || "{}");
   const token = String(body.device_token || "").toLowerCase();
-  if (!/^[0-9a-f]{32,200}$/.test(token) || !body.bundle_id) {
+  if (!isValidDeviceToken(token) ||
+      typeof body.bundle_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,199}$/.test(body.bundle_id)) {
     return json({ error: "bad-device" }, 400);
   }
   const device = {
@@ -309,29 +456,59 @@ async function handleDeviceRegister(request, env) {
     app_version: String(body.app_version || "").slice(0, 50),
     updated_at: new Date().toISOString(),
   };
-  if (env.DEVICES) await env.DEVICES.put(`device:${token}`, JSON.stringify(device));
+  await env.DEVICES.put(`device:${token}`, JSON.stringify(device));
   return json({ ok: true });
 }
 
+// App gọi khi ngắt Fanpage/đăng xuất để relay ngừng push và xoá hẳn thiết
+// bị (thay cho cách đăng ký lại page_ids rỗng). Idempotent: token không
+// còn tồn tại vẫn ok, `deleted` cho biết có bản ghi bị xoá hay không.
+async function handleDeviceUnregister(request, env) {
+  const authError = relayAuthError(request, env); if (authError) return authError;
+  if (!env.DEVICES) return json({ error: "relay-not-configured" }, 503);
+  const body = JSON.parse(await readBody(request) || "{}");
+  const token = String(body.device_token || "").toLowerCase();
+  if (!isValidDeviceToken(token)) return json({ error: "bad-device" }, 400);
+  const existed = (await env.DEVICES.get(`device:${token}`)) !== null;
+  if (existed) await env.DEVICES.delete(`device:${token}`);
+  return json({ ok: true, deleted: existed });
+}
+
+// Poll tương thích ngược: app hiện tại chỉ gửi page_id và đọc `events`.
+// limit/cursor là tuỳ chọn cho app sau: cursor là token mờ của KV list,
+// trả nguyên văn qua next_cursor, client không tự dựng. Khoá sự kiện chứa
+// mốc nhận đã đệm 13 chữ số nên thứ tự KV là thứ tự nhận.
 async function handleEventsPoll(request, env) {
   const authError = relayAuthError(request, env); if (authError) return authError;
   const url = new URL(request.url);
   const pageID = url.searchParams.get("page_id") || "";
   if (!isValidPageID(pageID)) return json({ error: "page-id-required" }, 400);
-  const prefix = `event:${pageID}:`;
-  if (!env.EVENTS) return json({ events: [] });
-  const list = await env.EVENTS.list({ prefix, limit: 100 });
+  if (!env.EVENTS) return json({ error: "relay-not-configured" }, 503);
+  let limit = POLL_DEFAULT_LIMIT;
+  const rawLimit = url.searchParams.get("limit");
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) return json({ error: "bad-limit" }, 400);
+    limit = Math.min(POLL_MAX_LIMIT, Math.max(1, parseInt(rawLimit, 10)));
+  }
+  const cursor = url.searchParams.get("cursor") || undefined;
+  if (cursor !== undefined && cursor.length > 512) return json({ error: "bad-cursor" }, 400);
+  let list;
+  try {
+    list = await env.EVENTS.list({ prefix: `event:${pageID}:`, limit, cursor });
+  } catch { return json({ error: "bad-cursor" }, 400); }
   const events = [];
   for (const { name } of list.keys) {
     const raw = await env.EVENTS.get(name);
     if (raw) events.push({ key: name, ...JSON.parse(raw) });
   }
   events.sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  return json({ events });
+  const hasMore = !list.list_complete && Boolean(list.cursor);
+  return json({ events, has_more: hasMore, next_cursor: hasMore ? list.cursor : null });
 }
 
 async function handleEventsAck(request, env) {
   const authError = relayAuthError(request, env); if (authError) return authError;
+  if (!env.EVENTS) return json({ error: "relay-not-configured" }, 503);
   const { page_id: pageID, keys } = JSON.parse(await readBody(request) || "{}");
   if (!isValidPageID(pageID) || !Array.isArray(keys)) {
     return json({ error: "page-id-required" }, 400);
@@ -343,7 +520,7 @@ async function handleEventsAck(request, env) {
   }
   let deleted = 0;
   for (const key of scoped) {
-    if (env.EVENTS) { await env.EVENTS.delete(key); deleted++; }
+    await env.EVENTS.delete(key); deleted++;
   }
   return json({ ok: true, deleted });
 }
@@ -352,7 +529,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     try {
-      if (url.pathname === "/health") return json({ ok: true, service: "swiftgram-relay" });
+      if (url.pathname === "/health" && request.method === "GET") return json(healthStatus(env));
       if (url.pathname === "/facebook/webhook" && request.method === "GET") {
         const challenge = verifyChallenge(url.searchParams, env.FB_VERIFY_TOKEN);
         return challenge
@@ -370,6 +547,9 @@ export default {
       }
       if (url.pathname === "/devices/register" && request.method === "POST") {
         return await handleDeviceRegister(request, env);
+      }
+      if (url.pathname === "/devices/unregister" && request.method === "POST") {
+        return await handleDeviceUnregister(request, env);
       }
       if (url.pathname === "/events" && request.method === "GET") {
         return await handleEventsPoll(request, env);

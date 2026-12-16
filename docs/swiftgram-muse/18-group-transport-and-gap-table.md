@@ -38,9 +38,10 @@ Thiếu/lỗi chắc chắn đã sửa vòng này:
 - UI (`SGBusinessUI/GroupScreens.swift`) nhận provider từ tầng app:
   transport đúng nick, consent `.groupInvite`, map khách CRM,
   `invitedToday` bền vững, callback ghi báo cáo. Chưa cấp provider
-  thì báo chưa nối, không giả vờ. **Dây nối tầng app (`SGBusinessApp`)
-  chưa làm vòng này** để tránh xung đột lane khác; hợp đồng provider
-  ghi ngay trong doc comment của `SGGroupsView`.
+  thì báo chưa nối, không giả vờ. Dây nối tầng app đã làm ở vòng sau
+  (doc 21): `ProviderWiring.swift` cấp transport đúng nick Zalo,
+  consent `.groupInvite`, trần ngày bền vững và ghi báo cáo qua
+  `uiActions()`.
 
 ### Zalo Web (`SGZaloWeb/ZaloGroupTransport.swift`) — bằng chứng zca-js 2.4.0
 
@@ -125,7 +126,7 @@ ghi rõ cột đó.
 | 1 Business Core | Identity/policy/queue/schema/consent/kill-switch + test; SQLite CRUD/persist safety state | Chứng minh restart/giết app trên iPhone; file protection/integrity trên thiết bị |
 | 2 Cài đặt + khung Business Suite | UI module đầy đủ màn hình, lối vào tạm Cài đặt → Swiftgram → Business Suite | Nhóm Business Suite ở Cài đặt chính (thiếu code nhánh đích); build/iPhone: điều hướng, dark mode, chữ lớn, không phá tab cũ |
 | 3 Hộp thư chung Telegram | Logic lọc/badge/tìm kiếm, adapter tóm tắt, container + UI lọc, sync nick/danh bạ/hội thoại tầng module | Patch tab Chat gốc (thiếu ChatListUI nhánh đích); mở đúng chat gốc, badge gốc, đổi tài khoản; chứng minh iPhone |
-| 4 Zalo Web một nick | QR/cookie Keychain/listener/sendText 1-1+nhóm, proxy fail-closed, transport nhóm quét/mời (doc 18) | Nối UI nhóm vào tầng app (provider + invitedToday bền vững + ghi báo cáo); media/ảnh/file, danh bạ, lời mời kết bạn, typing/seen gửi đi; request thật iPhone + nick thật; WS qua proxy trên iOS; app Zalo gốc vẫn dùng được |
+| 4 Zalo Web một nick | QR/cookie Keychain/listener/sendText 1-1+nhóm, proxy fail-closed, transport nhóm quét/mời (doc 18) | Media/ảnh/file, danh bạ, lời mời kết bạn, typing/seen gửi đi; request thật iPhone + nick thật; WS qua proxy trên iOS; app Zalo gốc vẫn dùng được |
 | 5 CRM + AI | CRM/đơn/VietQR/chấm điểm, AI catalog/model discovery/intent/handoff/validator, automation executor + wiring | AI API thật trên thiết bị (key thật, model thật); lịch hẹn/nhắc việc vòng đời thật; nhật ký/handoff chứng minh iPhone |
 | 6 Đa nick + chiến dịch | Planner consent/trần/giãn cách/chống trùng, queue bền vững, Nhóm planner/runner/transport Zalo | Chiến dịch nhóm nhỏ thật (consent→gửi→báo cáo khớp); Telegram group transport (chờ engine); trần ngày mời bền vững + báo cáo mời lưu trữ; dừng khẩn cấp chứng minh iPhone |
 | 7 Facebook Fanpage | Graph transport, cửa sổ 24h, private reply một lần, relay Worker + OAuth/chọn Page/Keychain/subscribe tầng app, APNs tầng app; relay test 8/8 | Deploy relay, khai Meta App/Redirect URI, App Review, webhook thật, APNs entitlement/key + push thật; chứng minh Page thật/iPhone |

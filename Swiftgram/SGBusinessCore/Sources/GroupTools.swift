@@ -174,6 +174,8 @@ public enum SGGroupInvitePlanner {
 /// Báo cáo một lượt chạy mời. `unknownMemberIDs`: đã gọi transport nhưng
 /// không rõ kết quả — không tự mời lại, người dùng kiểm tra tay.
 public struct SGGroupInviteRunReport: Sendable, Equatable {
+    /// Nhóm đích của lượt mời, để báo cáo lưu trữ truy vết được.
+    public var targetGroupID: String = ""
     public var invitedMemberIDs: [String] = []
     public var failedMemberIDs: [String] = []
     public var unknownMemberIDs: [String] = []
@@ -197,6 +199,7 @@ public enum SGGroupInviteRunner {
     ) async -> SGGroupInviteRunReport {
         var report = SGGroupInviteRunReport()
         let target = targetGroupID.trimmingCharacters(in: .whitespacesAndNewlines)
+        report.targetGroupID = target
         guard !target.isEmpty else {
             report.stoppedReason = "missing-target-group"
             return report

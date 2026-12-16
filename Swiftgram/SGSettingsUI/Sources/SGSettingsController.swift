@@ -837,7 +837,7 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
                         let name = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ")
                         return SGTelegramContactSnapshot(peerID: user.id.toInt64(), displayName: name, phone: user.phone, username: user.username)
                     }
-                    SGBusinessApp.shared.syncTelegramAccount(accountID: String(accountPeerId.toInt64()), displayName: ownName, contacts: contacts)
+                    SGBusinessApp.shared.syncTelegramAccount(accountID: String(context.account.id.int64), displayName: ownName, contacts: contacts)
                     pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions(), presentationData: context.sharedContext.currentPresentationData.with { $0 }))
                 })
             case .contentSettings:

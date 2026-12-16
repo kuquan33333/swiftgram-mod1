@@ -7,6 +7,10 @@ load(
 
 sgdeps = [
     "//Swiftgram/SGSettingsUI:SGSettingsUI",
+    "//Swiftgram/SGBusinessCore:SGBusinessCore", # MARK: Swiftgram Muse
+    "//Swiftgram/SGBusinessApp:SGBusinessApp",
+    "//Swiftgram/SGBusinessUI:SGBusinessUI",
+    "//Swiftgram/SGUnifiedInbox:SGUnifiedInbox",
     "//Swiftgram/SGConfig:SGConfig",
     "//Swiftgram/SGAPIWebSettings:SGAPIWebSettings",
     "//Swiftgram/SGAppGroupIdentifier:SGAppGroupIdentifier",

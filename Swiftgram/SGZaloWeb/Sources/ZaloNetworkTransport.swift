@@ -16,6 +16,11 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
     public private(set) var remoteAccountID: String?
     public private(set) var displayName: String?
     public private(set) var socketSettings = SGZaloSocketSettings()
+    /// Giới hạn upload media từ getServerInfo; nil thì media
+    /// fail-closed, không tự đặt giới hạn.
+    public private(set) var shareFileSettings: SGZaloShareFileSettings?
+    /// Chờ control file_done cho upload file/video của nick này.
+    public let uploadRegistry = SGZaloUploadCompletionRegistry()
     public let cookieJar = SGZaloCookieJar()
 
     private let proxyGate: @Sendable () throws -> Void
@@ -42,6 +47,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         try await perform(request)
     }
 
+
     private struct SessionMetadata: Codable {
         var imei: String
         var userAgent: String
@@ -52,6 +58,8 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         var serviceMap: [String: [String]]
         var webSocketURLs: [String]
         var socketSettings: SGZaloSocketSettings
+        /// Optional để metadata bản cũ (chưa có trường này) vẫn đọc được.
+        var shareFileSettings: SGZaloShareFileSettings?
     }
 
     private var metadataRef: String { "zalo.\(session.account.localAccountID).session.v1" }
@@ -367,6 +375,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         let settings = (serverInfo["setttings"] as? [String: Any])
             ?? (serverInfo["settings"] as? [String: Any]) ?? [:]
         socketSettings = Self.parseSocketSettings(settings)
+        shareFileSettings = SGZaloShareFileSettings.parse(settings)
         }
         persistAll()
         return uid
@@ -665,7 +674,14 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
                     for: URL(string: "https://chat.zalo.me")!, now: nowProvider())
             },
             proxyGate: proxyGate, webSocketClient: webSocketClient,
-            crypto: crypto, onEvent: onEvent)
+            crypto: crypto, onEvent: { [uploadRegistry] event in
+                // Control file_done mở khoá upload file/video đang
+                // chờ; sự kiện vẫn chuyển nguyên cho tầng trên.
+                if case .control(let payload) = event {
+                    uploadRegistry.handleControlPayload(payload)
+                }
+                onEvent(event)
+            })
         lock.lock(); listener?.stop(); listener = newListener; lock.unlock()
         SGZaloListenerRegistry.shared.register(newListener, for: session.account)
         newListener.start()
@@ -683,6 +699,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         lock.lock()
         secretKey = nil; remoteAccountID = nil; qrCode = nil; qrScanned = false
         session.serviceMap = [:]; session.webSocketURLs = []
+        shareFileSettings = nil
         lock.unlock()
         secretStore?.deleteZaloSecret(forRef: session.cookieRef)
         secretStore?.deleteZaloSecret(forRef: secretKeyRef)
@@ -711,6 +728,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
             remoteAccountID = metadata.remoteAccountID
             displayName = metadata.displayName
             socketSettings = metadata.socketSettings
+            shareFileSettings = metadata.shareFileSettings
         }
     }
 
@@ -729,7 +747,7 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
             apiType: session.apiType, apiVersion: session.apiVersion,
             remoteAccountID: remoteAccountID, displayName: displayName,
             serviceMap: session.serviceMap, webSocketURLs: session.webSocketURLs,
-            socketSettings: socketSettings)
+            socketSettings: socketSettings, shareFileSettings: shareFileSettings)
         lock.unlock()
         if let key { try? secretStore.setZaloSecret(Data(key.utf8), forRef: secretKeyRef) }
         if let data = try? JSONEncoder().encode(metadata) {

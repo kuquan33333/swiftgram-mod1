@@ -22,6 +22,12 @@ public final class SGBusinessApp: @unchecked Sendable {
     public let sqliteStore: SGBusinessSQLiteStore
     public var inboxStore = SGUnifiedInboxStore()
     let inboxLock = NSLock()
+    /// Khoá đọc-sửa-ghi cho provider chat/nhóm (lịch sử tin, trần mời
+    /// ngày, throttle poll Fanpage): safety_state chỉ nguyên tử từng
+    /// lệnh, không nguyên tử cả vòng đọc-sửa-ghi.
+    let providerLock = NSLock()
+    var lastFanpageChatPollAt: Date?
+    var fanpageChatPollInFlight = false
     final class SGZaloRuntime {
         var clients: [SGAccountKey: SGZaloWebClient] = [:]
         var transports: [SGAccountKey: SGZaloWebTransport] = [:]
@@ -78,11 +84,21 @@ public final class SGBusinessApp: @unchecked Sendable {
     /// Executor automation dùng chung: keyword/AI -> job queue Zalo/Facebook,
     /// takeover/cooldown/chống lặp, handoff + thông báo, nhật ký bền vững.
     public private(set) var automationExecutor: SGAutomationExecutor!
-    private let defaults: UserDefaults
+    /// Khoá Face ID/mật mã + che màn hình đa nhiệm (PrivacyApp.swift).
+    public let privacyManager: SGBusinessPrivacyManager
+    /// Cache avatar/media có trần 100–200MB (SGMediaCacheStore).
+    public let mediaCache: SGMediaCacheStore
+    // Internal (không private) để PrivacyApp.swift xoá toàn bộ dữ liệu
+    // chạm được defaults + Page chờ chọn trong cùng module.
+    let defaults: UserDefaults
     /// Page chờ chọn sau đăng nhập Facebook. Chứa token Page nên CHỈ ở bộ nhớ,
     /// hết hạn nhanh, không bao giờ ghi UserDefaults/SQLite/log.
-    private var pendingPageOptions: [SGFBPageOption] = []
-    private var pendingPageOptionsExpiresAt: Date?
+    var pendingPageOptions: [SGFBPageOption] = []
+    var pendingPageOptionsExpiresAt: Date?
+    /// Khoá avatar đang tải nền vào cache: chống tải trùng mỗi lần
+    /// giao diện vẽ lại dòng hội thoại trượt cache.
+    var avatarFetchInFlight: Set<String> = []
+    let avatarFetchLock = NSLock()
     private var isConnectingFanpage = false
     private let flagsKey = "sg.business.flags.v1"
 
@@ -127,6 +143,21 @@ public final class SGBusinessApp: @unchecked Sendable {
         // (dedupe/takeover/cửa sổ/sự kiện rate-limit) để DB không phình.
         try? sqliteStore.openAndMigrate()
         sqliteStore.pruneExpiredSafetyData(now: Date())
+        // Quyền riêng tư + cache có trần: cài đặt nạp từ defaults, cache
+        // avatar/media ở thư mục Caches (hệ thống xoá được khi thiếu
+        // dung lượng), dọn LRU + lịch sử quá retention ngay lúc mở app
+        // để trần/giới hạn giữ lịch sử không chỉ đúng trên giấy.
+        self.privacyManager = SGBusinessPrivacyManager(defaults: defaults)
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let cacheDirectory = caches?.appendingPathComponent("sg-business-media", isDirectory: true)
+            ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sg-business-media", isDirectory: true)
+        self.mediaCache = SGMediaCacheStore(
+            directory: cacheDirectory,
+            limitBytes: privacyManager.settings.mediaCacheLimitBytes)
+        mediaCache.enforceLimit()
+        if let cutoff = privacyManager.settings.historyRetention.cutoff(now: Date()) {
+            sqliteStore.pruneHistory(before: cutoff)
+        }
         self.proxyManager = SGProxyManager(store: sqliteStore)
         self.pushNotifications = SGPushNotificationManager(defaults: defaults)
         // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
@@ -147,6 +178,43 @@ public final class SGBusinessApp: @unchecked Sendable {
         applyInboxChanges(
             coordinator.store.conversations(platform: nil).map(SGInboxChange.upsert))
         restoreZaloListeners()
+        installAPNSBridge()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.pushNotifications.registerForRemoteNotificationsIfAuthorized()
+            _ = await self.syncPushRegistration()
+            _ = await self.pollFanpageEvents()
+        }
+    }
+
+    /// Cầu APNs qua NotificationCenter: AppDelegate gốc không import
+    /// SGBusinessApp (tránh vòng phụ thuộc TelegramUI), chỉ post token/
+    /// lỗi/response; tầng Business nhận và đăng ký relay/mở hội thoại.
+    private func installAPNSBridge() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            forName: Notification.Name("sg.business.apns.device-token"),
+            object: nil, queue: nil
+        ) { [weak self] note in
+            guard let token = note.object as? Data else { return }
+            Task { [weak self] in _ = await self?.handleAPNSDeviceToken(token) }
+        }
+        center.addObserver(
+            forName: Notification.Name("sg.business.apns.registration-failure"),
+            object: nil, queue: nil
+        ) { [weak self] note in
+            let message = note.object as? String ?? "iOS không đăng ký được push."
+            self?.pushNotifications.handleRegistrationFailure(
+                NSError(domain: "SGAPNS", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: message]))
+        }
+        center.addObserver(
+            forName: Notification.Name("sg.business.apns.notification-response"),
+            object: nil, queue: nil
+        ) { [weak self] note in
+            guard let userInfo = note.userInfo else { return }
+            _ = self?.handleNotificationResponse(userInfo: userInfo)
+        }
     }
 
     public func makeZaloClient(accountKey: SGAccountKey) -> SGZaloWebClient {
@@ -272,7 +340,12 @@ public final class SGBusinessApp: @unchecked Sendable {
             orders: sqliteStore.allOrders(),
             appointments: sqliteStore.allAppointments(),
             catalog: loadShopCatalog(),
-            bankAccount: loadBankAccountConfig()
+            bankAccount: loadBankAccountConfig(),
+            // Hộp thư trong Business Suite chỉ Zalo/Fanpage: Telegram mở
+            // ở tab Chat gốc, đưa vào đây bấm sẽ không đi đâu.
+            conversations: coordinator.store.conversations(platform: nil)
+                .filter { $0.key.account.platform != .telegram },
+            privacy: privacySummary()
         )
     }
 
@@ -760,12 +833,7 @@ public final class SGBusinessApp: @unchecked Sendable {
             },
             onExportEncryptedBackup: { [weak self] password in
                 guard let self else { return (nil, "Ứng dụng chưa sẵn sàng để xuất sao lưu.") }
-                let backup = SGBusinessBackup(
-                    exportedAt: Date(),
-                    accounts: self.coordinator.store.allAccounts(),
-                    customers: self.coordinator.store.allCustomers(),
-                    flags: self.coordinator.flags
-                )
+                let backup = self.makeBusinessBackup()
                 do {
                     return (try await Task.detached(priority: .userInitiated) {
                         try backup.encryptedExport(password: password)
@@ -785,15 +853,7 @@ public final class SGBusinessApp: @unchecked Sendable {
             },
             onRestoreEncryptedBackup: { [weak self] backup in
                 guard let self else { return "Ứng dụng chưa sẵn sàng để khôi phục." }
-                let merged = backup.mergedSafely(
-                    currentAccounts: self.coordinator.store.allAccounts(),
-                    currentCustomers: self.coordinator.store.allCustomers(),
-                    currentFlags: self.coordinator.flags)
-                for account in merged.accounts { self.coordinator.store.upsertAccount(account) }
-                for customer in merged.customers { self.coordinator.store.upsertCustomer(customer) }
-                self.flags = merged.flags
-                self.persist()
-                return nil
+                return self.restoreBusinessBackup(backup)
             },
             onSaveFanpageConnection: { [weak self] relayURL, appID, relayAPIKey in
                 guard let self else { return "Ứng dụng chưa sẵn sàng." }
@@ -920,6 +980,49 @@ public final class SGBusinessApp: @unchecked Sendable {
             onImportCustomers: { [weak self] parsed in
                 self?.importCustomers(parsed)
                     ?? SGCRMImportSummary(errors: ["Ứng dụng chưa sẵn sàng."])
+            },
+            chatActions: makeChatActions(),
+            chatSendBlockedReason: { [weak self] summary in
+                self?.chatSendBlockedReason(summary: summary)
+            },
+            groupTransportProvider: { [weak self] account in
+                self?.groupTransport(for: account)
+            },
+            onGroupInviteReport: { [weak self] account, report in
+                self?.recordGroupInviteReport(account: account, report: report)
+            },
+            groupConsentProvider: { [weak self] account in
+                self?.groupConsentCustomerIDs(account: account) ?? []
+            },
+            groupCustomerIDProvider: { [weak self] account, remoteID in
+                self?.groupCustomerID(account: account, remoteUserID: remoteID)
+            },
+            groupInvitedTodayProvider: { [weak self] account in
+                self?.groupInvitedToday(account: account) ?? 0
+            },
+            onUnlockBusinessSuite: { [weak self] in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                return await self.unlockBusinessSuite()
+            },
+            onSetAppLockEnabled: { [weak self] enabled in
+                guard let self else { return "Ứng dụng chưa sẵn sàng." }
+                return await self.setBusinessAppLock(enabled: enabled)
+            },
+            onPrivacySettingsChanged: { [weak self] settings in
+                self?.updatePrivacySettings(settings)
+            },
+            onClearMediaCache: { [weak self] in
+                self?.clearMediaCache()
+            },
+            onApplyHistoryRetention: { [weak self] in
+                self?.applyHistoryRetentionNow()
+            },
+            onWipeAllBusinessData: { [weak self] confirmation in
+                self?.wipeAllBusinessData(confirmation: confirmation)
+                    ?? "Ứng dụng chưa sẵn sàng."
+            },
+            avatarImageDataProvider: { [weak self] key in
+                self?.cachedAvatarImage(key: key)
             }
         )
     }
@@ -1079,6 +1182,12 @@ public final class SGBusinessApp: @unchecked Sendable {
                         name: item.event.senderName)
                     summary.customerID = customer?.id
                     applyInboxUpsert(summary)
+                    let incoming = Self.chatContent(fromIncomingText: item.event.text)
+                    recordChatMessage(
+                        conversation: summary.key, messageID: item.event.messageID,
+                        text: incoming.text, isOutgoing: item.event.isFromPage,
+                        senderName: item.event.senderName.isEmpty ? nil : item.event.senderName,
+                        sentAt: normalized.event.receivedAt, kind: incoming.kind)
                     let route: SGAutomationRoute
                     if item.event.kind == .comment, let commentID = item.event.commentID,
                        !commentID.isEmpty {

@@ -123,7 +123,7 @@ public struct SGEncryptedBackupView: View {
     public var body: some View {
         Form {
             Section {
-                Label("Sao lưu chứa tài khoản, khách hàng và cấu hình. Không chứa token, cookie, API key hay mật khẩu proxy.", systemImage: "lock.shield.fill")
+                Label("Sao lưu chứa tài khoản, khách hàng, đơn hàng, lịch hẹn, sản phẩm, tài khoản nhận VietQR và cấu hình. Không chứa token, cookie, API key hay mật khẩu proxy.", systemImage: "lock.shield.fill")
                     .font(.subheadline)
                 Text("Quên mật khẩu sao lưu thì không khôi phục được. Hãy cất mật khẩu ở nơi an toàn riêng.")
                     .font(.caption)
@@ -200,12 +200,16 @@ public struct SGEncryptedBackupView: View {
                     SGValueRow(title: "Tài khoản", value: "\(preview.accountCount)")
                     SGValueRow(title: "Khách hàng", value: "\(preview.customerCount)")
                     SGValueRow(title: "Khách đã từ chối nhận tin", value: "\(preview.optedOutCustomerCount)")
+                    SGValueRow(title: "Đơn hàng", value: "\(preview.orderCount)")
+                    SGValueRow(title: "Lịch hẹn", value: "\(preview.appointmentCount)")
+                    SGValueRow(title: "Sản phẩm trong catalog", value: "\(preview.productCount)")
+                    SGValueRow(title: "Tài khoản nhận VietQR", value: preview.hasBankAccount ? "Có trong bản sao lưu" : "Không có")
                     SGValueRow(title: "Tự động hoá trong bản sao lưu", value: preview.automationEnabled ? "Đang bật" : "Đang tắt")
                     SGValueRow(title: "Dừng khẩn cấp", value: preview.killSwitchEnabled ? "Đang bật" : "Đang tắt")
                     ForEach(platformRows(preview), id: \.0) { row in
                         SGValueRow(title: row.0, value: "\(row.1)")
                     }
-                    Text("Khôi phục sẽ ghi đè tài khoản/khách/cấu hình trùng mã. Token và phiên đăng nhập hiện tại không bị thay thế.")
+                    Text("Khôi phục bổ sung dữ liệu máy này chưa có. Đơn đã thu tiền, tài khoản nhận tiền và cấu hình đang dùng trên máy này được giữ nguyên khi trùng mã. Token và phiên đăng nhập hiện tại không bị thay thế.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Button("Khôi phục bản sao lưu này", role: .destructive) {
@@ -353,7 +357,7 @@ public struct SGEncryptedBackupView: View {
             statusMessage = nil
         } else {
             errorMessage = nil
-            statusMessage = "Đã khôi phục \(preview.accountCount) tài khoản và \(preview.customerCount) khách hàng."
+            statusMessage = "Đã khôi phục \(preview.accountCount) tài khoản, \(preview.customerCount) khách hàng, \(preview.orderCount) đơn hàng và \(preview.appointmentCount) lịch hẹn."
             self.preview = nil
             importPassword = ""
         }

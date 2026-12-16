@@ -1402,6 +1402,121 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    /// Dọn lịch sử cũ hơn mốc retention (30/90 ngày do người dùng chọn).
+    ///
+    /// Chỉ xoá lịch sử vận hành: tóm tắt hội thoại không ghim, tác vụ đã
+    /// kết thúc (succeeded/failed/cancelled), nhật ký kiểm toán. KHÔNG
+    /// xoá hồ sơ khách, đơn hàng, lịch hẹn, đồng ý nhận tin, tài khoản,
+    /// proxy — đó là dữ liệu kinh doanh, chỉ mất khi xoá toàn bộ.
+    /// Tác vụ unknown/deadLetter giữ lại: còn cần người vận hành xử lý,
+    /// retention không được âm thầm chôn bằng chứng gửi chưa rõ kết quả.
+    /// Hội thoại ghim giữ lại: ghim là ý muốn giữ của người dùng.
+    @discardableResult
+    public func pruneHistory(before cutoff: Date) -> SGHistoryPruneResult {
+        perform(SGHistoryPruneResult()) {
+            #if canImport(SQLite3)
+            let epoch = cutoff.timeIntervalSince1970
+            return try transactionLockedResult {
+                let conversations = try runLockedReturningChanges(
+                    "DELETE FROM conversations WHERE last_message_at<? AND is_pinned=0",
+                    [.double(epoch)])
+                // Job terminal cũ: scrub nội dung/người nhận/lỗi nhưng GIỮ
+                // hàng + idempotency_key vĩnh viễn. Xoá hàng sẽ mất khoá
+                // chống trùng, lập lại campaign sau retention có thể gửi
+                // lại cho khách cũ.
+                var jobs = 0
+                let oldJobPayloads = try payloadsLocked(
+                    """
+                    SELECT payload FROM jobs
+                    WHERE created_at<? AND state IN ('succeeded', 'failed', 'cancelled')
+                    """,
+                    [.double(epoch)])
+                for raw in oldJobPayloads {
+                    guard var job = decode(SGJob.self, raw) else { continue }
+                    if job.payload == nil && job.lastError == nil { continue }
+                    if var payload = job.payload {
+                        payload.recipientID = ""
+                        payload.text = nil
+                        payload.attachmentRef = nil
+                        payload.metadata = [:]
+                        job.payload = payload
+                    }
+                    job.lastError = nil
+                    job.leaseOwner = nil
+                    job.leaseExpiresAt = nil
+                    jobs += try runLockedReturningChanges(
+                        "UPDATE jobs SET payload=?, last_error=NULL WHERE idempotency_key=?",
+                        [.text(try encode(job)), .text(job.idempotencyKey)])
+                }
+                // audit_log chỉ có ở schema v1 đầy đủ; DB dev thiếu bảng
+                // thì bỏ qua thay vì làm hỏng cả lượt dọn.
+                var audit = 0
+                if try tableExistsLocked("audit_log") {
+                    audit = try runLockedReturningChanges(
+                        "DELETE FROM audit_log WHERE created_at<?",
+                        [.double(epoch)])
+                }
+                return SGHistoryPruneResult(
+                    conversations: conversations, jobs: jobs, auditEntries: audit)
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    /// Xoá TOÀN BỘ dữ liệu Business trong SQLite: mọi bảng, một giao
+    /// dịch, secure_delete + VACUUM để nội dung cũ không nằm lại trong
+    /// trang trống của tệp DB. Trả false nếu có lỗi (lastError ghi rõ);
+    /// tầng app chỉ báo xoá xong khi hàm này trả true và đã xoá tiếp
+    /// UserDefaults/Keychain/cache. Schema + user_version giữ nguyên để
+    /// app dùng tiếp ngay như mới cài phần Business.
+    @discardableResult
+    public func wipeAllBusinessData() -> Bool {
+        perform(false) {
+            #if canImport(SQLite3)
+            // Danh sách trắng cố định: chỉ bảng Business, không suy từ
+            // sqlite_master để không bao giờ xoá nhầm bảng lạ.
+            let tables = [
+                "accounts", "proxies", "conversations", "customers",
+                "customer_identities", "tags", "customer_tags", "notes",
+                "appointments", "products", "orders", "jobs", "consent",
+                "audit_log", "safety_state",
+            ]
+            try executeLocked("PRAGMA secure_delete=ON")
+            try transactionLocked {
+                for table in tables {
+                    if try tableExistsLocked(table) {
+                        try runLocked("DELETE FROM \(table)", [])
+                    }
+                }
+            }
+            // VACUUM không chạy trong giao dịch; checkpoint trước để WAL
+            // không giữ bản sao trang dữ liệu cũ sau khi xoá.
+            try executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
+            try executeLocked("VACUUM")
+            try executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
+            // Bản sao lưu trước migration cũng chứa toàn bộ dữ liệu cũ:
+            // giữ lại là xoá toàn bộ thành giả.
+            try? FileManager.default.removeItem(
+                atPath: path + ".pre-v\(SGBusinessSchema.currentVersion).bak")
+            applyFileProtection()
+            return true
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    #if canImport(SQLite3)
+    private func tableExistsLocked(_ table: String) throws -> Bool {
+        let rows = try rowsLocked(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            [.text(table)])
+        return !rows.isEmpty
+    }
+    #endif
+
     private static func escapedLikePrefix(_ prefix: String) -> String {
         prefix
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -1902,6 +2017,21 @@ public struct SGBusinessKeychain: Sendable {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        #endif
+    }
+
+    /// Xoá mọi bí mật Business trong Keychain (cookie/khoá phiên Zalo,
+    /// token Fanpage, khoá relay, mật khẩu proxy, API key AI) theo đúng
+    /// service của Business Suite — không chạm Keychain của Telegram.
+    /// Dùng cho xoá toàn bộ dữ liệu Business; xoá theo từng ref dễ sót
+    /// bí mật của nick đã xoá hồ sơ trước đó.
+    public func deleteAll() {
+        #if canImport(Security)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
         ]
         SecItemDelete(query as CFDictionary)
         #endif

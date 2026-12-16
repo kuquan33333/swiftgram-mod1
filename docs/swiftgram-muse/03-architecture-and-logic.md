@@ -102,7 +102,7 @@ queued/running → paused | cancelRequested → cancelled
 Thứ tự quyết định:
 
 1. Kill switch tổng và công tắc module.
-2. Tài khoản còn hoạt động, proxy tốt, không bị hạn chế.
+2. Tài khoản còn hoạt động, không bị hạn chế; với Zalo: proxy đã gắn phải khoẻ, hoặc nick đã được chọn rõ "Không dùng proxy".
 3. Hội thoại thuộc phạm vi được phép.
 4. Không phải tin của chính mình, bot, hệ thống hoặc tin cũ.
 5. Manual takeover và giờ làm việc.
@@ -115,11 +115,11 @@ AI chỉ nhận dữ liệu tối thiểu: tin khách, ngữ cảnh ngắn, sả
 ## 8. Proxy
 
 - Hồ sơ proxy lưu riêng, mật khẩu trong Keychain.
-- Zalo/Facebook: mỗi nick một URLSession/transport gắn proxy cố định.
-- Telegram: dùng cơ chế proxy gốc; proxy từng nick chỉ làm khi audit chứng minh lõi hỗ trợ an toàn.
-- Kiểm tra proxy trước khi bật nick và định kỳ thưa.
-- Proxy lỗi: nick tạm dừng, hàng đợi giữ nguyên, thông báo rõ.
-- Không fallback IP thật, không xoay IP, không đổi nick để né giới hạn.
+- Zalo: proxy tuỳ chọn theo nick. Chỉ chạy không proxy khi lựa chọn "Không dùng proxy" được lưu rõ cho nick đó; chưa cấu hình/chưa chọn không đồng nghĩa không-proxy.
+- Nick Zalo đã gắn proxy: một URLSession/transport gắn proxy cố định; kiểm tra proxy trước khi bật nick và định kỳ thưa.
+- Proxy đã gắn lỗi/chưa khoẻ: nick tạm dừng, hàng đợi giữ nguyên, thông báo rõ; tuyệt đối không tự fallback IP thật/không proxy. Bỏ proxy chỉ khi người dùng chọn rõ.
+- Facebook: gắn proxy cố định khi áp dụng. Telegram: dùng cơ chế proxy gốc; proxy từng nick chỉ làm khi audit chứng minh lõi hỗ trợ an toàn.
+- Không xoay IP, không đổi nick để né giới hạn.
 
 ## 9. Vòng đời app
 
@@ -131,7 +131,7 @@ AI chỉ nhận dữ liệu tối thiểu: tin khách, ngữ cảnh ngắn, sả
 
 ## 10. Relay tuỳ chọn
 
-Relay chỉ thêm khi cần 24/7 thật:
+Relay Fanpage hiện **chưa deploy** (code staging không đồng nghĩa đang chạy thật). Relay chỉ thêm khi cần 24/7 thật:
 
 - Giữ phiên Zalo Web/Facebook Page webhook, nhận tin, chạy automation, gửi APNs.
 - App iPhone là nơi quản trị và nhắn tay.

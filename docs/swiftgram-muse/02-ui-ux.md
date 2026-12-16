@@ -3,7 +3,7 @@
 ## 1. Nguyên tắc giao diện
 
 - Bám giao diện Swiftgram trong ảnh chụp thật của chủ dự án.
-- Không đổi thanh tab, không thêm tab CRM/AI/Tài khoản ở thanh dưới.
+- Không đổi thanh tab mặc định, không thêm tab AI/Tài khoản ở thanh dưới; riêng tab CRM là tuỳ chọn mặc định tắt (doc 15).
 - Người dùng cũ mở app lên vẫn thấy Danh bạ, Cuộc gọi, Chat, Cài đặt và nút tìm kiếm nổi.
 - Tính năng mới chỉ xuất hiện ở hai nơi: tab Chat và nhóm Business Suite trong Cài đặt.
 - Màn hình con dùng phong cách iOS grouped list: nền xám nhạt, thẻ trắng bo góc, chữ rõ, khoảng chạm tối thiểu 44pt.
@@ -19,7 +19,7 @@ Giữ nguyên:
 - Cài đặt
 - Nút tìm kiếm nổi bên phải
 
-Không thêm tab mới. CRM/AI/Tài khoản/Chiến dịch là màn hình con mở từ Cài đặt hoặc từ hội thoại.
+Mặc định không thêm tab mới. Người dùng có thể bật tab CRM ở thanh dưới trong Business Suite → Hiển thị (mặc định tắt, tắt thì chỉ ẩn tab, không xoá dữ liệu). AI/Tài khoản/Chiến dịch vẫn là màn hình con mở từ Cài đặt hoặc từ hội thoại; CRM cũng mở được từ Cài đặt khi tab tắt.
 
 ## 3. Tab Chat — hộp thư chung
 
@@ -52,7 +52,7 @@ Không thêm tab mới. CRM/AI/Tài khoản/Chiến dịch là màn hình con m�
 ### Trạng thái rỗng/lỗi
 
 - Chưa có Zalo/Facebook: vẫn hiện Telegram bình thường, kèm thẻ gợi ý kết nối.
-- Nick mất phiên/proxy lỗi: hiện cảnh báo ngay trên bộ lọc và trong Cài đặt, không làm trống hộp thư.
+- Nick mất phiên hoặc proxy đã gắn bị lỗi: hiện cảnh báo ngay trên bộ lọc và trong Cài đặt, không làm trống hộp thư. Nick chọn rõ "Không dùng proxy" không phải lỗi và không hiện cảnh báo proxy.
 - Đang đồng bộ: hiện trạng thái nhỏ, không chặn cuộn danh sách.
 
 ## 4. Tab Cài đặt — nhóm Business Suite
@@ -93,8 +93,9 @@ Mỗi dòng dùng icon màu, nhãn rõ, giá trị phụ và mũi tên như các
 
 ## 7. Tài khoản & Proxy
 
-- Mỗi tài khoản là một thẻ: logo nền tảng, tên nick, trạng thái, proxy, độ trễ, giới hạn gửi, công tắc.
-- Proxy lỗi hiện màu cam/đỏ, ghi rõ nick đã tự tạm dừng.
+- Mỗi tài khoản là một thẻ: logo nền tảng, tên nick, trạng thái, proxy (hoặc "Không dùng proxy" nếu đã chọn rõ), độ trễ khi có proxy, giới hạn gửi, công tắc.
+- Thêm/sửa nick Zalo phải chọn rõ gắn proxy hoặc "Không dùng proxy"; không để trạng thái proxy mơ hồ.
+- Proxy đã gắn bị lỗi hiện màu cam/đỏ, ghi rõ nick đã tự tạm dừng và không tự chạy bằng IP thật.
 - Bấm vào thẻ mở chi tiết: phiên, proxy, kiểm tra kết nối, giới hạn, nhật ký, đăng xuất/xoá dữ liệu.
 - Thêm tài khoản: chọn Telegram, Zalo QR, Facebook Fanpage; Facebook cá nhân chỉ hiện khi bật thử nghiệm.
 

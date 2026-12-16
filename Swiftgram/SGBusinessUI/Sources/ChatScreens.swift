@@ -313,7 +313,17 @@ public struct SGExternalChatView: View {
             }
             .navigationViewStyle(.stack)
         }
-        .task { await loadMessages() }
+        .task {
+            await loadMessages()
+            // Tin mới (listener Zalo ghi kho, poll Fanpage ở tầng app,
+            // trạng thái job gửi) cập nhật khi đang mở chat: nạp lại
+            // lặng mỗi 3 giây, huỷ khi rời màn hình.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { break }
+                await loadMessages(quiet: true)
+            }
+        }
         .onAppear {
             guard !didMarkRead else { return }
             didMarkRead = true
@@ -720,19 +730,22 @@ public struct SGExternalChatView: View {
 
     // MARK: Nạp lịch sử
 
-    private func loadMessages() async {
+    private func loadMessages(quiet: Bool = false) async {
         guard let onLoadMessages = actions.onLoadMessages else {
             loadState = .notConnected
             return
         }
-        if messages.isEmpty { loadState = .loading }
+        if messages.isEmpty && !quiet { loadState = .loading }
         let (loaded, error) = await onLoadMessages(summary)
         if Task.isCancelled { return }
         if let loaded {
-            messages = Self.merged(loaded: loaded, current: messages)
+            let merged = Self.merged(loaded: loaded, current: messages)
+            if merged != messages { messages = merged }
             loadState = .loaded
-            bannerError = error
-        } else {
+            // Nạp lặng không xoá banner lỗi gửi đang hiện, cũng không
+            // bật banner mới chỉ vì một vòng poll.
+            if !quiet { bannerError = error }
+        } else if !quiet || messages.isEmpty {
             loadState = .failed(error ?? "Chưa tải được lịch sử hội thoại. Kiểm tra kết nối rồi thử lại.")
         }
     }

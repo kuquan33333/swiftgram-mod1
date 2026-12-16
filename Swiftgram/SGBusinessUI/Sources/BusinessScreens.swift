@@ -5,6 +5,7 @@ import SGSwiftUI
 import LegacyUI
 import SGBusinessCore
 import SGAIEngine
+import SGUnifiedInbox
 
 // MARK: - Dữ liệu truyền vào
 
@@ -168,6 +169,9 @@ public struct SGBusinessHomeData: Sendable {
     public var appointments: [SGAppointment]
     public var catalog: SGShopCatalog
     public var bankAccount: SGBankAccountConfig
+    public var conversations: [SGConversationSummary]
+    /// Khoá Face ID/che đa nhiệm/trần cache/retention (Privacy.swift).
+    public var privacy: SGPrivacySummary
 
     public init(
         flags: SGFeatureFlags = SGFeatureFlags(),
@@ -186,7 +190,9 @@ public struct SGBusinessHomeData: Sendable {
         orders: [SGOrder] = [],
         appointments: [SGAppointment] = [],
         catalog: SGShopCatalog = SGShopCatalog(),
-        bankAccount: SGBankAccountConfig = SGBankAccountConfig()
+        bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
+        conversations: [SGConversationSummary] = [],
+        privacy: SGPrivacySummary = SGPrivacySummary()
     ) {
         self.flags = flags
         self.accounts = accounts
@@ -205,6 +211,8 @@ public struct SGBusinessHomeData: Sendable {
         self.appointments = appointments
         self.catalog = catalog
         self.bankAccount = bankAccount
+        self.conversations = conversations
+        self.privacy = privacy
     }
 
     public var followUpCount: Int {
@@ -272,6 +280,27 @@ public struct SGBusinessUIActions {
     public var onSaveBankAccount: ((SGBankAccountConfig) -> String?)?
     public var onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)?
     public var onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)?
+    /// Provider chat Zalo/Fanpage do tầng app cấp (lịch sử/gửi/AI/đã đọc).
+    public var chatActions: SGChatActions?
+    public var chatSendBlockedReason: ((SGConversationSummary) -> String?)?
+    /// Provider transport nhóm theo nick; nil = nền tảng chưa nối thật.
+    public var groupTransportProvider: ((SGBusinessAccount) -> (any SGGroupTransport)?)?
+    public var onGroupInviteReport: ((SGBusinessAccount, SGGroupInviteRunReport) -> Void)?
+    public var groupConsentProvider: ((SGBusinessAccount) -> Set<UUID>)?
+    public var groupCustomerIDProvider: ((SGBusinessAccount, String) -> UUID?)?
+    public var groupInvitedTodayProvider: ((SGBusinessAccount) -> Int)?
+    /// Xác thực mở khoá Business Suite; trả nil khi thành công.
+    public var onUnlockBusinessSuite: (() async -> String?)?
+    /// Bật/tắt khoá Face ID/mật mã (tầng app xác thực trước khi đổi).
+    public var onSetAppLockEnabled: ((Bool) async -> String?)?
+    /// Lưu cài đặt quyền riêng tư (trừ bật/tắt khoá) + áp dụng ngay.
+    public var onPrivacySettingsChanged: ((SGPrivacySettings) -> SGPrivacySummary?)?
+    public var onClearMediaCache: (() -> SGPrivacySummary?)?
+    public var onApplyHistoryRetention: (() -> SGHistoryPruneResult?)?
+    /// Xoá toàn bộ dữ liệu Business; tham số là cụm từ xác nhận đã gõ.
+    public var onWipeAllBusinessData: (@Sendable (String) -> String?)?
+    /// Dữ liệu ảnh avatar từ cache có trần dung lượng của tầng app.
+    public var avatarImageDataProvider: ((String) -> Data?)?
 
     public init(
         onRefreshData: (() async -> SGBusinessHomeData?)? = nil,
@@ -308,7 +337,21 @@ public struct SGBusinessUIActions {
         onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)? = nil,
         onSaveBankAccount: ((SGBankAccountConfig) -> String?)? = nil,
         onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)? = nil,
-        onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)? = nil
+        onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)? = nil,
+        chatActions: SGChatActions? = nil,
+        chatSendBlockedReason: ((SGConversationSummary) -> String?)? = nil,
+        groupTransportProvider: ((SGBusinessAccount) -> (any SGGroupTransport)?)? = nil,
+        onGroupInviteReport: ((SGBusinessAccount, SGGroupInviteRunReport) -> Void)? = nil,
+        groupConsentProvider: ((SGBusinessAccount) -> Set<UUID>)? = nil,
+        groupCustomerIDProvider: ((SGBusinessAccount, String) -> UUID?)? = nil,
+        groupInvitedTodayProvider: ((SGBusinessAccount) -> Int)? = nil,
+        onUnlockBusinessSuite: (() async -> String?)? = nil,
+        onSetAppLockEnabled: ((Bool) async -> String?)? = nil,
+        onPrivacySettingsChanged: ((SGPrivacySettings) -> SGPrivacySummary?)? = nil,
+        onClearMediaCache: (() -> SGPrivacySummary?)? = nil,
+        onApplyHistoryRetention: (() -> SGHistoryPruneResult?)? = nil,
+        onWipeAllBusinessData: (@Sendable (String) -> String?)? = nil,
+        avatarImageDataProvider: ((String) -> Data?)? = nil
     ) {
         self.onRefreshData = onRefreshData
         self.onFlagsChanged = onFlagsChanged
@@ -345,6 +388,20 @@ public struct SGBusinessUIActions {
         self.onSaveBankAccount = onSaveBankAccount
         self.onMergeCustomers = onMergeCustomers
         self.onImportCustomers = onImportCustomers
+        self.chatActions = chatActions
+        self.chatSendBlockedReason = chatSendBlockedReason
+        self.groupTransportProvider = groupTransportProvider
+        self.onGroupInviteReport = onGroupInviteReport
+        self.groupConsentProvider = groupConsentProvider
+        self.groupCustomerIDProvider = groupCustomerIDProvider
+        self.groupInvitedTodayProvider = groupInvitedTodayProvider
+        self.onUnlockBusinessSuite = onUnlockBusinessSuite
+        self.onSetAppLockEnabled = onSetAppLockEnabled
+        self.onPrivacySettingsChanged = onPrivacySettingsChanged
+        self.onClearMediaCache = onClearMediaCache
+        self.onApplyHistoryRetention = onApplyHistoryRetention
+        self.onWipeAllBusinessData = onWipeAllBusinessData
+        self.avatarImageDataProvider = avatarImageDataProvider
     }
 }
 
@@ -389,11 +446,14 @@ public struct SGBusinessSuiteHomeView: View {
     @State private var refreshError: String?
     public let actions: SGBusinessUIActions
     public weak var wrapperController: LegacyController?
+    /// Báo cài đặt quyền riêng tư mới lên cổng khoá ở root view.
+    public var onPrivacySummaryChanged: ((SGPrivacySummary) -> Void)?
 
-    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
+    public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil, onPrivacySummaryChanged: ((SGPrivacySummary) -> Void)? = nil) {
         _data = State(initialValue: data)
         self.actions = actions
         self.wrapperController = wrapperController
+        self.onPrivacySummaryChanged = onPrivacySummaryChanged
     }
 
     private func refresh() async {
@@ -414,6 +474,39 @@ public struct SGBusinessSuiteHomeView: View {
                 Section { SGErrorBanner(message: refreshError) }
             }
             Section("Business Suite") {
+                NavigationLink {
+                    SGUnifiedInboxView(
+                        container: SGUnifiedInboxContainer(
+                            store: SGUnifiedInboxStore(items: data.conversations)),
+                        onSelect: { _ in },
+                        onRefresh: {
+                            guard let updated = await actions.onRefreshData?() else { return nil }
+                            data = updated
+                            return SGUnifiedInboxContainer(
+                                store: SGUnifiedInboxStore(items: updated.conversations))
+                        },
+                        avatarImageProvider: actions.avatarImageDataProvider.map { provider in
+                            { key in provider(key).flatMap { UIImage(data: $0) } }
+                        },
+                        chatActions: actions.chatActions,
+                        // Mẫu nhanh lấy từ rules hiện tại của dữ liệu,
+                        // không chụp cứng lúc tạo uiActions (sửa luật
+                        // trong cùng phiên phải thấy ngay).
+                        chatQuickReplies: SGChatQuickReply.from(rules: data.rules),
+                        chatAccountNameProvider: { key in
+                            data.accounts.first(where: { $0.key == key })?.displayName
+                        },
+                        chatSendBlockedReasonProvider: actions.chatSendBlockedReason)
+                        .navigationTitle("Hộp thư chung")
+                } label: {
+                    SGMenuRow(
+                        systemImage: "tray.full.fill",
+                        color: .indigo,
+                        title: "Hộp thư chung",
+                        value: data.conversations.contains(where: { $0.unreadCount > 0 })
+                            ? "\(data.conversations.reduce(0) { $0 + $1.unreadCount }) chưa đọc" : nil
+                    )
+                }
                 NavigationLink {
                     SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
                 } label: {
@@ -455,7 +548,23 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGGroupsView(accounts: data.accounts)
+                    SGGroupsView(
+                        accounts: data.accounts,
+                        transportProvider: { account in
+                            actions.groupTransportProvider?(account)
+                        },
+                        consentProvider: { account in
+                            actions.groupConsentProvider?(account) ?? []
+                        },
+                        customerIDProvider: { account, remoteID in
+                            actions.groupCustomerIDProvider?(account, remoteID)
+                        },
+                        invitedTodayProvider: { account in
+                            actions.groupInvitedTodayProvider?(account) ?? 0
+                        },
+                        onInviteReport: { account, report in
+                            actions.onGroupInviteReport?(account, report)
+                        })
                 } label: {
                     SGMenuRow(systemImage: "person.3.fill", color: .teal, title: "Nhóm", value: nil)
                 }
@@ -502,6 +611,18 @@ public struct SGBusinessSuiteHomeView: View {
                     SGMenuRow(systemImage: "lock.shield.fill", color: .indigo, title: "Sao lưu mã hoá", value: nil)
                 }
                 NavigationLink {
+                    SGPrivacySettingsView(summary: data.privacy, actions: actions) { summary in
+                        data.privacy = summary
+                        onPrivacySummaryChanged?(summary)
+                    }
+                } label: {
+                    SGMenuRow(
+                        systemImage: "lock.shield.fill",
+                        color: .blue,
+                        title: "Quyền riêng tư & dữ liệu",
+                        value: data.privacy.settings.appLockEnabled ? "Đã khoá" : nil)
+                }
+                NavigationLink {
                     SGLegalView()
                 } label: {
                     SGMenuRow(systemImage: "doc.text.fill", color: .gray, title: "Điều khoản & Quyền riêng tư", value: nil)
@@ -525,22 +646,174 @@ public struct SGBusinessSuiteHomeView: View {
 }
 
 /// Bản bọc có điều hướng riêng, tiện cho xem trước và nhúng từ UIKit.
+///
+/// Cổng khoá Business Suite nằm ở đây: bật khoá Face ID/mật mã thì mở
+/// Business Suite (từ Cài đặt hoặc tab CRM) phải xác thực trước khi
+/// thấy dữ liệu; rời app quá thời gian ân hạn cũng khoá lại. Khi app
+/// không còn ở tiền cảnh, lớp che phủ kín nội dung để ảnh màn hình đa
+/// nhiệm không lộ CRM (tầng app còn một lớp phủ UIKit trên toàn cửa
+/// sổ cho cả phần ngoài Business Suite).
 public struct SGBusinessSuiteRootView: View {
     public let data: SGBusinessHomeData
     public let actions: SGBusinessUIActions
     public weak var wrapperController: LegacyController?
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isLocked: Bool
+    @State private var privacySettings: SGPrivacySettings
+    @State private var isUnlocking = false
+    @State private var unlockError: String?
+    @State private var backgroundedAt: Date?
+
     public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
         self.data = data
         self.actions = actions
         self.wrapperController = wrapperController
+        _isLocked = State(initialValue: data.privacy.lockRequiredAtEntry)
+        _privacySettings = State(initialValue: data.privacy.settings)
+    }
+
+    private var settings: SGPrivacySettings { privacySettings }
+
+    private var shouldCover: Bool {
+        let visibility: SGAppVisibility
+        switch scenePhase {
+        case .active: visibility = .active
+        case .inactive: visibility = .inactive
+        case .background: visibility = .background
+        @unknown default: visibility = .inactive
+        }
+        return SGPrivacyPolicy.shouldCover(
+            settings: settings, visibility: visibility, isLocked: isLocked)
     }
 
     public var body: some View {
-        NavigationView {
-            SGBusinessSuiteHomeView(data: data, actions: actions, wrapperController: wrapperController)
+        ZStack {
+            NavigationView {
+                SGBusinessSuiteHomeView(data: data, actions: actions, wrapperController: wrapperController) { summary in
+                    privacySettings = summary.settings
+                    if !summary.settings.appLockEnabled {
+                        isLocked = false
+                        backgroundedAt = nil
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
+            // Đang khoá thì nội dung dưới không nhận chạm và không đọc
+            // được bằng VoiceOver qua lớp khoá.
+            .disabled(isLocked)
+            .accessibilityHidden(isLocked)
+
+            if isLocked {
+                lockScreen
+            }
+            if shouldCover {
+                SGPrivacyCoverView()
+            }
         }
-        .navigationViewStyle(.stack)
+        .onAppear {
+            if isLocked { unlock() }
+        }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .inactive, .background:
+                if backgroundedAt == nil { backgroundedAt = Date() }
+            case .active:
+                relockIfNeeded()
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    /// Quay lại tiền cảnh: rời quá thời gian ân hạn thì khoá lại.
+    private func relockIfNeeded() {
+        guard settings.appLockEnabled, !isLocked,
+              let backgroundedAt else { return }
+        if SGPrivacyPolicy.requiresUnlock(
+            settings: settings,
+            lastUnlockedAt: backgroundedAt,
+            backgroundedAt: backgroundedAt,
+            now: Date()) {
+            isLocked = true
+            unlock()
+        } else {
+            self.backgroundedAt = nil
+        }
+    }
+
+    private func unlock() {
+        guard !isUnlocking else { return }
+        guard let onUnlock = actions.onUnlockBusinessSuite else {
+            unlockError = "Chưa nối xác thực nên chưa mở khoá được. Cập nhật ứng dụng rồi thử lại."
+            return
+        }
+        isUnlocking = true
+        Task {
+            let error = await onUnlock()
+            isUnlocking = false
+            if let error {
+                unlockError = error
+            } else {
+                unlockError = nil
+                backgroundedAt = nil
+                isLocked = false
+            }
+        }
+    }
+
+    private var lockScreen: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 56))
+                .foregroundColor(.secondary)
+                .accessibilityHidden(true)
+            Text("Business Suite đã khoá")
+                .font(.headline)
+            Text("Xác thực bằng \(data.privacy.authenticationLabel ?? "Face ID hoặc mật mã máy") để xem dữ liệu khách hàng.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            if let unlockError {
+                SGErrorBanner(message: unlockError)
+            }
+            Button {
+                unlock()
+            } label: {
+                if isUnlocking {
+                    ProgressView()
+                } else {
+                    Text("Mở khoá")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isUnlocking)
+            .accessibilityLabel("Mở khoá Business Suite")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground).ignoresSafeArea())
+    }
+}
+
+/// Lớp che kín nội dung khi app ở màn hình đa nhiệm/không tiền cảnh.
+struct SGPrivacyCoverView: View {
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 56))
+                .foregroundColor(.secondary)
+                .accessibilityHidden(true)
+            Text("Business Suite")
+                .font(.headline)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Nội dung đã được che để bảo vệ quyền riêng tư")
     }
 }
 
@@ -653,6 +926,13 @@ public struct SGCRMView: View {
                     SGMenuRow(
                         systemImage: "person.2.badge.gearshape.fill", color: .blue,
                         title: "Gộp & nhập khách", value: nil)
+                }
+                NavigationLink {
+                    SGRevenueReportView(orders: orders, customers: customers)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "chart.bar.fill", color: .green,
+                        title: "Báo cáo doanh thu", value: nil)
                 }
             }
             Section("Khách hàng") {

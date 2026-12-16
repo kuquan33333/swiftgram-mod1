@@ -11,6 +11,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
+    sdk_frameworks = [
+        "LocalAuthentication",
+    ],
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
         "//Swiftgram/SGBusinessStorage:SGBusinessStorage",

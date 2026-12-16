@@ -26,7 +26,7 @@ Người dùng chính:
 - Phiên Web riêng, cookie lưu Keychain.
 - Nghe tin, gửi tin, ảnh, video, file, sticker, vị trí, danh thiếp theo khả năng lõi.
 - Danh bạ, nhóm, lời mời kết bạn, tìm bạn theo số điện thoại/QR theo khả năng lõi.
-- Mỗi nick Zalo có proxy, hàng đợi gửi, giới hạn và trạng thái riêng.
+- Mỗi nick Zalo có hàng đợi gửi, giới hạn và trạng thái riêng; proxy là tuỳ chọn theo nick — chỉ không proxy khi người dùng chọn rõ "Không dùng proxy".
 - App Zalo gốc vẫn là thiết bị chính; không giả lập đăng nhập điện thoại.
 
 ### Facebook Fanpage — đường chính thức
@@ -34,7 +34,7 @@ Người dùng chính:
 - Kết nối Page qua Meta Messenger Platform/webhook.
 - Nhận tin, trả lời, private reply theo chính sách Meta, cửa sổ nhắn tin 24 giờ.
 - CRM và AI dùng chung với Telegram/Zalo.
-- Cần relay/webhook để nhận sự kiện ổn định và gửi thông báo đẩy về app.
+- Cần relay/webhook để nhận sự kiện ổn định và gửi thông báo đẩy về app. Trạng thái hiện tại: relay Fanpage **chưa deploy**, nên chưa hứa nhận webhook/push Fanpage thật.
 
 ### Facebook cá nhân — thử nghiệm sau
 
@@ -73,6 +73,7 @@ Người dùng chính:
 - Nhập/xuất CSV, TXT, vCard, XLSX; xem trước, báo lỗi từng dòng, chống trùng.
 - Sao lưu/khôi phục có mã hoá, xuất báo cáo.
 - Opt-out và đồng ý nhận tin theo từng mục đích.
+- CRM mở từ Business Suite trong Cài đặt; tab CRM ở thanh dưới chỉ là tuỳ chọn, mặc định tắt (doc 15).
 
 ### 3.4 Tự động hoá và AI
 
@@ -96,11 +97,12 @@ Người dùng chính:
 ### 3.6 Tài khoản và proxy
 
 - Thêm/xoá/bật/tắt tài khoản Telegram, Zalo, Facebook.
-- Mỗi tài khoản: phiên, proxy, hàng đợi, giới hạn, nhật ký lỗi, trạng thái sức khoẻ.
-- Proxy HTTP/SOCKS5 cho Zalo/Facebook; SOCKS5/MTProto cho Telegram theo khả năng lõi.
-- Kiểm tra proxy: IP thoát, độ trễ, quốc gia, lần kiểm tra cuối.
-- Proxy lỗi thì nick tự tạm dừng, không chạy bằng IP thật.
-- Không xoay IP liên tục. Một nick gắn ổn định với một proxy.
+- Mỗi tài khoản: phiên, hàng đợi, giới hạn, nhật ký lỗi, trạng thái sức khoẻ; proxy tuỳ chọn theo nick.
+- Zalo: người dùng chọn rõ một trong hai — gắn proxy HTTP/SOCKS5, hoặc "Không dùng proxy". Không suy diễn không-proxy từ việc chưa cấu hình/thiếu proxy.
+- Proxy HTTP/SOCKS5 cho Facebook khi áp dụng; SOCKS5/MTProto cho Telegram theo khả năng lõi.
+- Kiểm tra proxy đã gắn: IP thoát, độ trễ, quốc gia, lần kiểm tra cuối.
+- Proxy đã gắn bị lỗi/chưa khoẻ thì nick tự tạm dừng, không tự fallback sang IP thật/không proxy; muốn bỏ proxy phải do người dùng chọn rõ.
+- Không xoay IP liên tục. Một nick gắn proxy thì gắn ổn định với một proxy.
 
 ### 3.7 Thông báo
 

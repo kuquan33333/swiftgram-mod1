@@ -389,6 +389,11 @@ public extension SGImportExport {
                 for part in parts.dropFirst() {
                     if phoneRaw == nil, looksLikePhone(part) {
                         phoneRaw = part
+                    } else if phoneRaw == nil, Self.isShortPhoneAttempt(part) {
+                        // Cột toàn số nhưng quá ngắn (vd "123"): người
+                        // dùng định nhập SĐT, báo lỗi thay vì lặng lẽ
+                        // biến thành nhãn và thêm khách không số.
+                        phoneRaw = part
                     } else if !part.isEmpty {
                         tags += part.split(separator: ",")
                             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -463,6 +468,14 @@ public extension SGImportExport {
         guard !value.isEmpty else { return false }
         let digits = value.filter { $0.isNumber }
         guard digits.count >= 9, digits.count <= 15 else { return false }
+        return value.allSatisfy { $0.isNumber || "+ .-()".contains($0) }
+    }
+
+    /// Chuỗi chỉ gồm ký tự số điện thoại nhưng chưa đủ 9 chữ số.
+    static func isShortPhoneAttempt(_ raw: String) -> Bool {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        let digits = value.filter { $0.isNumber }
+        guard digits.count >= 3, digits.count < 9 else { return false }
         return value.allSatisfy { $0.isNumber || "+ .-()".contains($0) }
     }
 

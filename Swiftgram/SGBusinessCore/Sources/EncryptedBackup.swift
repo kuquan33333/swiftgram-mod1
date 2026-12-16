@@ -51,8 +51,8 @@ public struct SGEncryptedBackupMetadata: Equatable, Sendable {
 }
 
 /// Xem trước sau khi giải mã, trước khi người dùng xác nhận khôi phục.
-/// `backup` chỉ chứa tài khoản/khách/cờ tính năng; không chứa token, cookie,
-/// mật khẩu proxy hay API key.
+/// `backup` chứa tài khoản/khách/cờ/đơn/lịch/catalog/VietQR; không chứa
+/// token, cookie, mật khẩu proxy hay API key.
 public struct SGEncryptedBackupPreview: Sendable {
     public var metadata: SGEncryptedBackupMetadata
     public var exportedAt: Date
@@ -60,6 +60,10 @@ public struct SGEncryptedBackupPreview: Sendable {
     public var customerCount: Int
     public var accountCountByPlatform: [SGPlatform: Int]
     public var optedOutCustomerCount: Int
+    public var orderCount: Int
+    public var appointmentCount: Int
+    public var productCount: Int
+    public var hasBankAccount: Bool
     public var automationEnabled: Bool
     public var killSwitchEnabled: Bool
     public var excludesSecrets: Bool
@@ -187,6 +191,10 @@ public extension SGBusinessBackup {
             customerCount: backup.customers.count,
             accountCountByPlatform: byPlatform,
             optedOutCustomerCount: backup.customers.filter(\.optedOut).count,
+            orderCount: backup.orders.count,
+            appointmentCount: backup.appointments.count,
+            productCount: backup.catalog.products.count,
+            hasBankAccount: backup.bankAccount?.isConfigured ?? false,
             automationEnabled: backup.flags.automation,
             killSwitchEnabled: backup.flags.killSwitch,
             excludesSecrets: true,

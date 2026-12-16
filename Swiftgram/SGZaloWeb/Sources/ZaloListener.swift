@@ -300,7 +300,13 @@ public final class SGZaloWebListener: @unchecked Sendable {
             senderName: SGZaloWebTransport.stringValue(message["dName"]) ?? "",
             conversationTitle: isGroup
                 ? SGZaloWebTransport.stringValue(message["groupName"]) : nil,
-            text: text, timestamp: timestamp, isGroup: isGroup, isFromSelf: isSelf)
+            text: text, timestamp: timestamp, isGroup: isGroup, isFromSelf: isSelf,
+            cliMessageID: SGZaloWebTransport.stringValue(message["cliMsgId"]),
+            msgType: SGZaloWebTransport.stringValue(message["msgType"]),
+            receiptST: SGZaloWebTransport.intValue(message["st"]),
+            receiptAT: SGZaloWebTransport.intValue(message["at"]),
+            receiptCMD: SGZaloWebTransport.intValue(message["cmd"]),
+            rawTimestampMs: SGZaloWebTransport.intValue(message["ts"]).map(Int64.init))
     }
 
     private func emitTyping(payload: Data) {

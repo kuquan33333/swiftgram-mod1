@@ -52,6 +52,15 @@ public struct SGZaloRawMessage: Sendable, Equatable {
     public var isGroup: Bool
     public var isFromSelf: Bool
     public var unreadCount: Int
+    /// Trường giao thức gốc để gửi seen/delivered (sendSeenEvent.js
+    /// đọc cliMsgId/msgType/st/at/cmd/ts từ object tin). Nil nếu
+    /// nguồn tin không có — không bịa giá trị.
+    public var cliMessageID: String?
+    public var msgType: String?
+    public var receiptST: Int?
+    public var receiptAT: Int?
+    public var receiptCMD: Int?
+    public var rawTimestampMs: Int64?
 
     public init(
         messageID: String,
@@ -63,7 +72,13 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         timestamp: Date,
         isGroup: Bool = false,
         isFromSelf: Bool = false,
-        unreadCount: Int = 0
+        unreadCount: Int = 0,
+        cliMessageID: String? = nil,
+        msgType: String? = nil,
+        receiptST: Int? = nil,
+        receiptAT: Int? = nil,
+        receiptCMD: Int? = nil,
+        rawTimestampMs: Int64? = nil
     ) {
         self.messageID = messageID
         self.conversationID = conversationID
@@ -75,6 +90,12 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         self.isGroup = isGroup
         self.isFromSelf = isFromSelf
         self.unreadCount = unreadCount
+        self.cliMessageID = cliMessageID
+        self.msgType = msgType
+        self.receiptST = receiptST
+        self.receiptAT = receiptAT
+        self.receiptCMD = receiptCMD
+        self.rawTimestampMs = rawTimestampMs
     }
 }
 

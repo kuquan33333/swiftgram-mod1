@@ -86,8 +86,8 @@ tảng. Trước vòng này staging mới có một phần lõi:
 
 ## Còn thiếu / chưa làm
 
-- Nhập XLSX, ảnh sản phẩm, bật/tắt bán từng sản phẩm, danh sách ngân
-  hàng chọn sẵn theo BIN (hiện nhập BIN thủ công có hướng dẫn).
+- Ảnh sản phẩm, bật/tắt bán từng sản phẩm, danh sách ngân hàng chọn
+  sẵn theo BIN (hiện nhập BIN thủ công có hướng dẫn).
 - Gửi VietQR/sản phẩm/lịch hẹn trực tiếp từ composer chat; hiện thao tác
   trong CRM, sao chép mã VietQR để gửi tay.
 - Đối soát thanh toán tự động/webhook ngân hàng: người dùng vẫn kiểm tra
@@ -95,6 +95,52 @@ tảng. Trước vòng này staging mới có một phần lõi:
   chưa có hãng vận chuyển/mã vận đơn/phí theo địa chỉ.
 - Bấm thông báo lịch hẹn chưa mở thẳng hồ sơ khách/lịch hẹn; thông báo
   chỉ nhắc trên máy và phụ thuộc quyền thông báo iOS.
-- Ghi chú/lịch sử chăm sóc riêng trong hồ sơ khách, báo cáo doanh thu
-  theo kỳ/khách/sản phẩm và sao lưu mã hoá chưa gồm đơn/lịch/catalog/
-  tài khoản VietQR (backup hiện gồm tài khoản/khách/cấu hình).
+- Ghi chú/lịch sử chăm sóc riêng trong hồ sơ khách. Báo cáo doanh thu
+  và xuất XLSX ở vòng riêng (RevenueReport/XLSXExport).
+
+## Bổ sung 16/12/2026 (staging, chưa push/build/iPhone): XLSX + backup v2
+
+- **Nhập XLSX** (`SGBusinessCore/XLSXImport.swift`, thuần Swift không
+  thư viện): đọc ZIP stored/deflate + inflate RFC 1951 + XML tối thiểu
+  (sharedStrings, inlineStr, rich text, sheet đầu tiên theo
+  workbook/rels), chỉ lấy giá trị đã lưu trong ô, không chạy công
+  thức/macro. Trần: file 10MB, giải nén 32MB, 20.000 dòng, 64 cột
+  (chống zip-bomb). Nhận diện cột Tên/SĐT/Nhãn (kể cả "Họ tên", "Số
+  điện thoại"), không tiêu đề thì cột 1/2/3 = tên/SĐT/nhãn (CSV không
+  tiêu đề cũng giữ dòng đầu, trước đây bị nuốt làm tiêu đề). Ô số mất
+  số 0 đầu (901234567) và dạng 8490.../khoa học được sửa đúng hai
+  dạng đó; trùng số báo lỗi từng dòng như CSV. UI màn Gộp & nhập khách
+  nhận `.xlsx` (kể cả file đổi đuôi nhưng ruột ZIP).
+- **Sao lưu mã hoá v2**: thêm đơn hàng, lịch hẹn, catalog AI (sản
+  phẩm/kiến thức/phí/giảm giá) và tài khoản nhận VietQR vào cùng file
+  mã hoá PBKDF2 + ChaCha20-Poly1305; vẫn không chứa token/cookie/API
+  key/mật khẩu proxy. File v1 cũ khôi phục được. Xem trước hiện số
+  đơn/lịch/sản phẩm + có VietQR hay không.
+- **Luật khôi phục**: dữ liệu hiện tại thắng khi trùng mã — đơn đã thu
+  tiền không bị bản cũ hạ trạng thái, tài khoản nhận tiền đang dùng
+  không bị đổi lặng lẽ, catalog hiện tại giữ nguyên phần trùng; backup
+  bổ sung phần máy chưa có, đơn/lịch của khách không tồn tại bị bỏ
+  (không mồ côi), không trừ tồn kho lại, lịch còn hạn được đặt lại
+  nhắc trên máy. Ghi lỗi một phần thì báo rõ số mục chưa lưu.
+- Kiểm chứng Linux: `XLSXBackupTests` 8/8 (fixture XLSX deflate/stored
+  thật, backup v2 round-trip + preview, v1 decode, gộp an toàn) trong
+  bộ Core; module Core/Zalo/Storage biên dịch warnings-as-errors.
+  Chưa typecheck SwiftUI/Xcode, chưa chọn file thật trên iPhone,
+  chưa khôi phục trên máy thứ hai.
+- **Xuất XLSX + CSV Excel** (`SGBusinessCore/XLSXExport.swift`, thuần
+  Swift): ZIP stored + XML Office Open XML một trang tính, đóng băng
+  dòng tiêu đề + bộ lọc; điểm/tiền là ô số, SĐT là chữ giữ số 0 đầu,
+  tên bắt đầu "=" không thành công thức (inlineStr). Màn Gộp & nhập
+  khách xuất `.xlsx` và CSV có BOM/CRLF để Excel đọc đúng dấu; sửa
+  luôn parser CSV không nhận CRLF (Swift gộp thành một Character).
+- **Báo cáo doanh thu theo kỳ** (`SGBusinessCore/RevenueReport.swift`
+  + màn `SGRevenueReportView` trong CRM): theo ngày (30 ngày)/tuần
+  (12 tuần)/tháng (12 tháng), chỉ đơn đã thu tiền tính doanh thu theo
+  `updatedAt`, mốc trống vẫn hiện, kèm trung bình đơn, chờ thanh toán,
+  đơn huỷ, khách/sản phẩm bán chạy nhất kỳ; xuất `.xlsx`/CSV Excel.
+- Kiểm chứng Linux bổ sung: `RevenueXLSXExportTests` 7/7, file XLSX
+  xuất đọc lại bằng openpyxl đúng SĐT dạng chữ/điểm dạng số, toàn bộ
+  Core 107 test còn 1 fail có sẵn ở kỳ vọng byte VietQR (code đúng
+  15 byte, test chờ 16), preflight + self-test đạt, parse Swift UI đã
+  chạm đạt. Chưa typecheck SwiftUI/Xcode, chưa test iPhone/Excel thật
+  trên máy anh.

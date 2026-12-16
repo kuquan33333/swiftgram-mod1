@@ -25,7 +25,14 @@ extension SGBusinessApp {
             },
             sender: { [weak self] request in
                 guard let self else { return nil }
-                return await self.enqueueAutomationJob(request)
+                let job = await self.enqueueAutomationJob(request)
+                if let job {
+                    self.recordChatMessage(
+                        conversation: request.conversation, messageID: job.id.uuidString,
+                        text: request.text, isOutgoing: true,
+                        sentAt: request.now, state: .queued)
+                }
+                return job
             },
             handoffNotifier: { [weak self] task in
                 guard let self else { return }
@@ -125,7 +132,7 @@ extension SGBusinessApp {
 
     /// Gửi dần job Facebook tới hạn; job retry hẹn tương lai thì dừng,
     /// lần poll/execute sau sẽ drain tiếp. Không vòng lặp vô hạn.
-    private func drainFacebookJobs(page: SGFacebookPage) {
+    func drainFacebookJobs(page: SGFacebookPage) {
         let client = makeFacebookPageClient(page: page)
         let transport = SGFacebookGraphTransport(tokenProvider: { pageID in
             try? SGKeychainSecretStore().secret(ref: SGFBOAuth.tokenRef(pageID: pageID))

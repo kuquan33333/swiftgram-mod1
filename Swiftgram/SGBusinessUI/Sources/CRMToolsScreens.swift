@@ -816,10 +816,10 @@ public struct SGCustomerToolsView: View {
                     }
                 }
             }
-            Section("Nhập khách từ TXT / CSV / vCard") {
+            Section("Nhập khách từ Excel / TXT / CSV / vCard") {
                 Button { showingImporter = true } label: {
                     Label(
-                        importFileName.isEmpty ? "Chọn file TXT, CSV hoặc vCard" : importFileName,
+                        importFileName.isEmpty ? "Chọn file Excel (.xlsx), TXT, CSV hoặc vCard" : importFileName,
                         systemImage: "doc.badge.plus")
                 }
                 Text("Hoặc dán danh sách vào đây, mỗi dòng một khách:")
@@ -870,9 +870,15 @@ public struct SGCustomerToolsView: View {
             }
             Section("Xuất danh sách khách") {
                 Button {
+                    exportXLSX()
+                } label: {
+                    Label("Xuất Excel (.xlsx) để lưu/chia sẻ", systemImage: "tablecells")
+                }
+                .disabled(customers.isEmpty)
+                Button {
                     exportCSV()
                 } label: {
-                    Label("Xuất CSV để lưu/chia sẻ", systemImage: "square.and.arrow.up")
+                    Label("Xuất CSV cho Excel", systemImage: "square.and.arrow.up")
                 }
                 .disabled(customers.isEmpty)
             }
@@ -891,7 +897,7 @@ public struct SGCustomerToolsView: View {
         }
         .fileImporter(
             isPresented: $showingImporter,
-            allowedContentTypes: [.plainText, .commaSeparatedText, .vCard, .data],
+            allowedContentTypes: [.plainText, .commaSeparatedText, .vCard, .spreadsheet, .data],
             allowsMultipleSelection: false
         ) { result in
             importFile(result)
@@ -954,12 +960,23 @@ public struct SGCustomerToolsView: View {
                     errorMessage = "File vượt quá 10 MB."
                     return
                 }
-                guard let text = String(data: data, encoding: .utf8)
-                    ?? String(data: data, encoding: .utf16) else {
-                    errorMessage = "File không đọc được dạng chữ. Hãy lưu lại dạng TXT/CSV UTF-8."
+                let ext = url.pathExtension.lowercased()
+                // XLSX là file nén nhị phân: đọc theo byte, không qua
+                // chuỗi chữ. Nhận cả khi đuôi file bị đổi tên nhưng
+                // ruột là ZIP chứa trang tính Excel.
+                if ext == "xlsx" || (data.count > 4 && data[0] == 0x50 && data[1] == 0x4B) {
+                    preview = SGImportExport.parseXLSX(data)
+                    importFileName = url.lastPathComponent
+                    importText = ""
+                    statusMessage = nil
+                    errorMessage = nil
                     return
                 }
-                let ext = url.pathExtension.lowercased()
+                guard let text = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .utf16) else {
+                    errorMessage = "File không đọc được dạng chữ. Hãy lưu lại dạng TXT/CSV UTF-8 hoặc Excel .xlsx."
+                    return
+                }
                 if ext == "csv" {
                     preview = SGImportExport.parseCSV(text)
                 } else if ext == "vcf" || text.uppercased().contains("BEGIN:VCARD") {
@@ -1021,8 +1038,23 @@ public struct SGCustomerToolsView: View {
         importFileName = ""
     }
 
+    private func exportXLSX() {
+        let data = SGImportExport.exportCustomersXLSX(customers: customers)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("khach-hang-crm.xlsx")
+        do {
+            try data.write(to: url, options: [.atomic])
+            exportURL = url
+            showingShareSheet = true
+            errorMessage = nil
+        } catch {
+            errorMessage = "Không tạo được file Excel: \(error.localizedDescription)"
+        }
+    }
+
     private func exportCSV() {
-        let csv = SGImportExport.exportCSV(customers: customers)
+        // CSV có BOM/CRLF để Excel đọc đúng dấu tiếng Việt.
+        let csv = SGImportExport.exportExcelCSV(customers: customers)
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("khach-hang-crm.csv")
         do {
