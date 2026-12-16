@@ -1,5 +1,7 @@
 import SGSimpleSettings
 import SGStrings
+import SGBusinessApp // MARK: Swiftgram Muse
+import SGBusinessUI
 import CountrySelectionUI
 import Foundation
 import UIKit
@@ -175,5 +177,11 @@ func sgPeerInfoSettingsItems(context: AccountContext, paymentsEnabled: Bool, pre
     items.append(PeerInfoScreenDisclosureItem(id: 1, label: swiftgramLabel, text: "Swiftgram", icon: PresentationResourcesSettings.swiftgram, action: {
         interaction.openSettings(.swiftgram)
     }))
+    // MARK: Swiftgram Muse — Business Suite ngay dưới Swiftgram Pro/
+    // Swiftgram trong Cài đặt chính, không phải đi qua trang Swiftgram.
+    items.append(PeerInfoScreenDisclosureItem(id: 2, label: .text("CRM · Zalo · Facebook · AI"), text: "Business Suite", icon: PresentationResourcesSettings.business, action: {
+        interaction.getController()?.push(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions(), presentationData: presentationData))
+    }))
+    //
     return items
 }

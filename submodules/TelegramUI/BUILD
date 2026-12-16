@@ -7,6 +7,10 @@ load(
 
 sgdeps = [
     "//Swiftgram/SGSettingsUI:SGSettingsUI",
+    "//Swiftgram/SGBusinessCore:SGBusinessCore", # MARK: Swiftgram Muse
+    "//Swiftgram/SGBusinessApp:SGBusinessApp",
+    "//Swiftgram/SGBusinessUI:SGBusinessUI",
+    "//Swiftgram/SGUnifiedInbox:SGUnifiedInbox",
     "//Swiftgram/SGConfig:SGConfig",
     "//Swiftgram/SGAPIWebSettings:SGAPIWebSettings",
     "//Swiftgram/SGAppGroupIdentifier:SGAppGroupIdentifier",
@@ -22,6 +26,13 @@ sgdeps = [
     "//Swiftgram/SGIAP:SGIAP",
     "//Swiftgram/SGPayWall:SGPayWall",
     "//Swiftgram/SGProUI:SGProUI",
+    # AppDelegate import trực tiếp SGAPI/SGAPIToken, AppDelegate +
+    # TelegramRootController import trực tiếp MediaEditor: khai dep trực
+    # tiếp thay vì dựa transitive qua SGProUI/MediaEditorScreen (upstream
+    # tỉa dep là gãy import). Label copy từ SGProUI/PeerInfoScreen BUILD.
+    "//Swiftgram/SGAPI:SGAPI",
+    "//Swiftgram/SGAPIToken:SGAPIToken",
+    "//submodules/TelegramUI/Components/MediaEditor",
     "//Swiftgram/SGKeychainBackupManager:SGKeychainBackupManager",
     "//Swiftgram/SGGHSettings:SGGHSettings",
     # "//Swiftgram/SGContentAnalysis:SGContentAnalysis"

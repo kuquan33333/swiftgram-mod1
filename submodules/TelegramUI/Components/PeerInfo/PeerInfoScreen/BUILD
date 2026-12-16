@@ -3,6 +3,8 @@ load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 # MARK: Swiftgram
 sgdeps = [
     "//Swiftgram/SGSettingsUI:SGSettingsUI",
+    "//Swiftgram/SGBusinessApp:SGBusinessApp", # MARK: Swiftgram Muse
+    "//Swiftgram/SGBusinessUI:SGBusinessUI",
     "//Swiftgram/SGStrings:SGStrings",
     "//Swiftgram/SGSimpleSettings:SGSimpleSettings",
 
@@ -60,6 +62,7 @@ swift_library(
         "//submodules/Components/ComponentDisplayAdapters",
         "//submodules/ComponentFlow",
         "//submodules/ContextUI",
+        "//submodules/CountrySelectionUI:CountrySelectionUI", # MARK: Swiftgram Muse — SGPeerInfoRows import trực tiếp
         "//submodules/PeerInfoUI/CreateExternalMediaStreamScreen",
         "//submodules/DeviceAccess",
         "//submodules/Display",

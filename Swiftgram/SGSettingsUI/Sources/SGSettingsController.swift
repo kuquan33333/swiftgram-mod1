@@ -5,6 +5,8 @@ import SGStrings
 import SGAPIToken
 
 import SGItemListUI
+import SGBusinessUI
+import SGBusinessApp
 import Foundation
 import UIKit
 import Display
@@ -28,6 +30,7 @@ private enum SGControllerSection: Int32, SGItemListSection {
     case search
     case trending
     case content
+    case business // MARK: Swiftgram Muse — rawValue quyết định thứ tự section
     case tabs
     case folders
     case chatList
@@ -146,6 +149,7 @@ private enum SGDisclosureLink: String {
     case contentSettings
     case languageSettings
     case deletedMessagesLog // MARK: Swiftgram Mod
+    case businessSuite // MARK: Swiftgram Muse
 }
 
 private struct PeerNameColorScreenState: Equatable {
@@ -187,6 +191,11 @@ private func SGControllerEntries(presentationData: PresentationData, callListSet
         id.increment(1)
     }
     
+    // MARK: Swiftgram Muse — Business Suite mở từ Cài đặt, không đổi thanh tab
+    entries.append(.header(id: id.count, section: .business, text: "BUSINESS SUITE", badge: nil))
+    entries.append(.disclosure(id: id.count, section: .business, link: .businessSuite, text: "CRM · Zalo · Facebook · AI"))
+    entries.append(.notice(id: id.count, section: .business, text: "Hộp thư chung ở tab Chat. CRM, tự động hoá, tài khoản, proxy và chiến dịch quản trị tại đây."))
+
     entries.append(.header(id: id.count, section: .tabs, text: i18n("Settings.Tabs.Header", lang), badge: nil))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .hideTabBar, value: SGSimpleSettings.shared.hideTabBar, text: i18n("Settings.Tabs.HideTabBar", lang), enabled: true))
     entries.append(.toggle(id: id.count, section: .tabs, settingName: .showContactsTab, value: callListSettings.showContactsTab, text: i18n("Settings.Tabs.ShowContacts", lang), enabled: !SGSimpleSettings.shared.hideTabBar))
@@ -259,7 +268,7 @@ private func SGControllerEntries(presentationData: PresentationData, callListSet
     entries.append(.notice(id: id.count, section: .voiceMessages, text: i18n("Settings.forceBuiltInMic.Notice", lang)))
 
     entries.append(.header(id: id.count, section: .calls, text: strings.Calls_TabTitle.uppercased(), badge: nil))
-    entries.append(.toggle(id: id.count, section: .calls, settingName: .enableVoipTcp, value: experimentalUISettings.enableVoipTcp, text: "Force TCP", enabled: true))
+    entries.append(.toggle(id: id.count, section: .calls, settingName: .enableVoipTcp, value: experimentalUISettings.enableVoipTcp, text: i18n("Settings.Calls.ForceTCP", lang), enabled: true))
     entries.append(.notice(id: id.count, section: .calls, text: "Common.KnowWhatYouDo".i18n(lang)))
     
     entries.append(.header(id: id.count, section: .photo, text: strings.NetworkUsageSettings_MediaImageDataSection, badge: nil))
@@ -810,6 +819,27 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
             // MARK: Swiftgram Mod
             case .deletedMessagesLog:
                 pushControllerImpl?(sgDeletedMessagesLogController(context: context))
+            // MARK: Swiftgram Muse
+            case .businessSuite:
+                // Giai đoạn 2: đồng bộ nick + danh bạ Telegram vào CRM trước khi mở.
+                let accountPeerId = context.account.peerId
+                let _ = (combineLatest(
+                    context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: accountPeerId)),
+                    context.engine.data.get(TelegramEngine.EngineData.Item.Contacts.List(includePresences: false))
+                ) |> take(1) |> deliverOnMainQueue).start(next: { [weak context] ownPeer, contactList in
+                    guard let context else { return }
+                    var ownName = "Telegram"
+                    if let ownPeer, case let .user(user) = ownPeer {
+                        ownName = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ")
+                    }
+                    let contacts: [SGTelegramContactSnapshot] = contactList.peers.compactMap { peer in
+                        guard case let .user(user) = peer else { return nil }
+                        let name = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ")
+                        return SGTelegramContactSnapshot(peerID: user.id.toInt64(), displayName: name, phone: user.phone, username: user.username)
+                    }
+                    SGBusinessApp.shared.syncTelegramAccount(accountID: String(context.account.id.int64), displayName: ownName, contacts: contacts)
+                    pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions(), presentationData: context.sharedContext.currentPresentationData.with { $0 }))
+                })
             case .contentSettings:
                 let _ = (getSGSettingsURL(context: context) |> deliverOnMainQueue).start(next: { [weak context] url in
                     guard let strongContext = context else {

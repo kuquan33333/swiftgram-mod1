@@ -17,19 +17,19 @@ struct AppBadge: Identifiable, Hashable {
 
 func getAvailableAppBadges() -> [AppBadge] {
     var appBadges: [AppBadge] = [
-        .init(displayName: "Default", assetName: "Components/AppBadge"),
-        .init(displayName: "Sky", assetName: "SkyAppBadge"),
-        .init(displayName: "Night", assetName: "NightAppBadge"),
-        .init(displayName: "Titanium", assetName: "TitaniumAppBadge"),
+        .init(displayName: "AppBadge.Name.Default", assetName: "Components/AppBadge"),
+        .init(displayName: "AppBadge.Name.Sky", assetName: "SkyAppBadge"),
+        .init(displayName: "AppBadge.Name.Night", assetName: "NightAppBadge"),
+        .init(displayName: "AppBadge.Name.Titanium", assetName: "TitaniumAppBadge"),
         .init(displayName: "Pro", assetName: "ProAppBadge"),
-        .init(displayName: "Day", assetName: "DayAppBadge"),
+        .init(displayName: "AppBadge.Name.Day", assetName: "DayAppBadge"),
     ]
 
     if SGSimpleSettings.shared.duckyAppIconAvailable {
-        appBadges.append(.init(displayName: "Ducky", assetName: "DuckyAppBadge"))
+        appBadges.append(.init(displayName: "AppBadge.Name.Ducky", assetName: "DuckyAppBadge"))
     }
     appBadges += [
-        .init(displayName: "Sparkling", assetName: "SparklingAppBadge"),
+        .init(displayName: "AppBadge.Name.Sparkling", assetName: "SparklingAppBadge"),
     ]
 
     return appBadges
@@ -96,7 +96,7 @@ struct AppBadgeSettingsView: View {
                                 .frame(height: Layout.imageHeight)
                                 .accessibilityHidden(true)
 
-                            Text(badge.displayName)
+                            Text(badge.displayName.i18n(lang))
                                 .font(.footnote)
                         }
                         .frame(maxWidth: .infinity)

@@ -1,5 +1,8 @@
 // MARK: Swiftgram
 import SGSimpleSettings
+import SGBusinessCore
+import SGBusinessApp
+import SGBusinessUI
 //
 import Foundation
 import UIKit
@@ -84,6 +87,14 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var chatListController: ChatListController?
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
+    // MARK: Swiftgram Muse — Business Suite (tab Chat/CRM/sender).
+    private var businessIntegration: SGBusinessIntegration?
+    private var crmTabController: ViewController?
+    private var lastShowCallsTab = true
+    private var lastShowContactsTab = true
+    private var lastShowNewsTab = false
+    private var crmTabObserver: NSObjectProtocol?
+    //
     
     private var permissionsDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
@@ -147,6 +158,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     }
     
     deinit {
+        if let crmTabObserver = self.crmTabObserver {
+            NotificationCenter.default.removeObserver(crmTabObserver)
+        }
         self.permissionsDisposable?.dispose()
         self.presentationDataDisposable?.dispose()
         self.applicationInFocusDisposable?.dispose()
@@ -200,6 +214,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     }
     
     public func addRootControllers(showCallsTab: Bool, showContactsTab: Bool, /* MARK: Swiftgram */ showNewsTab: Bool) {
+        self.lastShowCallsTab = showCallsTab
+        self.lastShowContactsTab = showContactsTab
+        self.lastShowNewsTab = showNewsTab
         let tabBarController = TabBarControllerImpl(theme: self.presentationData.theme, strings: self.presentationData.strings)
         tabBarController.navigationPresentation = .master
         let chatListController = self.context.sharedContext.makeChatListController(context: self.context, location: .chatList(groupId: .root), controlsHistoryPreload: true, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: !GlobalExperimentalSettings.isAppStoreBuild)
@@ -247,6 +264,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             strongSelf.pushViewController(debugController(sharedContext: strongSelf.context.sharedContext, context: strongSelf.context))
         }
         accountSettingsController.parentController = self
+        // MARK: Swiftgram Muse — tab CRM tuỳ chọn, ngay trước Cài đặt;
+        // mặc định tắt nên mảng tab gốc không đổi khi chưa bật.
+        if let crmTabController = self.sgCRMTabControllerIfNeeded() {
+            controllers.append(crmTabController)
+        }
+        //
         controllers.append(accountSettingsController)
                 
         let chatsIndex = controllers.firstIndex(where: { $0 === chatListController }) ?? 0
@@ -259,9 +282,51 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         self.accountSettingsController = accountSettingsController
         self.rootTabController = tabBarController
         self.pushViewController(tabBarController, animated: false)
+        // MARK: Swiftgram Muse — hàng lọc tab Chat + sender Telegram.
+        // ChatListController gốc giữ nguyên trong mảng tab; lớp phủ chỉ
+        // gắn lên view của nó (xem SGBusinessIntegration.swift).
+        self.businessIntegration = SGBusinessIntegration(
+            context: self.context, chatListController: chatListController)
+        if self.crmTabObserver == nil {
+            self.crmTabObserver = NotificationCenter.default.addObserver(
+                forName: .sgCRMTabPreferenceChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.updateRootControllers(
+                    showCallsTab: self.lastShowCallsTab,
+                    showContactsTab: self.lastShowContactsTab,
+                    showNewsTab: self.lastShowNewsTab)
+            }
+        }
+        //
     }
+
+    // MARK: Swiftgram Muse — controller tab CRM dùng lại một lần tạo,
+    // badge cập nhật theo số khách cần chăm; tắt lựa chọn chỉ ẩn tab.
+    private func sgCRMTabControllerIfNeeded() -> ViewController? {
+        guard SGCRMTabDescriptor.shouldShow(
+            flags: SGBusinessApp.shared.flags) else {
+            return nil
+        }
+        let data = SGBusinessApp.shared.homeData()
+        if let existing = self.crmTabController {
+            let badge = data.followUpCount
+            existing.tabBarItem.badgeValue = badge > 0 ? "\(badge)" : nil
+            return existing
+        }
+        let controller = sgCRMTabController(
+            data: data,
+            actions: SGBusinessApp.shared.uiActions(),
+            presentationData: self.presentationData)
+        self.crmTabController = controller
+        return controller
+    }
+    //
         
     public func updateRootControllers(showCallsTab: Bool, showContactsTab: Bool, /* MARK: Swiftgram */ showNewsTab: Bool) {
+        self.lastShowCallsTab = showCallsTab
+        self.lastShowContactsTab = showContactsTab
+        self.lastShowNewsTab = showNewsTab
         guard let rootTabController = self.rootTabController as? TabBarControllerImpl else {
             return
         }
@@ -278,6 +343,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         if showNewsTab, let newsController = self.newsController {
             controllers.append(newsController)
         }
+        // MARK: Swiftgram Muse — tab CRM tuỳ chọn trước Cài đặt.
+        if let crmTabController = self.sgCRMTabControllerIfNeeded() {
+            controllers.append(crmTabController)
+        }
+        //
         controllers.append(self.accountSettingsController!)
 
         // A removed selected tab would otherwise fall back to index 0 (Contacts): select Chats instead.

@@ -15,6 +15,7 @@ import SettingsUI
 // Optional
 import SGSimpleSettings
 import SGLogging
+import SGStrings
 
 
 private enum SGProControllerSection: Int32, SGItemListSection {
@@ -65,7 +66,7 @@ private func SGProControllerEntries(presentationData: PresentationData) -> [SGPr
     entries.append(.notice(id: id.count, section: .appearance, text: "AppBadge.Notice".i18n(lang)))
 
     #if DEBUG
-    entries.append(.action(id: id.count, section: .footer, actionType: .resetIAP, text: "Reset Pro", kind: .destructive))
+    entries.append(.action(id: id.count, section: .footer, actionType: .resetIAP, text: "Pro.Reset".i18n(lang), kind: .destructive))
     #endif
     
     return entries
@@ -145,6 +146,7 @@ public func sgProController(context: AccountContext) -> ViewController {
         }
     }, action: { action in
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+        let lang = presentationData.strings.baseLanguageCode
         switch action {
             case .resetIAP:
                 let updateSettingsSignal = updateSGStatusInteractively(accountManager: context.sharedContext.accountManager, { status in
@@ -156,7 +158,7 @@ public func sgProController(context: AccountContext) -> ViewController {
                 let _ = (updateSettingsSignal |> deliverOnMainQueue).start(next: {
                     presentControllerImpl?(UndoOverlayController(
                         presentationData: presentationData,
-                        content: .info(title: nil, text: "Status reset completed. You can now restore purchases.", timeout: nil, customUndoText: nil),
+                        content: .info(title: nil, text: "Pro.Reset.Done".i18n(lang), timeout: nil, customUndoText: nil),
                         elevatedLayout: false,
                         action: { _ in return false }
                     ),

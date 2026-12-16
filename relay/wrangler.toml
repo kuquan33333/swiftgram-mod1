@@ -1,0 +1,24 @@
+name = "swiftgram-relay"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Bí mật đặt bằng `wrangler secret put`, KHÔNG ghi vào file này:
+# FB_APP_ID, FB_APP_SECRET, FB_VERIFY_TOKEN,
+# APNS_TEAM_ID, APNS_KEY_ID, APNS_KEY_P8,
+# RELAY_API_KEY (BẮT BUỘC >=32 ký tự; thiếu/ngắn relay fail-closed 503)
+
+[vars]
+FB_GRAPH_VERSION = "v21.0"
+# Chỉ khai khi callback OAuth công khai khác host của request exchange
+# (vd custom domain đứng trước workers.dev). Danh sách redirect_uri chính
+# xác, cách nhau dấu phẩy; mỗi mục phải là https .../facebook/oauth/callback.
+# OAUTH_REDIRECT_URIS = "https://callback.example.com/facebook/oauth/callback"
+
+[[kv_namespaces]]
+binding = "EVENTS"
+id = "THAY_BANG_KV_ID_EVENTS"
+
+[[kv_namespaces]]
+binding = "DEVICES"
+id = "THAY_BANG_KV_ID_DEVICES"

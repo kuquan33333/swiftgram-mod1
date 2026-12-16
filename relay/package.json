@@ -1,0 +1,1 @@
+{"name":"swiftgram-relay","private":true,"scripts":{"deploy":"wrangler deploy","deploy:dry-run":"node scripts/deploy.mjs --dry-run","deploy:one-touch":"node scripts/deploy.mjs","dev":"wrangler dev","health":"node scripts/deploy.mjs --health-only","test":"node --test"},"type":"module"}

@@ -4,6 +4,9 @@
 "Settings.Tabs.HideTabBar" = "Ẩn thanh Tab";
 "Settings.Tabs.ShowContacts" = "Hiện Liên hệ";
 "Settings.Tabs.ShowNames" = "Hiện tên các thẻ";
+"Settings.Tabs.SearchButton" = "Nút tìm kiếm";
+"Settings.Tabs.WideTabBar" = "Thanh tab rộng";
+"Settings.Tabs.WideTabBar.Notice" = "Giữ thanh tab rộng toàn màn hình khi một số tab bị ẩn.";
 
 "Settings.Folders.BottomTab" = "Đặt thư mục tin nhắn ở dưới cùng";
 "Settings.Folders.BottomTabStyle" = "Kiểu Thư mục dưới cùng";
@@ -27,6 +30,11 @@
 
 "Settings.ChatList.Header" = "DANH SÁCH CHAT";
 "Settings.CompactChatList" = "Danh sách Chat Nhỏ gọn";
+"Settings.CompactMessagePreview" = "Xem trước tin nhắn gọn";
+"Settings.ChatList.Lines" = "Số dòng danh sách trò chuyện";
+"Settings.ChatList.Lines.1" = "1 dòng";
+"Settings.ChatList.Lines.2" = "2 dòng";
+"Settings.ChatList.Lines.3" = "3 dòng (mặc định)";
 
 "Settings.Profiles.Header" = "HỒ SƠ";
 
@@ -35,6 +43,21 @@
 "Settings.Stories.DisableSwipeToRecord" = "Tắt vuốt để quay";
 
 "Settings.Translation.QuickTranslateButton" = "Hiện nút dịch nhanh";
+"Settings.Translation.Backend" = "Dịch vụ";
+/* Do not translate */
+"Settings.Translation.Backend.default" = "Telegram";
+/* Do not translate */
+"Settings.Translation.Backend.gtranslate" = "GTranslate";
+"Settings.Translation.Backend.system" = "Hệ thống";
+"Settings.Translation.Backend.Notice" = "Swiftgram sẽ chuyển sang %@ nếu dịch vụ dịch đã chọn không khả dụng.";
+
+"Settings.Transcription.Header" = "CHUYỂN GIỌNG NÓI THÀNH VĂN BẢN";
+"Settings.Transcription.Backend" = "Dịch vụ";
+/* Do not translate */
+"Settings.Transcription.Backend.default" = "Telegram";
+/* Do not translate */
+"Settings.Transcription.Backend.apple" = "Apple";
+"Settings.Transcription.Backend.Notice" = "Swiftgram sẽ chuyển sang %@ nếu dịch vụ chuyển giọng nói thành văn bản đã chọn không khả dụng.";
 
 "Stories.Warning.Author" = "Tác giả";
 "Stories.Warning.ViewStory" = "Xem Tin?";
@@ -84,6 +107,8 @@
 "Common.RestartNow" = "Khởi động lại";
 "Common.OpenTelegram" = "Mở Telegram";
 "Common.UseTelegramForPremium" = "Vui lòng lưu ý rằng để có được Telegram Premium, bạn phải sử dụng ứng dụng Telegram chính thức. Sau khi bạn đã có Telegram Premium, tất cả các tính năng của nó sẽ trở nên có sẵn trong Swiftgram.";
+"Common.UpdateOS" = "Cần cập nhật iOS";
+"Common.KnowWhatYouDo" = "Chỉ thay đổi các cài đặt này nếu bạn biết rõ tác dụng của chúng.";
 
 "Message.HoldToShowOrReport" = "Nhấn giữ để Hiển thị hoặc Báo cáo.";
 
@@ -107,6 +132,7 @@
 /* Re-word like this string on offical app https://translations.telegram.org/en/ios/groups_and_channels/Chat.NextUnreadTopicSwipeProgress */
 "Settings.PullToNextTopic" = "Kéo Để Đến Chủ Đề Tiếp Theo";
 "Settings.GalleryCamera" = "Máy ảnh trong thư viện";
+"Settings.GalleryCameraPreview" = "Xem trước máy ảnh trong thư viện";
 /* "Send Message As..." button */
 "Settings.SendAsButton" = "\"%@\" Nút";
 "Settings.SnapDeletionEffect" = "Hiệu Ứng Xóa Tin Nhắn";
@@ -135,7 +161,9 @@
 "Settings.forceBuiltInMic" = "Buộc Micro Điện Thoại";
 "Settings.forceBuiltInMic.Notice" = "Nếu được kích hoạt, ứng dụng sẽ chỉ sử dụng micro điện thoại của thiết bị ngay cả khi tai nghe được kết nối.";
 
-"Settings.hideChannelBottomButton" = "Ẩn thanh dưới cùng của kênh";
+"Settings.showChannelBottomButton" = "Thanh dưới của kênh";
+
+"Settings.secondsInMessages" = "Giây trong tin nhắn";
 
 "Settings.CallConfirmation" = "Xác nhận cuộc gọi";
 "Settings.CallConfirmation.Notice" = "Swiftgram sẽ yêu cầu bạn xác nhận trước khi thực hiện cuộc gọi.";
@@ -151,3 +179,440 @@
 "Settings.swipeForVideoPIP" = "Video PIP với Vuốt";
 "Settings.swipeForVideoPIP.Notice" = "Nếu được kích hoạt, việc vuốt video sẽ mở nó ở chế độ Hình trong hình.";
 "Settings.videoControlsInFooter" = "Điều khiển video ở dưới";
+
+"SessionBackup.Title" = "Sao lưu tài khoản";
+"SessionBackup.Sessions.Title" = "Phiên đăng nhập";
+"SessionBackup.Actions.Backup" = "Sao lưu vào Keychain";
+"SessionBackup.Actions.Restore" = "Khôi phục từ Keychain";
+"SessionBackup.Actions.DeleteAll" = "Xoá bản sao lưu Keychain";
+"SessionBackup.Actions.DeleteOne" = "Xoá khỏi bản sao lưu";
+"SessionBackup.Actions.RemoveFromApp" = "Gỡ khỏi ứng dụng";
+"SessionBackup.LastBackupAt" = "Sao lưu lần cuối: %@";
+"SessionBackup.RestoreOK" = "Đã khôi phục %@ phiên đăng nhập.";
+"SessionBackup.LoggedIn" = "Đã đăng nhập";
+"SessionBackup.LoggedOut" = "Đã đăng xuất";
+"SessionBackup.DeleteAll.Title" = "Xoá mọi phiên đăng nhập?";
+"SessionBackup.DeleteAll.Text" = "Mọi phiên đăng nhập sẽ bị xoá khỏi Keychain.\n\nTài khoản sẽ không bị đăng xuất khỏi Swiftgram.";
+"SessionBackup.DeleteSingle.Title" = "Xoá 1 phiên đăng nhập?";
+"SessionBackup.DeleteSingle.Text" = "Phiên đăng nhập %@ sẽ bị xoá khỏi Keychain.\n\nTài khoản sẽ không bị đăng xuất khỏi Swiftgram.";
+"SessionBackup.RemoveFromApp.Title" = "Gỡ tài khoản khỏi ứng dụng?";
+"SessionBackup.RemoveFromApp.Text" = "Phiên đăng nhập %@ SẼ BỊ GỠ khỏi Swiftgram! Phiên vẫn còn hoạt động nên bạn có thể khôi phục sau.";
+"SessionBackup.Notice" = "Phiên đăng nhập được mã hoá và lưu trong Keychain của thiết bị, không rời khỏi thiết bị.\n\nQUAN TRỌNG: Để khôi phục phiên trên thiết bị mới hoặc sau khi đặt lại hệ điều hành, bạn PHẢI bật sao lưu mã hoá, nếu không Keychain sẽ không được chuyển sang.\n\nLƯU Ý: Telegram hoặc thiết bị khác vẫn có thể thu hồi phiên đăng nhập.";
+
+"AuthorizationError.Notice" = "Telegram đã đăng xuất phiên hiện tại.";
+"AuthorizationError.PossibleReasons" = "Telegram không cho biết lý do, nhưng có thể do đổi IP/VPN thường xuyên hoặc phiên bị chấm dứt từ thiết bị khác.";
+
+"MessageFilter.Title" = "Bộ lọc tin nhắn";
+"MessageFilter.SubTitle" = "Giảm xao nhãng và ẩn bớt tin nhắn chứa các từ khoá bên dưới.\nTừ khoá phân biệt chữ hoa, chữ thường.";
+"MessageFilter.Keywords.Title" = "Từ khoá";
+"MessageFilter.InputPlaceholder" = "Nhập từ khoá";
+
+"InputToolbar.Title" = "Thanh định dạng";
+
+"Notifications.MentionsAndReplies.Title" = "Nhắc đến (@) và trả lời";
+"Notifications.MentionsAndReplies.value.default" = "Mặc định";
+"Notifications.MentionsAndReplies.value.silenced" = "Tắt tiếng";
+"Notifications.MentionsAndReplies.value.disabled" = "Tắt";
+"Notifications.PinnedMessages.Title" = "Tin nhắn đã ghim";
+"Notifications.PinnedMessages.value.default" = "Mặc định";
+"Notifications.PinnedMessages.value.silenced" = "Tắt tiếng";
+"Notifications.PinnedMessages.value.disabled" = "Tắt";
+
+
+"PayWall.Text" = "Nâng cấp mạnh mẽ với tính năng Pro";
+
+"PayWall.SessionBackup.Title" = "Sao lưu tài khoản";
+"PayWall.SessionBackup.Notice" = "Đăng nhập tài khoản không cần mã, kể cả sau khi cài lại. Lưu trữ an toàn bằng Keychain trên thiết bị.";
+"PayWall.SessionBackup.Description" = "Đổi thiết bị hoặc xoá Swiftgram không còn là vấn đề. Khôi phục mọi phiên đăng nhập vẫn còn hoạt động trên máy chủ Telegram.";
+
+"PayWall.MessageFilter.Title" = "Bộ lọc tin nhắn";
+"PayWall.MessageFilter.Notice" = "Ẩn bớt tin rác, quảng cáo và tin gây phiền.";
+"PayWall.MessageFilter.Description" = "Tạo danh sách từ khoá bạn không muốn thấy thường xuyên để Swiftgram giảm xao nhãng.";
+
+"PayWall.Notifications.Title" = "Tắt nhắc đến và trả lời";
+"PayWall.Notifications.Notice" = "Ẩn hoặc tắt tiếng thông báo không quan trọng.";
+"PayWall.Notifications.Description" = "Không còn tin nhắn đã ghim hay nhắc đến (@) khi bạn cần yên tĩnh.";
+
+"PayWall.InputToolbar.Title" = "Thanh định dạng";
+"PayWall.InputToolbar.Notice" = "In đậm, in nghiêng, liên kết? Định dạng chỉ với một chạm.";
+"PayWall.InputToolbar.Description" = "Áp dụng, xoá định dạng hoặc xuống dòng như dân chuyên nghiệp.";
+
+"PayWall.AppIcons.Title" = "Biểu tượng ứng dụng và huy hiệu độc đáo";
+"PayWall.AppIcons.Notice" = "Tuỳ chỉnh diện mạo Swiftgram trên màn hình chính và ảnh chụp màn hình.";
+
+"PayWall.About.Title" = "Giới thiệu Swiftgram Pro";
+"PayWall.About.Notice" = "Bản miễn phí của Swiftgram có hàng chục tính năng và cải tiến so với ứng dụng Telegram. Đổi mới và giữ Swiftgram theo kịp các bản cập nhật hằng tháng của Telegram là việc rất tốn công sức và phần cứng đắt tiền.\n\nSwiftgram là ứng dụng mã nguồn mở tôn trọng quyền riêng tư và không làm phiền bạn bằng quảng cáo. Đăng ký Swiftgram Pro, bạn được dùng các tính năng độc quyền và ủng hộ nhà phát triển độc lập.";
+/* DO NOT TRANSLATE */
+"PayWall.About.Signature" = "@Kylmakalle";
+/* DO NOT TRANSLATE */
+"PayWall.About.SignatureURL" = "https://t.me/Kylmakalle";
+
+"PayWall.ProSupport.Title" = "Gặp trục trặc khi thanh toán?";
+"PayWall.ProSupport.Contact" = "Đừng lo!";
+
+"PayWall.RestorePurchases" = "Khôi phục giao dịch mua";
+"PayWall.Terms" = "Điều khoản dịch vụ";
+"PayWall.Privacy" = "Chính sách quyền riêng tư";
+"PayWall.TermsURL" = "https://swiftgram.app/terms";
+"PayWall.PrivacyURL" = "https://swiftgram.app/privacy";
+"PayWall.Notice.Markdown" = "Đăng ký Swiftgram Pro nghĩa là bạn đồng ý với [Điều khoản dịch vụ Swiftgram](%1$@) và [Chính sách quyền riêng tư](%2$@).";
+"PayWall.Notice.Raw" = "Đăng ký Swiftgram Pro nghĩa là bạn đồng ý với Điều khoản dịch vụ và Chính sách quyền riêng tư của Swiftgram.";
+
+"PayWall.Button.OpenPro" = "Dùng tính năng Pro";
+"PayWall.Button.Purchasing" = "Đang mua...";
+"PayWall.Button.Restoring" = "Đang khôi phục giao dịch mua...";
+"PayWall.Button.Validating" = "Đang xác thực giao dịch mua...";
+"PayWall.Button.PaymentsUnavailable" = "Thanh toán không khả dụng";
+"PayWall.Button.BuyInAppStore" = "Đăng ký trong bản App Store";
+"PayWall.Button.Subscribe" = "Đăng ký %@ / tháng";
+"PayWall.Button.ContactingAppStore" = "Đang liên hệ App Store...";
+
+"Paywall.Error.Title" = "Lỗi";
+"PayWall.ValidationError" = "Lỗi xác thực";
+"PayWall.ValidationError.TryAgain" = "Đã xảy ra lỗi khi xác thực giao dịch mua. Đừng lo! Hãy thử khôi phục giao dịch mua sau ít lâu.";
+"PayWall.ValidationError.Expired" = "Gói đăng ký của bạn đã hết hạn. Đăng ký lại để dùng tiếp tính năng Pro.";
+
+"AppBadge.Title" = "Huy hiệu ứng dụng";
+"AppBadge.Notice" = "Tuỳ chỉnh huy hiệu ứng dụng hiện trên ảnh chụp màn hình";
+
+"Settings.NY.Header" = "HIỆU ỨNG LỄ HỘI";
+"Settings.NY.Style" = "Kiểu";
+"Settings.NY.Style.default" = "Tắt";
+"Settings.NY.Style.snow" = "Tuyết";
+"Settings.NY.Style.lightning" = "Tia chớp";
+"Settings.NY.Notice" = "Chỉ có trong thời gian giới hạn!";
+"Settings.HideAccountInNotifications" = "Ẩn tài khoản trong thông báo";
+
+/* Swiftgram Mod */
+"Settings.Mod.Header" = "TÍNH NĂNG MOD";
+"Settings.Mod.KeepDeleted" = "Giữ tin nhắn đã xoá";
+"Settings.Mod.KeepDeleted.Notice" = "Tin nhắn và nội dung người khác xoá (\"xoá với mọi người\", dọn dẹp kênh) vẫn được giữ trong lịch sử trò chuyện của bạn.";
+"Settings.Mod.IgnoreProtected" = "Lưu không giới hạn";
+"Settings.Mod.IgnoreProtected.Notice" = "Bỏ qua hạn chế \"nội dung được bảo vệ\": lưu, chuyển tiếp và sao chép nội dung trong trò chuyện/kênh đã tắt các thao tác này. Ảnh chụp màn hình cũng được phép trong các trò chuyện đó.";
+"Settings.Mod.Ghost.Header" = "CHẾ ĐỘ ẨN DANH";
+"Settings.Mod.Ghost.ReadReceipts" = "Ẩn trạng thái đã xem";
+"Settings.Mod.Ghost.ReadReceipts.Notice" = "Đọc tin nhắn mà máy chủ không báo cho phía bên kia. Số tin chưa đọc trên thiết bị khác của bạn sẽ cập nhật chậm. Để đánh dấu một trò chuyện là đã đọc, nhấn giữ tin nhắn đến và chọn Gửi trạng thái đã xem.";
+"Settings.Mod.Ghost.Typing" = "Ẩn trạng thái đang soạn tin";
+"Settings.Mod.Ghost.OnlineStatus" = "Ẩn trạng thái trực tuyến";
+"Settings.Mod.Ghost.Notice" = "Khi ẩn trạng thái trực tuyến, bạn hiện là truy cập lần cuối vào thời điểm bật tính năng này.";
+
+"Settings.Mod.StealthViewOnce" = "Xem một lần kín đáo";
+"Settings.Mod.StealthViewOnce.Notice" = "Mở ảnh/video xem một lần, phát tin nhắn thoại và video mà không đánh dấu đã xem/đã nghe: người gửi vẫn thấy chưa mở, nội dung xem một lần vẫn xem lại được. Tắt tính năng này để đánh dấu đã xem. Việc lưu do Lưu không giới hạn xử lý.";
+"Settings.Mod.DeletedBadge" = "Nhãn tin nhắn đã xoá";
+"Settings.Mod.DeletedBadge.Label" = "Chữ trên nhãn";
+"Settings.Mod.DeletedBadge.Label.deleted" = "đã xoá";
+"Settings.Mod.DeletedBadge.Label.unsent" = "đã thu hồi";
+"Settings.Mod.DeletedBadge.Label.removed" = "đã gỡ";
+"Settings.Mod.DeletedBadge.Label.voided" = "đã huỷ";
+"Settings.Mod.DeletedBadge.Color" = "Màu nhãn";
+"Settings.Mod.DeletedBadge.Color.red" = "Đỏ";
+"Settings.Mod.DeletedBadge.Color.orange" = "Cam";
+"Settings.Mod.DeletedBadge.Color.green" = "Xanh lá";
+"Settings.Mod.DeletedBadge.Color.gray" = "Xám";
+"Settings.Mod.DeletedBadge.Color.none" = "Không màu (màu ngày)";
+"Settings.Mod.EditHistory" = "Lưu lịch sử chỉnh sửa";
+"Settings.Mod.EditHistory.Notice" = "Giữ các bản trước của tin nhắn đã chỉnh sửa. Nhấn giữ tin đã sửa và chọn Lịch sử chỉnh sửa để xem, sao chép. Chỉ ghi lại chỉnh sửa nhận được khi tính năng đang bật.";
+"Settings.Mod.BypassRestrictions" = "Bỏ qua hạn chế riêng của iOS";
+"Settings.Mod.BypassRestrictions.Notice" = "Hiện kênh, bot và tin nhắn chỉ bị ẩn trong ứng dụng iOS vì quy định App Store, giống Telegram Desktop và Web. Hạn chế áp dụng trên mọi nền tảng vẫn còn. Mở lại trò chuyện hoặc khởi động lại ứng dụng để áp dụng khắp nơi.";
+"Settings.Mod.HideSponsored" = "Ẩn tin nhắn tài trợ";
+"Settings.Mod.HideSponsored.Notice" = "Không tải hoặc hiện tin nhắn tài trợ trong kênh và quảng cáo video. Điều khoản API Telegram yêu cầu ứng dụng khách hiện tin tài trợ nên tính năng này mặc định tắt.";
+"Settings.Mod.Ghost.All" = "Chế độ ẩn danh";
+"Settings.Mod.Ghost.All.Notice" = "Bật hoặc tắt mọi tuỳ chọn bên dưới cùng lúc, kèm chế độ ẩn danh khi xem tin (Story).";
+
+"ContextMenu.EditHistory" = "Lịch sử chỉnh sửa";
+"EditHistory.Versions" = "%@ phiên bản";
+"EditHistory.Original" = "Bản gốc";
+"EditHistory.Edited" = "Đã chỉnh sửa";
+"EditHistory.Current" = "Bản hiện tại";
+"EditHistory.NoText" = "(không có văn bản)";
+"ContextMenu.SendReadReceipt" = "Gửi trạng thái đã xem";
+"ContextMenu.SendReadReceipt.Done" = "Đã gửi trạng thái đã xem cho trò chuyện này.";
+"ContextMenu.MessageDetails" = "Chi tiết";
+"MessageDetails.MessageId" = "ID tin nhắn";
+"MessageDetails.ChatId" = "ID trò chuyện";
+"MessageDetails.AuthorId" = "ID người gửi";
+"MessageDetails.Sent" = "Đã gửi";
+"MessageDetails.Edited" = "Đã chỉnh sửa";
+"MessageDetails.SavedVersions" = "Phiên bản đã lưu";
+"MessageDetails.Deleted" = "Đã xoá";
+"MessageDetails.ForwardedDate" = "Gửi lần đầu";
+"MessageDetails.ForwardedFrom" = "Chuyển tiếp từ ID";
+"MessageDetails.AlbumId" = "ID album";
+
+"Settings.Mod.HideBlocked" = "Ẩn người bị chặn trong nhóm";
+"Settings.Mod.HideBlocked.Notice" = "Tin nhắn của người bạn đã chặn sẽ không hiện trong trò chuyện nhóm và bình luận. Trò chuyện riêng với họ vẫn giữ lịch sử. Mở lại trò chuyện để áp dụng.";
+"DeletedLog.Title" = "Nhật ký tin nhắn đã xoá";
+"DeletedLog.Info" = "Tin nhắn người khác đã xoá, được giữ bởi Giữ tin nhắn đã xoá, mới nhất trước. Chạm để mở trong trò chuyện. Nhật ký giữ 2.000 tin gần nhất.";
+"DeletedLog.Empty" = "Chưa có tin nhắn đã xoá.";
+"DeletedLog.UnknownChat" = "Trò chuyện không xác định";
+"DeletedLog.NoText" = "(không có văn bản)";
+"DeletedLog.Clear" = "Xoá nhật ký";
+"DeletedLog.Clear.Confirm" = "Xoá nhật ký? Tin nhắn đã giữ vẫn còn trong trò chuyện.";
+"DeletedLog.Media.photo" = "Ảnh";
+"DeletedLog.Media.video" = "Video";
+"DeletedLog.Media.round" = "Tin nhắn video";
+"DeletedLog.Media.voice" = "Tin nhắn thoại";
+"DeletedLog.Media.audio" = "Âm thanh";
+"DeletedLog.Media.gif" = "GIF";
+"DeletedLog.Media.sticker" = "Nhãn dán";
+"DeletedLog.Media.file" = "Tệp";
+"DeletedLog.Media.poll" = "Bình chọn";
+"DeletedLog.Media.location" = "Vị trí";
+"DeletedLog.Media.contact" = "Danh bạ";
+
+
+/* Business Suite Phase 1 */
+"BusinessTools.Title" = "Công cụ";
+"BusinessTools.Enable" = "Công cụ kinh doanh (cần khởi động lại)";
+"BusinessTools.Description" = "Tổng hợp tác vụ cục bộ của tài khoản hiện tại. Chưa hỗ trợ gửi tin và tự động hóa trong giai đoạn này.";
+"BusinessTools.Refresh" = "Làm mới";
+"BusinessTools.Loading" = "Đang tải tác vụ…";
+"BusinessTools.Unavailable" = "Không đọc được dữ liệu tác vụ. Hãy thử làm mới; dữ liệu hiện có được giữ nguyên.";
+"BusinessTools.Disabled" = "Công cụ kinh doanh đã tắt.";
+"BusinessTools.Total" = "Tổng tác vụ";
+"BusinessTools.Active" = "Đang xử lý";
+"BusinessTools.Completed" = "Hoàn thành";
+"BusinessTools.Attention" = "Cần kiểm tra";
+
+/* Business Suite Phase 2 */
+"BusinessTools.Accounts" = "Tài khoản";
+"BusinessTools.AccountSettings" = "Quản lý hoặc thêm tài khoản trong Cài đặt";
+"BusinessTools.Backup" = "Sao lưu phiên native";
+"BusinessTools.BackupNote" = "Sử dụng chức năng sao lưu và khôi phục Keychain hiện có của Swiftgram theo quyền truy cập hiện hành. Chưa hỗ trợ nhập Session/TData/ZIP bên ngoài; hãy đăng nhập chính thức.";
+"BusinessTools.Security" = "Quyền riêng tư và bảo mật";
+"BusinessTools.Proxy" = "Cài đặt proxy native";
+"BusinessTools.ProxyNote" = "Proxy dùng chung giữa các tài khoản. Cấu hình SOCKS5 hoặc MTProto thủ công trong cài đặt native. Proxy không ngăn việc tài khoản bị hạn chế.";
+"BusinessTools.ImportProxy" = "Nhập danh sách proxy TXT/CSV (SOCKS5/MTProto)";
+"BusinessTools.SaveProxy" = "Lưu các proxy, không kích hoạt";
+"BusinessTools.ProxyPreview" = "Xem trước proxy (chưa lưu)";
+"BusinessTools.ProxyReading" = "Đang đọc file đã chọn…";
+"BusinessTools.ProxySaving" = "Đang lưu proxy…";
+"BusinessTools.ProxySaved" = "Đã lưu. Nếu cần, chọn thủ công trong cài đặt proxy native.";
+"BusinessTools.ProxyExists" = "Đã có proxy với host và port này.";
+"BusinessTools.ProxyInvalid" = "Không có proxy hợp lệ. Dùng TXT/CSV mỗi dòng host:port, host,port,username,password hoặc link socks5:// / mtproto://, UTF-8, tối đa 256 KB. Proxy dùng chung giữa các tài khoản và không ngăn việc bị hạn chế.";
+"BusinessTools.ProxyDuplicates" = "Dòng trùng bỏ qua";
+"BusinessTools.ProxyInvalidRows" = "Dòng lỗi";
+"BusinessTools.NoAccounts" = "Chưa có thông tin tài khoản.";
+"BusinessTools.TestAccount" = "Thử nghiệm";
+"BusinessTools.ProductionAccount" = "Chính thức";
+"BusinessTools.CurrentAccount" = "Hiện tại";
+
+/* Business Suite Phase 3B CRM */
+"BusinessCRM.Title" = "Quản lý khách hàng CRM";
+"BusinessCRM.Close" = "Đóng CRM";
+"BusinessCRM.Search" = "Tìm khách hàng";
+"BusinessCRM.Name" = "Tên khách hàng";
+"BusinessCRM.Username" = "Tên người dùng Telegram";
+"BusinessCRM.Phone" = "Số điện thoại (không bắt buộc)";
+"BusinessCRM.Labels" = "Nhãn, phân cách bằng dấu phẩy";
+"BusinessCRM.Notes" = "Ghi chú";
+"BusinessCRM.Stage" = "Trạng thái khách";
+"BusinessCRM.New" = "Thêm khách hàng";
+"BusinessCRM.Save" = "Lưu khách hàng";
+"BusinessCRM.Delete" = "Xóa khách hàng";
+"BusinessCRM.ConfirmDelete" = "Xác nhận xóa vĩnh viễn";
+"BusinessCRM.Loading" = "Đang xử lý CRM…";
+"BusinessCRM.Error" = "Chưa xác nhận được thao tác. Hãy làm mới trước khi thử lại; kiểm tra các trường hoặc dữ liệu đã thay đổi.";
+"BusinessCRM.Results" = "Số khách tìm thấy";
+"BusinessCRM.Previous" = "Trang trước";
+"BusinessCRM.Next" = "Trang sau";
+"BusinessCRM.new" = "Khách mới";
+"BusinessCRM.lead" = "Tiềm năng";
+"BusinessCRM.consulting" = "Đang tư vấn";
+"BusinessCRM.purchased" = "Đã mua";
+"BusinessCRM.vip" = "VIP";
+"BusinessTools.AccountSearch" = "Tìm tài khoản, nhãn, nhóm";
+"BusinessTools.AccountLabel" = "Nhãn cho tài khoản hiện tại";
+"BusinessTools.AccountGroup" = "Nhóm cho tài khoản hiện tại";
+"BusinessTools.SaveAccountMeta" = "Lưu nhãn và nhóm";
+"BusinessTools.TestProxy" = "Kiểm tra kết nối (độ trễ TCP)";
+"BusinessCRM.Import" = "Nhập khách hàng (CSV/TXT/vCard/XLSX)";
+"BusinessCRM.ConfirmImport" = "Xác nhận nhập";
+"BusinessCRM.ExportCSV" = "Xuất CSV";
+"BusinessCRM.ExportXLSX" = "Xuất XLSX";
+"BusinessCRM.ImportPreview" = "Sẵn sàng nhập";
+"BusinessCRM.ImportDuplicates" = "Dòng trùng bỏ qua";
+"BusinessCRM.ImportInvalid" = "Dòng lỗi";
+"BusinessCRM.ImportInvalidFile" = "File không có khách hợp lệ. Chưa nhập dữ liệu nào.";
+"BusinessCRM.ImportDone" = "Đã nhập xong. Không tự cấp quyền nhận tin.";
+"BusinessTools.Groups" = "Nhóm và kênh";
+"BusinessTools.GroupSearch" = "@username hoặc link t.me";
+"BusinessTools.GroupCheck" = "Kiểm tra link công khai";
+"BusinessTools.GroupManaged" = "Kênh tôi quản lý";
+"BusinessTools.GroupChecking" = "Đang kiểm tra…";
+"BusinessTools.GroupNotFound" = "Không tìm thấy hoặc không công khai.";
+"BusinessTools.GroupInviteLink" = "Đã nhận diện link mời. Mở trong Telegram để xem trước khi tham gia.";
+"BusinessTools.GroupInvalidLink" = "Username hoặc link không hợp lệ.";
+"BusinessTools.GroupNoneManaged" = "Tài khoản này chưa có kênh quản lý.";
+"BusinessTools.GroupManagedCount" = "Số kênh quản lý";
+"BusinessTools.AI" = "AI soạn bản nháp (duyệt trước khi gửi)";
+"BusinessTools.AIModel" = "Tên model";
+"BusinessTools.AIBaseURL" = "Base URL HTTPS";
+"BusinessTools.AIKey" = "API key (lưu trong Keychain)";
+"BusinessTools.AIGenerate" = "Tạo bản nháp";
+"BusinessTools.AISaveDraft" = "Lưu thành bản nháp nội dung";
+"BusinessTools.AIInvalid" = "Nhập model, base URL HTTPS, API key và nội dung.";
+"BusinessTools.AILimit" = "Đã đạt giới hạn AI hôm nay.";
+"BusinessTools.AIGenerating" = "Đang tạo bản nháp…";
+"BusinessTools.AIError" = "Yêu cầu AI thất bại.";
+"BusinessTools.AIDraftTitle" = "Bản nháp AI";
+"BusinessTools.AISaved" = "Đã lưu bản nháp. Chưa gửi đi đâu.";
+"BusinessTools.Publish" = "Đăng lên nhóm hoặc kênh";
+"BusinessTools.PublishDestination" = "@kenh hoặc @nhom";
+"BusinessTools.PublishNow" = "Đăng ngay";
+"BusinessTools.PublishInvalid" = "Nhập @username công khai và nội dung bài.";
+"BusinessTools.PublishQueued" = "Đã xếp hàng đăng lên";
+"BusinessTools.Tasks" = "Trung tâm tác vụ và thống kê";
+"BusinessTools.TasksRefresh" = "Làm mới tác vụ";
+"BusinessTools.TasksUnavailable" = "Không đọc được dữ liệu tác vụ.";
+"BusinessTools.Automation" = "Bot và tự động hóa";
+"BusinessTools.AutomationNote" = "Tự động hóa trên máy chạy khi app mở và không đảm bảo 24/7. Cloud tắt mặc định. AI chỉ soạn nháp trừ khi anh bật tự gửi rõ ràng.";
+"BusinessTools.AutomationCreate" = "Tạo rule chào (mặc định tắt)";
+"BusinessTools.AutomationRuleName" = "Chào khách";
+"BusinessTools.AutomationWelcomeText" = "Xin chào, cảm ơn anh/chị đã nhắn tin.";
+"BusinessTools.AutomationCreated" = "Đã lưu rule chào và để tắt. Duyệt lại trước khi bật.";
+"BusinessTools.Flags" = "Công tắc tính năng";
+"BusinessTools.FlagsMaster" = "Công tắc tổng";
+"BusinessTools.KillSwitch" = "Dừng khẩn cấp mọi module";
+"BusinessTools.KillSwitchDone" = "Đã dừng mọi module. Lựa chọn được giữ để duyệt lại.";
+"BusinessTools.Purge" = "Xóa dữ liệu Business Suite của tài khoản này";
+"BusinessTools.PurgeConfirm" = "Bấm lần nữa để xác nhận xóa";
+"BusinessTools.PurgeDone" = "Đã xóa dữ liệu Business Suite của tài khoản này. Dữ liệu Telegram không bị chạm.";
+"BusinessCRM.ConsentPurpose" = "Mục đích đồng ý";
+"BusinessCRM.ConsentGrant" = "Cấp quyền nhận tin";
+"BusinessCRM.ConsentRevoke" = "Thu hồi quyền nhận tin";
+"BusinessCRM.ConsentGranted" = "Đã cấp và ghi nhận quyền nhận tin.";
+"BusinessCRM.ConsentRevoked" = "Đã thu hồi. Campaign sẽ bỏ qua khách này.";
+"BusinessCRM.FollowUp" = "Chăm sóc lại";
+"BusinessCRM.FollowUpTomorrow" = "Chăm sóc lại ngày mai";
+"BusinessCRM.FollowUpWeek" = "Chăm sóc lại sau 7 ngày";
+"BusinessCRM.FollowUpClear" = "Xóa lịch chăm sóc";
+"BusinessCRM.HistoryNote" = "Ghi chú lịch sử chăm sóc";
+"BusinessCRM.HistoryAdd" = "Thêm lịch sử";
+"BusinessCRM.OpenChat" = "Mở chat";
+"BusinessCRM.Merge" = "Gộp khách trùng…";
+"BusinessCRM.MergePreview" = "Xem trước gộp";
+"BusinessCRM.MergePick" = "Chọn khách trùng, xem preview, rồi bấm Gộp lần nữa.";
+"BusinessCRM.SelectCustomer" = "Hãy chọn khách hàng trước.";
+"BusinessCRM.NoChatLink" = "Khách chưa có peer ID hoặc username công khai.";
+"BusinessTools.Inbox" = "Hộp thư kinh doanh";
+"BusinessTools.InboxSync" = "Đồng bộ hộp thư từ khách CRM";
+"BusinessTools.InboxEmpty" = "Chưa có hội thoại. Liên kết khách với peer ID trong CRM.";
+"BusinessTools.InboxCount" = "Hội thoại";
+"BusinessTools.InboxCycle" = "Đổi trạng thái";
+"BusinessTools.ModuleOff" = "Bật module này trong Công tắc tính năng trước.";
+"BusinessTools.GroupTitle" = "Tiêu đề nhóm hoặc kênh mới";
+"BusinessTools.GroupCreateChannel" = "Tạo kênh";
+"BusinessTools.GroupCreateGroup" = "Tạo supergroup";
+"BusinessTools.GroupInvite" = "Tạo link mời cần duyệt cho @username đã tìm";
+"BusinessTools.GroupJoin" = "Tham gia @username đã tìm";
+"BusinessTools.GroupMembers" = "Đếm thành viên @username đã tìm";
+"BusinessTools.GroupTitleNeeded" = "Nhập tiêu đề trước.";
+"BusinessTools.GroupCreated" = "Đã tạo";
+"BusinessTools.GroupCreateFailed" = "Tạo thất bại. Kiểm tra giới hạn rồi thử lại.";
+"BusinessTools.GroupInviteFailed" = "Tạo link mời thất bại. Cần quyền admin mời.";
+"BusinessTools.GroupJoined" = "Đã tham gia";
+"BusinessTools.GroupJoinFailed" = "Tham gia thất bại hoặc cần duyệt.";
+"BusinessTools.GroupMembersCount" = "Thành viên hiển thị";
+"BusinessTools.GroupMembersUnavailable" = "Không xem được thành viên của peer/quyền này.";
+"BusinessTools.Content" = "Studio nội dung";
+"BusinessTools.ContentTitle" = "Tiêu đề bản nháp hoặc mẫu";
+"BusinessTools.ContentSave" = "Lưu bản nháp từ nội dung đăng";
+"BusinessTools.ContentTemplate" = "Lưu thành mẫu";
+"BusinessTools.ContentMedia" = "Đính kèm file media";
+"BusinessTools.ContentPlan" = "Lưu và lên lịch ngày mai";
+"BusinessTools.ContentList" = "Xem bản nháp, mẫu và lịch";
+"BusinessTools.ContentInvalid" = "Bật module Content, nhập tiêu đề và nội dung đăng.";
+"BusinessTools.ContentSaved" = "Đã lưu bản nháp.";
+"BusinessTools.ContentPlanned" = "Đã lên lịch ngày mai (lịch trên máy).";
+"BusinessTools.ContentTemplateSaved" = "Đã lưu mẫu.";
+"BusinessTools.ContentMediaCount" = "Media đã đính kèm";
+"BusinessTools.ContentDrafts" = "Bản nháp";
+"BusinessTools.ContentTemplates" = "Mẫu";
+"BusinessTools.ContentPlannedCount" = "Lịch 30 ngày";
+"BusinessTools.Story" = "Studio tin (Story)";
+"BusinessTools.StoryCaption" = "Chú thích story";
+"BusinessTools.StoryCheck" = "Kiểm tra điều kiện story";
+"BusinessTools.StorySave" = "Lưu bản nháp story";
+"BusinessTools.StoryEligible" = "Đủ điều kiện với cài đặt hiện tại.";
+"BusinessTools.StoryNeedsPremium" = "Thời lượng hoặc link này cần Telegram Premium.";
+"BusinessTools.StoryNeedsRights" = "Story kênh cần boost hoặc quyền đăng.";
+"BusinessTools.StoryInvalid" = "Cài đặt story không hợp lệ.";
+"BusinessTools.StoryNativeNote" = "Đăng story từ camera story gốc; không hứa đăng story nền.";
+"BusinessTools.StoryDraftTitle" = "Bản nháp story";
+"BusinessTools.StorySaved" = "Đã lưu bản nháp story.";
+"BusinessTools.Campaign" = "Campaign (chỉ khách đã đồng ý)";
+"BusinessTools.CampaignPurpose" = "Mục đích đồng ý";
+"BusinessTools.CampaignPreview" = "Xem khách đủ điều kiện";
+"BusinessTools.CampaignRun" = "Chạy campaign ngay";
+"BusinessTools.CampaignStop" = "Dừng campaign";
+"BusinessTools.CampaignInvalid" = "Bật module Campaign, nhập mục đích và mẫu có {name}.";
+"BusinessTools.CampaignEligible" = "Đủ điều kiện";
+"BusinessTools.CampaignSkipped" = "Bỏ qua";
+"BusinessTools.CampaignNoneEligible" = "Không có khách đủ consent và peer ID.";
+"BusinessTools.CampaignRunning" = "Đang gửi tới";
+"BusinessTools.CampaignStopping" = "Sẽ dừng sau tin hiện tại…";
+"BusinessTools.CampaignDone" = "Campaign hoàn thành. Xem Trung tâm tác vụ.";
+"BusinessTools.CampaignStopped" = "Đã dừng campaign.";
+"BusinessTools.CampaignFailed" = "Không khởi động được campaign.";
+"BusinessTools.TaskPause" = "Tạm dừng tác vụ đang chạy gần nhất";
+"BusinessTools.TaskCancel" = "Hủy tác vụ đang chạy gần nhất";
+"BusinessTools.TaskExport" = "Xuất thống kê CSV";
+"BusinessTools.TaskNoneActive" = "Không có tác vụ đang chạy.";
+"BusinessTools.Bot" = "Bot Manager và rule tự động";
+"BusinessTools.BotToken" = "Bot token (không ghi log)";
+"BusinessTools.BotWebhook" = "Webhook HTTPS (cloud, tùy chọn)";
+"BusinessTools.BotCheck" = "Kiểm tra bot (getMe)";
+"BusinessTools.BotSetWebhook" = "Đặt webhook";
+"BusinessTools.BotDetach" = "Ngắt bot (xóa webhook)";
+"BusinessTools.BotInvalid" = "Bật module Bot và nhập bot token hợp lệ.";
+"BusinessTools.BotCanJoin" = "tham gia được nhóm";
+"BusinessTools.BotCannotJoin" = "không tham gia được nhóm";
+"BusinessTools.BotWebhookInvalid" = "Webhook phải là HTTPS.";
+"BusinessTools.BotWebhookSet" = "Đã đặt webhook. Cloud bot chạy trên server của anh.";
+"BusinessTools.BotDetached" = "Đã ngắt bot và xóa token.";
+"BusinessTools.BotFailed" = "Yêu cầu Bot API thất bại.";
+"BusinessTools.RuleKeyword" = "Từ khóa";
+"BusinessTools.RuleReply" = "Câu trả lời kịch bản";
+"BusinessTools.RuleCreate" = "Tạo và bật rule từ khóa";
+"BusinessTools.RuleTest" = "Thử rule bằng từ khóa";
+"BusinessTools.RuleInvalid" = "Nhập từ khóa và câu trả lời.";
+"BusinessTools.RuleCreated" = "Đã tạo và bật rule (foreground).";
+"BusinessTools.RuleNone" = "Chưa có quy tắc tự động.";
+"BusinessTools.BackupPreview" = "Xem trước ZIP backup";
+"BusinessTools.BackupPreviewFailed" = "Không xem trước ZIP này an toàn được.";
+"BusinessTools.QuickReplyTitle" = "Tiêu đề trả lời nhanh";
+"BusinessTools.QuickReplyText" = "Nội dung trả lời nhanh với {name}";
+"BusinessTools.QuickReplySave" = "Lưu trả lời nhanh";
+"BusinessTools.QuickReplySaved" = "Trả lời nhanh đã lưu";
+"BusinessCRM.Mapping" = "Ánh xạ cột, vd ho_ten=name,sdt=phone";
+"BusinessTools.TaskRetry" = "Thử lại tác vụ thất bại gần nhất";
+"BusinessTools.TaskNoneFailed" = "Không có tác vụ thất bại để thử lại.";
+"BusinessTools.GroupJoinRequest" = "Bật duyệt tham gia cho @username đã tìm";
+"BusinessTools.GroupJoinRequestOn" = "Đã bật duyệt tham gia.";
+"BusinessTools.NavAccounts" = "Tài khoản / Proxy";
+"BusinessTools.NavCRM" = "CRM / Hộp thư";
+"BusinessTools.NavGroups" = "Nhóm / Kênh";
+"BusinessTools.NavContent" = "Nội dung / Đăng bài / Story";
+"BusinessTools.NavCampaign" = "Chiến dịch / Tác vụ";
+"BusinessTools.NavAutomation" = "AI / Bot / Tự động hóa";
+"BusinessTools.NavAnalytics" = "Phân tích";
+"BusinessTools.NavSecurity" = "Cài đặt / Bảo mật";
+"BusinessTools.RuleList" = "Danh sách quy tắc tự động";
+"BusinessTools.RuleDelete" = "Xóa quy tắc gần nhất";
+"BusinessTools.RuleNone" = "Chưa có quy tắc tự động.";
+
+"BusinessTools.RulePeer" = "Peer ID hoặc username CRM đã cấp quyền trả lời";
+"BusinessTools.RuleScopeRequired" = "Chọn một khách CRM đã liên kết và còn đồng ý trả lời (mục đích: reply).";
+"BusinessCRM.Backup" = "Sao lưu CRM";
+"BusinessTools.ModuleBack" = "‹ Tất cả công cụ";
+"Pro.Reset" = "Đặt lại Pro";
+"Pro.Reset.Done" = "Đã đặt lại trạng thái. Giờ bạn có thể khôi phục giao dịch mua.";
+"AppBadge.Name.Default" = "Mặc định";
+"AppBadge.Name.Sky" = "Bầu trời";
+"AppBadge.Name.Night" = "Ban đêm";
+"AppBadge.Name.Titanium" = "Titan";
+"AppBadge.Name.Day" = "Ban ngày";
+"AppBadge.Name.Ducky" = "Vịt con";
+"AppBadge.Name.Sparkling" = "Lấp lánh";
+"Settings.Calls.ForceTCP" = "Ép dùng TCP";

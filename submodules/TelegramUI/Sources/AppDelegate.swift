@@ -11,6 +11,7 @@ import SGAPIWebSettings
 import SGLogging
 import SGStrings
 import SGSimpleSettings
+import SGBusinessApp // MARK: Swiftgram Muse — route thông báo Business
 //
 import UIKit
 import SwiftSignalKit
@@ -1069,7 +1070,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     PresentationAppIcon(isSGPro: true, name: "SGPro", imageName: "SGPro"),
                     PresentationAppIcon(isSGPro: true, name: "SGDay", imageName: "SGDay"),
                     PresentationAppIcon(isSGPro: true, name: "SGGold", imageName: "SGGold"),
-                    SGSimpleSettings.shared.duckyAppIconAvailable ? PresentationAppIcon(isSGPro: true, name: "SGDucky", imageName: "SGDucky") : PresentationAppIcon(name: "", imageName: ""), // Empty
+                    PresentationAppIcon(isSGPro: true, name: "SGDucky", imageName: "SGDucky"),
                     PresentationAppIcon(name: "SGNeon", imageName: "SGNeon"),
                     PresentationAppIcon(name: "SGNeonBlue", imageName: "SGNeonBlue"),
                     PresentationAppIcon(name: "SGGlass", imageName: "SGGlass"),
@@ -1092,9 +1093,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return nil
             }
         }, requestSetAlternateIconName: { name, completion in
-            application.setAlternateIconName(name, completionHandler: { error in
+            // Biểu tượng mặc định phải truyền nil; tên rỗng/SGDefault không phải
+            // alternate icon hợp lệ trong Info.plist và sẽ bị iOS từ chối.
+            let requestedName = (name == nil || name?.isEmpty == true || name == "SGDefault") ? nil : name
+            guard application.supportsAlternateIcons else {
+                Logger.shared.log("App \(self.episodeId)", "Không đổi được biểu tượng: bản cài này không hỗ trợ biểu tượng thay thế (thiếu khai báo trong Info.plist hoặc bị cắt khi ký lại).")
+                completion(false)
+                return
+            }
+            if application.alternateIconName == requestedName {
+                completion(true)
+                return
+            }
+            application.setAlternateIconName(requestedName, completionHandler: { error in
                 if let error = error {
-                   Logger.shared.log("App \(self.episodeId)", "failed to set alternate icon with error \(error.localizedDescription)")
+                   Logger.shared.log("App \(self.episodeId)", "Không đổi được biểu tượng \(requestedName ?? "mặc định"): \(error.localizedDescription). Kiểm tra CFBundleAlternateIcons và file icon trong IPA sau khi ký lại.")
                 }
                 completion(error == nil)
             })
@@ -2280,10 +2293,18 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Logger.shared.log("App \(self.episodeId)", "register for notifications: didRegisterForRemoteNotificationsWithDeviceToken (deviceToken: \(hexString(deviceToken)))")
         self.notificationTokenPromise.set(.single(deviceToken))
+        // Swiftgram Muse: chuyển token cho Business Suite đăng ký relay
+        // Fanpage/APNs qua NotificationCenter (không import module Business
+        // vào TelegramUI để tránh vòng phụ thuộc).
+        NotificationCenter.default.post(
+            name: Notification.Name("sg.business.apns.device-token"), object: deviceToken)
     }
     
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         Logger.shared.log("App \(self.episodeId)", "register for notifications: didFailToRegisterForRemoteNotificationsWithError (error: \(error))")
+        NotificationCenter.default.post(
+            name: Notification.Name("sg.business.apns.registration-failure"),
+            object: error.localizedDescription)
     }
     
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
@@ -3141,6 +3162,26 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     }
     
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        // Thông báo Fanpage/handoff của Business Suite: chuyển cho tầng
+        // Business mở đúng hội thoại, không chạy logic mở chat Telegram.
+        // Chỉ chạm mở (default action) mới mở hội thoại; gạt bỏ/dismiss
+        // thông báo không được tự nhảy vào chat.
+        let sgType = response.notification.request.content.userInfo["sg_type"] as? String
+        if sgType == "facebook_message" || sgType == "automation_handoff" {
+            guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+                completionHandler()
+                return
+            }
+            // Gọi trực tiếp thay vì NotificationCenter: mở lạnh từ
+            // thông báo, response có thể tới trước khi root/integration
+            // gắn observer — post lúc đó sẽ mất route. Gọi trực tiếp
+            // khởi tạo tầng Business, route được lưu pending bền vững
+            // và integration tiêu thụ khi gắn xong.
+            _ = SGBusinessApp.shared.handleNotificationResponse(
+                userInfo: response.notification.request.content.userInfo)
+            completionHandler()
+            return
+        }
         let _ = (accountIdFromNotification(response.notification, sharedContext: self.sharedContextPromise.get())
         |> deliverOnMainQueue).start(next: { accountId in
             if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
@@ -3323,6 +3364,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     
     @available(iOS 10.0, *)
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let sgType = notification.request.content.userInfo["sg_type"] as? String
+        if sgType == "facebook_message" || sgType == "automation_handoff" {
+            completionHandler([.banner, .list, .badge, .sound])
+            return
+        }
         let _ = (accountIdFromNotification(notification, sharedContext: self.sharedContextPromise.get())
         |> deliverOnMainQueue).start(next: { accountId in
             if let context = self.contextValue {
