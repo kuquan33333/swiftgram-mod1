@@ -60,6 +60,9 @@ public enum SGJobChannel: String, Codable, Sendable {
     /// thư mục file staged trên máy (không chứa dữ liệu thô trong job).
     case zaloMedia
     case facebookMessage
+    /// Media/file Fanpage: payload.text là chú thích, attachmentRef
+    /// trỏ thư mục file staged trên máy như zaloMedia.
+    case facebookMedia
     case facebookPrivateReply
     case telegramMessage
     case generic

@@ -3,7 +3,7 @@ import Foundation
 /// Schema SQLite cho Business Suite. Tách hoàn toàn khỏi Postbox của Telegram.
 /// Migration chạy theo thứ tự, mỗi bước trong một giao dịch, có sao lưu trước khi nâng cấp.
 public enum SGBusinessSchema {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public static let migrations: [(version: Int, statements: [String])] = [
         (1, [
@@ -172,6 +172,43 @@ public enum SGBusinessSchema {
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_safety_state_expires ON safety_state (expires_at)",
+        ]),
+        // v3: đối soát thanh toán + vận chuyển/mã vận đơn. Mỗi bản ghi
+        // có cột truy vấn riêng + payload JSON đầy đủ như orders.
+        // payments.order_id NULL = tiền đã vào chưa gán đơn (chờ đối
+        // soát). Không đặt UNIQUE lên reference_key/tracking_code:
+        // trùng mã là việc báo cáo đối soát chỉ ra cho người dùng xử
+        // lý, chặn cứng ở DB sẽ làm khôi phục sao lưu thất bại.
+        (3, [
+            """
+            CREATE TABLE IF NOT EXISTS payments (
+                id TEXT PRIMARY KEY,
+                order_id TEXT,
+                amount_vnd INTEGER NOT NULL,
+                method TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                reference_key TEXT NOT NULL DEFAULT '',
+                received_at REAL NOT NULL,
+                payload TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_payments_order ON payments (order_id, received_at)",
+            "CREATE INDEX IF NOT EXISTS idx_payments_reference ON payments (reference_key)",
+            """
+            CREATE TABLE IF NOT EXISTS shipments (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                carrier TEXT NOT NULL,
+                tracking_code TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                cod_amount_vnd INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                payload TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_shipments_order ON shipments (order_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_shipments_tracking ON shipments (tracking_code)",
+            "CREATE INDEX IF NOT EXISTS idx_shipments_status ON shipments (status)",
         ]),
     ]
 

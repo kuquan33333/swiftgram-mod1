@@ -132,4 +132,69 @@ final class CRMStorageTests: XCTestCase {
         XCTAssertNil(store.mergeCustomers(primaryID: primary.id, secondaryID: primary.id))
         store.close()
     }
+
+    func testPaymentsShipmentsPersistCascadeAndWipe() throws {
+        let customer = SGCustomer(displayName: "Chị Lan", phone: "0901234567")
+        let order = SGOrder(
+            customerID: customer.id,
+            items: [SGOrderItem(productID: "ao", name: "Áo", unitPriceVND: 500_000, quantity: 1)],
+            state: .awaitingPayment,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let payment = SGPaymentRecord(
+            orderID: order.id, amountVND: 200_000, reference: "FT123456",
+            receivedAt: Date(timeIntervalSince1970: 1_700_010_000),
+            createdAt: Date(timeIntervalSince1970: 1_700_010_000))
+        let unassigned = SGPaymentRecord(
+            amountVND: 80_000, reference: "FT999999",
+            receivedAt: Date(timeIntervalSince1970: 1_700_020_000),
+            createdAt: Date(timeIntervalSince1970: 1_700_020_000))
+        let shipment = SGShipment(
+            orderID: order.id, carrier: .ghn, trackingCode: "GHN12345",
+            status: .inTransit, codAmountVND: 300_000, carrierFeeVND: 30_000,
+            createdAt: Date(timeIntervalSince1970: 1_700_030_000))
+
+        do {
+            let store = try makeStore()
+            store.upsertCustomer(customer)
+            XCTAssertTrue(store.upsertOrder(order))
+            XCTAssertTrue(store.upsertPayment(payment))
+            XCTAssertTrue(store.upsertPayment(unassigned))
+            XCTAssertTrue(store.upsertShipment(shipment))
+            // Tiền/vận đơn gán vào đơn không tồn tại không thành mồ côi.
+            XCTAssertFalse(store.upsertPayment(SGPaymentRecord(
+                orderID: UUID(), amountVND: 1_000, receivedAt: Date())))
+            XCTAssertFalse(store.upsertShipment(SGShipment(
+                orderID: UUID(), trackingCode: "XXX123", status: .inTransit)))
+            XCTAssertNil(store.lastError)
+            store.close()
+        }
+
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.payment(id: payment.id), payment)
+        XCTAssertEqual(reopened.payments(orderID: order.id), [payment])
+        XCTAssertEqual(reopened.allPayments().count, 2)
+        XCTAssertEqual(reopened.shipment(id: shipment.id), shipment)
+        XCTAssertEqual(reopened.shipments(orderID: order.id), [shipment])
+
+        // Xoá đơn kéo theo tiền/vận đơn của đơn, khoản chưa gán giữ lại.
+        XCTAssertTrue(reopened.deleteOrder(id: order.id))
+        XCTAssertTrue(reopened.payments(orderID: order.id).isEmpty)
+        XCTAssertTrue(reopened.shipments(orderID: order.id).isEmpty)
+        XCTAssertEqual(reopened.allPayments(), [unassigned])
+
+        // Xoá khách cũng xoá tiền/vận đơn theo đơn của khách.
+        XCTAssertTrue(reopened.upsertOrder(order))
+        XCTAssertTrue(reopened.upsertPayment(payment))
+        XCTAssertTrue(reopened.upsertShipment(shipment))
+        reopened.deleteCustomer(id: customer.id)
+        XCTAssertTrue(reopened.allOrders().isEmpty)
+        XCTAssertTrue(reopened.allShipments().isEmpty)
+        XCTAssertEqual(reopened.allPayments(), [unassigned])
+
+        // Xoá toàn bộ dữ liệu Business không để lại tiền/vận đơn.
+        XCTAssertTrue(reopened.wipeAllBusinessData())
+        XCTAssertTrue(reopened.allPayments().isEmpty)
+        XCTAssertTrue(reopened.allShipments().isEmpty)
+        reopened.close()
+    }
 }

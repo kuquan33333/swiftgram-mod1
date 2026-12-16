@@ -829,6 +829,15 @@ final class SGBusinessIntegration {
     private var hasAppliedBadge = false
     private var overlayTopConstraint: NSLayoutConstraint?
     private var overlayHeightConstraint: NSLayoutConstraint?
+    /// Cổng chống push đúp controller khi chạm nhanh (dòng hội thoại
+    /// hoặc thông báo): cùng một cổng cho cả hai đường mở.
+    private let openGate = SGConversationOpenGate()
+    /// Controller chat ngoài Telegram đang mở + khoá của nó, để bấm
+    /// thông báo của chính hội thoại đang xem không push thêm bản nữa.
+    private weak var openExternalController: ViewController?
+    private var openExternalKey: SGConversationKey?
+    /// Token sở hữu callback mở hội thoại từ thông báo.
+    private var notificationHandlerToken: UUID?
 
     init(context: AccountContext, chatListController: ChatListController) {
         self.context = context
@@ -845,6 +854,7 @@ final class SGBusinessIntegration {
         self.subscribeChatList()
         self.attachOverlay(to: chatListController)
         self.refresh()
+        self.installNotificationRouteHandler()
 
         // Badge gốc do ChatListUI tự ghi (badgeDisposable trong
         // ChatListControllerImpl) nên lớp phủ không ghi một lần rồi thôi:
@@ -862,8 +872,129 @@ final class SGBusinessIntegration {
         self.refreshTimer?.invalidate()
         self.syncDisposable?.dispose()
         self.chatListDisposable?.dispose()
+        if let notificationHandlerToken = self.notificationHandlerToken {
+            SGBusinessApp.shared.pushNotifications
+                .removeOnOpenConversation(token: notificationHandlerToken)
+        }
         SGBusinessApp.shared.registerTelegramSender(nil)
         SGBusinessApp.shared.registerTelegramGroupEngine(nil)
+    }
+
+    // MARK: - Route thông báo đẩy/local
+
+    /// Gắn đường mở hội thoại khi bấm thông báo Fanpage/handoff.
+    /// Trước đây callback không được gắn ở đâu và pending route không
+    /// ai tiêu thụ nên bấm thông báo không mở gì. Route đến trước khi
+    /// root sẵn sàng (mở lạnh từ thông báo) nằm ở pending bền vững,
+    /// tiêu thụ ngay sau khi gắn nếu còn tươi; quá hạn thì bỏ.
+    private func installNotificationRouteHandler() {
+        self.notificationHandlerToken = SGBusinessApp.shared.pushNotifications
+            .installOnOpenConversation { [weak self] route in
+                DispatchQueue.main.async {
+                    self?.openNotificationRoute(route, allowRetry: true)
+                }
+            }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let pending = SGBusinessApp.shared.pushNotifications
+                    .pendingRoute() else { return }
+            guard pending.isFresh() else {
+                _ = SGBusinessApp.shared.pushNotifications
+                    .consumePendingRoute(matching: pending)
+                return
+            }
+            self.openNotificationRoute(pending, allowRetry: true)
+        }
+    }
+
+    private func openNotificationRoute(
+        _ route: SGNotificationRoute, allowRetry: Bool
+    ) {
+        guard let summary = SGBusinessApp.shared
+            .summaryForNotificationRoute(route) else {
+            // Route cũ/sai tài khoản/Page đã đổi: bỏ pending, không
+            // mở nhầm nick và không treo route cho lần mở app sau.
+            _ = SGBusinessApp.shared.pushNotifications
+                .consumePendingRoute(matching: route)
+            return
+        }
+        // Đang xem đúng hội thoại đó thì thôi, không push bản thứ hai
+        // và không pop người dùng ra khỏi màn đang đọc/soạn.
+        if self.isExternalChatVisible(for: summary.key) {
+            _ = SGBusinessApp.shared.pushNotifications
+                .consumePendingRoute(matching: route)
+            return
+        }
+        switch self.openGate.claim(summary.key) {
+        case .open:
+            _ = SGBusinessApp.shared.pushNotifications
+                .consumePendingRoute(matching: route)
+            // Về tab Chat trước khi push: đang ở Cài đặt/tab khác mà
+            // push lên ngăn xếp tab Chat thì màn chat nằm khuất, bấm
+            // thông báo trông như không có gì xảy ra. openChats pop
+            // về gốc + chọn tab Chat nên cũng không chồng controller.
+            (self.chatListController?.navigationController
+                as? TelegramRootController)?.openChats()
+            self.pushChat(for: summary)
+        case .duplicateSameConversation:
+            // Lần mở trước (chạm nhanh/response đúp/pending+callback)
+            // đã xử lý đúng hội thoại này.
+            _ = SGBusinessApp.shared.pushNotifications
+                .consumePendingRoute(matching: route)
+        case let .busy(retryAfter):
+            // Đang chuyển cảnh của lần mở khác: giữ pending, thử lại
+            // một lần sau cửa sổ thay vì push chồng hai controller.
+            guard allowRetry else {
+                _ = SGBusinessApp.shared.pushNotifications
+                    .consumePendingRoute(matching: route)
+                return
+            }
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + retryAfter + 0.05
+            ) { [weak self] in
+                self?.openNotificationRoute(route, allowRetry: false)
+            }
+        }
+    }
+
+    private func isExternalChatVisible(for key: SGConversationKey) -> Bool {
+        guard self.openExternalKey == key,
+              let controller = self.openExternalController else {
+            return false
+        }
+        return controller.viewIfLoaded?.window != nil
+    }
+
+    /// Push/navigate đúng một controller cho tóm tắt đã qua cổng.
+    /// Dùng chung cho chạm dòng và route thông báo.
+    private func pushChat(for item: SGConversationSummary) {
+        switch item.key.account.platform {
+        case .telegram:
+            guard let peerID = Int64(item.key.remoteConversationID),
+                  peerID != 0,
+                  let rawAccountID = Int64(item.key.account.localAccountID)
+            else { return }
+            // Mở chat gốc đúng nick/peer; navigateToChat tự chuyển
+            // nick khi cần (cùng đường OpenUrl localpeer của gốc).
+            self.context.sharedContext.navigateToChat(
+                accountId: AccountRecordId(rawValue: rawAccountID),
+                peerId: PeerId(peerID),
+                messageId: nil)
+        case .zalo, .facebookPage, .facebookPersonal:
+            // Hội thoại ngoài Telegram mở thẳng màn chat của đúng hội
+            // thoại đó, không qua trang chủ Business Suite/Hộp thư
+            // chung và không giả lập peer Telegram. Push lên ngăn xếp
+            // tab Chat nên quay lại một cấp là về thẳng tab Chat.
+            let controller = sgExternalChatController(
+                summary: item,
+                data: SGBusinessApp.shared.homeData(),
+                actions: SGBusinessApp.shared.uiActions(),
+                presentationData: self.context.sharedContext
+                    .currentPresentationData.with { $0 })
+            self.openExternalController = controller
+            self.openExternalKey = item.key
+            self.chatListController?.push(controller)
+        }
     }
 
     // MARK: - Lớp phủ tab Chat
@@ -949,34 +1080,17 @@ final class SGBusinessIntegration {
     }
 
     private func open(_ item: SGConversationSummary) {
-        guard let route = SGBusinessApp.shared.chatTabRoute(for: item) else {
+        // Route kiểm tra dòng còn đúng nick/hội thoại trong store;
+        // dòng cũ (đổi/đăng xuất nick, đã xoá) thì chỉ reload trang.
+        guard SGBusinessApp.shared.chatTabRoute(for: item) != nil else {
             self.refresh()
             return
         }
-        switch route {
-        case let .telegram(accountID, peerID):
-            // Mở chat gốc đúng nick/peer; navigateToChat tự chuyển nick
-            // khi cần (cùng đường OpenUrl localpeer của gốc).
-            guard let rawAccountID = Int64(accountID) else { return }
-            self.context.sharedContext.navigateToChat(
-                accountId: AccountRecordId(rawValue: rawAccountID),
-                peerId: PeerId(peerID),
-                messageId: nil)
-        case .zalo, .facebookPage, .facebookPersonal:
-            // Hội thoại ngoài Telegram mở thẳng màn chat của đúng hội
-            // thoại đó (module riêng), không qua trang chủ Business
-            // Suite/Hộp thư chung và không giả lập peer Telegram.
-            // Push lên ngăn xếp tab Chat nên quay lại một cấp là về
-            // thẳng tab Chat. Route đã kiểm tra dòng còn đúng
-            // nick/hội thoại ở trên; dòng cũ thì chỉ reload trang.
-            let controller = sgExternalChatController(
-                summary: item,
-                data: SGBusinessApp.shared.homeData(),
-                actions: SGBusinessApp.shared.uiActions(),
-                presentationData: self.context.sharedContext
-                    .currentPresentationData.with { $0 })
-            self.chatListController?.push(controller)
-        }
+        if self.isExternalChatVisible(for: item.key) { return }
+        // Chạm nhanh hai lần vào cùng một dòng (hoặc hai dòng liên
+        // tiếp trong lúc push đang chuyển cảnh) chỉ mở một controller.
+        guard self.openGate.claim(item.key) == .open else { return }
+        self.pushChat(for: item)
     }
 
     // MARK: - Đồng bộ nick + danh bạ Telegram vào CRM

@@ -280,13 +280,26 @@ public final class SGZaloWebListener: @unchecked Sendable {
         let messageID = SGZaloWebTransport.stringValue(message["msgId"])
             ?? SGZaloWebTransport.stringValue(message["cliMsgId"]) ?? ""
         guard !messageID.isEmpty, !conversationID.isEmpty else { return nil }
+        let msgType = SGZaloWebTransport.stringValue(message["msgType"]) ?? ""
         let text: String
+        var attachments: [SGIncomingMediaAttachment] = []
+        var caption = ""
         if let content = message["content"] as? String {
             text = content
         } else if let content = message["content"] as? [String: Any] {
-            text = SGZaloWebTransport.stringValue(content["title"])
-                ?? SGZaloWebTransport.stringValue(content["msg"])
-                ?? "[\(SGZaloWebTransport.stringValue(message["msgType"]) ?? "attachment")]"
+            if let media = Self.incomingMedia(
+                content: content, msgType: msgType, messageID: messageID) {
+                attachments = [media.attachment]
+                caption = media.caption
+                // Placeholder giữ nguyên cho automation/hộp thư cũ:
+                // không để AI trả lời dựa trên caption khi chưa xem
+                // được ảnh/file; màn chat dùng attachments + caption.
+                text = "[\(media.attachment.kind.rawValue)]"
+            } else {
+                text = SGZaloWebTransport.stringValue(content["title"])
+                    ?? SGZaloWebTransport.stringValue(content["msg"])
+                    ?? "[\(msgType.isEmpty ? "attachment" : msgType)]"
+            }
         } else {
             text = ""
         }
@@ -306,7 +319,105 @@ public final class SGZaloWebListener: @unchecked Sendable {
             receiptST: SGZaloWebTransport.intValue(message["st"]),
             receiptAT: SGZaloWebTransport.intValue(message["at"]),
             receiptCMD: SGZaloWebTransport.intValue(message["cmd"]),
-            rawTimestampMs: SGZaloWebTransport.intValue(message["ts"]).map(Int64.init))
+            rawTimestampMs: SGZaloWebTransport.intValue(message["ts"]).map(Int64.init),
+            attachments: attachments,
+            caption: caption)
+    }
+
+    /// Bóc media đến từ `content` dict của Zalo Web. Khoá lấy phòng
+    /// thủ theo các dạng đã thấy trong giao thức gửi/nhận (href/
+    /// normalUrl/hdUrl/oriUrl/rawUrl, thumb/thumbUrl, title/
+    /// fileName, desc/description/msg, width/height, totalSize/
+    /// fileSize, duration): thiếu khoá nào thì trường đó nil, UI
+    /// hiện nhãn + biểu tượng thay vì vẽ khung giả. URL qua cổng
+    /// https an toàn của Core; link không an toàn bị bỏ, nhãn vẫn
+    /// hiện. Trả nil khi không phải tin media (tin chữ dạng dict,
+    /// undo, control...) để đường cũ giữ nguyên.
+    static func incomingMedia(
+        content: [String: Any], msgType: String, messageID: String
+    ) -> (attachment: SGIncomingMediaAttachment, caption: String)? {
+        let type = msgType.lowercased()
+        let kind: SGIncomingMediaAttachment.Kind
+        if type.contains("photo") || type.contains("image") {
+            kind = .image
+        } else if type.contains("video") {
+            kind = .video
+        } else if type.contains("voice") || type.contains("audio") {
+            kind = .audio
+        } else if type.contains("gif") {
+            kind = .gif
+        } else if type.contains("sticker") {
+            kind = .sticker
+        } else if type.contains("link") {
+            kind = .link
+        } else if type.contains("file") {
+            kind = .file
+        } else if content["href"] != nil || content["normalUrl"] != nil
+            || content["fileUrl"] != nil {
+            // msgType lạ nhưng content mang URL file rõ ràng.
+            kind = .other
+        } else {
+            return nil
+        }
+        func string(_ keys: [String]) -> String? {
+            for key in keys {
+                if let value = SGZaloWebTransport.stringValue(content[key]),
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return value
+                }
+            }
+            return nil
+        }
+        func int(_ keys: [String]) -> Int? {
+            for key in keys {
+                if let value = SGZaloWebTransport.intValue(content[key]) {
+                    return value
+                }
+            }
+            return nil
+        }
+        // share.file: params có thể là JSON chuỗi chứa fileSize.
+        var params: [String: Any] = [:]
+        if let rawParams = content["params"] as? String,
+           let parsed = SGZaloWebTransport.jsonObject(Data(rawParams.utf8)) {
+            params = parsed
+        } else if let dictParams = content["params"] as? [String: Any] {
+            params = dictParams
+        }
+        let url = string(["href", "normalUrl", "hdUrl", "oriUrl", "rawUrl",
+                          "fileUrl", "url"])
+        let thumbnail = string(["thumb", "thumbUrl", "thumbnail", "thumb_url"])
+        let title = string(["fileName", "name", "title"])
+        // Chú thích: desc/description/msg; riêng ảnh/video title
+        // thường là chú thích khi không phải tên file.
+        var caption = string(["desc", "description", "msg"]) ?? ""
+        var displayTitle = title
+        if caption.isEmpty, kind == .image || kind == .video || kind == .gif,
+           let title, (title as NSString).pathExtension.isEmpty {
+            caption = title
+            displayTitle = nil
+        }
+        if kind == .link, caption.isEmpty {
+            caption = string(["description", "desc"]) ?? ""
+        }
+        let size = int(["totalSize", "fileSize", "size", "hdSize"])
+            ?? SGZaloWebTransport.intValue(params["fileSize"])
+            ?? SGZaloWebTransport.intValue(params["totalSize"])
+        let duration = int(["duration", "durationMs"]).map {
+            // durationMs tính mili-giây; duration nhỏ là giây.
+            $0 > 10_000 ? $0 / 1000 : $0
+        }
+        let attachment = SGIncomingMediaAttachment(
+            id: "\(messageID)-0",
+            kind: kind,
+            title: displayTitle,
+            urlString: url,
+            thumbnailURLString: thumbnail,
+            width: int(["width", "w"]),
+            height: int(["height", "h"]),
+            sizeBytes: size.map(Int64.init),
+            durationSeconds: duration)
+        return (attachment, caption)
     }
 
     private func emitTyping(payload: Data) {

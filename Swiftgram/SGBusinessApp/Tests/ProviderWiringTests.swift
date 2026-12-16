@@ -25,6 +25,26 @@ final class ProviderWiringTests: XCTestCase {
         XCTAssertEqual(String(describing: mixed.kind), "text")
     }
 
+    /// Media đến có attachments thật: bong bóng incomingMedia +
+    /// chú thích; placeholder "[image]" không hiện lại thành chữ.
+    func testIncomingMediaContent() {
+        let attachment = SGIncomingMediaAttachment(
+            id: "m1-0", kind: .image,
+            urlString: "https://cdn.example.com/a.jpg",
+            thumbnailURLString: "https://cdn.example.com/t.jpg")
+        let withCaption = SGBusinessApp.chatContent(
+            caption: "Mẫu này còn không?", attachments: [attachment])
+        XCTAssertEqual(withCaption.text, "Mẫu này còn không?")
+        XCTAssertTrue(
+            String(describing: withCaption.kind).contains("incomingMedia"))
+
+        let placeholder = SGBusinessApp.chatContent(
+            caption: "[image]", attachments: [attachment])
+        XCTAssertEqual(placeholder.text, "")
+        XCTAssertTrue(
+            String(describing: placeholder.kind).contains("incomingMedia"))
+    }
+
     func testChatMediaLabel() {
         XCTAssertEqual(
             SGBusinessApp.chatMediaLabel(fileNames: ["anh.jpg"]), "Ảnh")

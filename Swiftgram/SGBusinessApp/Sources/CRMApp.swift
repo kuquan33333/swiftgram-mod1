@@ -37,7 +37,7 @@ extension SGBusinessApp {
         sqliteStore.allOrders()
             .filter {
                 $0.state.countsAsRevenue
-                    && Calendar.current.isDate($0.updatedAt, inSameDayAs: now)
+                    && Calendar.current.isDate($0.revenueDate, inSameDayAs: now)
             }
             .reduce(0) { $0 + $1.totalVND }
     }
@@ -62,15 +62,36 @@ extension SGBusinessApp {
                 return .failure(
                     "Đơn đang ở trạng thái “\(existing.state.title)” nên không chuyển sang “\(order.state.title)” được.")
             }
-            if !existing.state.allowsItemEditing,
-               existing.items != order.items
+            let moneyChanged = existing.items != order.items
                 || existing.shippingVND != order.shippingVND
                 || existing.discountVND != order.discountVND
-                || existing.customerID != order.customerID {
+                || existing.customerID != order.customerID
+            if moneyChanged, !existing.state.allowsItemEditing {
                 return .failure(
                     "Đơn đã thu tiền nên không sửa món, tiền hoặc khách được nữa. Hãy huỷ đơn và tạo đơn mới nếu cần sửa.")
             }
+            // Đã ghi nhận tiền (kể cả trả một phần) hoặc kiện đã bàn
+            // giao hãng thì tổng tiền/khách không đổi nữa: đổi sẽ làm
+            // đối soát và tiền COD của kiện đang đi lệch khỏi thực tế.
+            if moneyChanged,
+               !sqliteStore.payments(orderID: order.id).isEmpty {
+                return .failure(
+                    "Đơn đã có bản ghi thanh toán đối soát nên không sửa món, tiền hoặc khách được nữa. Ghi thêm khoản nhận/hoàn tiền để điều chỉnh.")
+            }
+            if moneyChanged,
+               sqliteStore.shipments(orderID: order.id).contains(where: {
+                   $0.status != .preparing && $0.status != .cancelled
+               }) {
+                return .failure(
+                    "Kiện hàng đã bàn giao hãng vận chuyển nên không sửa món, tiền hoặc khách của đơn được nữa.")
+            }
             order.createdAt = existing.createdAt
+            // Mốc thu tiền giữ nguyên của bản đã lưu; bản sửa từ giao
+            // diện cũ không có mốc cũng không xoá mốc doanh thu.
+            order.paidAt = existing.paidAt ?? order.paidAt
+        }
+        if order.state.countsAsRevenue, order.paidAt == nil {
+            order.paidAt = Date()
         }
 
         let shouldApplyStock = order.state.countsAsRevenue
@@ -107,6 +128,9 @@ extension SGBusinessApp {
         }
         guard !order.state.countsAsRevenue else {
             return .failure("Đơn đã thu tiền nên không xoá được. Hãy huỷ đơn để giữ lịch sử.")
+        }
+        guard sqliteStore.payments(orderID: id).isEmpty else {
+            return .failure("Đơn đã có bản ghi thanh toán đối soát nên không xoá được. Hãy huỷ đơn và ghi hoàn tiền nếu cần.")
         }
         if order.stockApplied {
             var catalog = loadShopCatalog()
@@ -183,6 +207,255 @@ extension SGBusinessApp {
             customer.stage = .purchased
         }
         coordinator.store.upsertCustomer(customer)
+    }
+
+    // MARK: - Đối soát thanh toán
+
+    public func allPayments() -> [SGPaymentRecord] { sqliteStore.allPayments() }
+    public func allShipments() -> [SGShipment] { sqliteStore.allShipments() }
+
+    /// Ghi một khoản tiền thật (nhận hoặc hoàn), có thể chưa gán đơn.
+    /// Chặn ghi trùng mã giao dịch, ngày nhận ở tương lai và gán vào
+    /// đơn không tồn tại. Gán đủ tiền thì đơn tự chuyển đã thanh toán
+    /// (trừ tồn kho đúng một lần qua saveOrder); trả một phần thì đơn
+    /// đang soạn chuyển chờ thanh toán. Không tự hạ trạng thái đơn đã
+    /// thu tiền khi số tiền ghi chưa đủ — báo lệch để người bán xử lý.
+    public func savePayment(_ rawPayment: SGPaymentRecord) -> SGCRMActionResult {
+        var payment = rawPayment
+        payment.reference = payment.reference
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        payment.note = payment.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let error = payment.validationError { return .failure(error) }
+        if payment.receivedAt > Date().addingTimeInterval(24 * 60 * 60) {
+            return .failure("Ngày nhận tiền đang ở tương lai. Kiểm tra lại ngày trên sao kê rồi ghi lại.")
+        }
+        var order: SGOrder?
+        if let orderID = payment.orderID {
+            guard let found = sqliteStore.order(id: orderID) else {
+                return .failure("Không tìm thấy đơn để gán khoản tiền này. Đơn có thể đã bị xoá.")
+            }
+            order = found
+        }
+        // Sửa/gán lại bản ghi đang đỡ trạng thái đã thanh toán của một
+        // đơn khác cũng phải qua cùng cổng như assignPayment/delete.
+        if let existing = sqliteStore.payment(id: payment.id),
+           existing.orderID != payment.orderID,
+           let oldOrderID = existing.orderID,
+           let oldOrder = sqliteStore.order(id: oldOrderID),
+           oldOrder.state.countsAsRevenue {
+            let summary = SGReconciler.summary(
+                order: oldOrder, payments: sqliteStore.payments(orderID: oldOrder.id))
+            if summary.netVND - existing.signedAmountVND < oldOrder.totalVND {
+                return .failure("Đơn \(oldOrder.shortCode) đang dựa vào khoản tiền này để đủ thanh toán nên không chuyển đi được.")
+            }
+        }
+        if sqliteStore.allPayments().contains(where: { $0.isDuplicate(of: payment) }) {
+            return .failure("Mã giao dịch này đã được ghi với cùng số tiền rồi. Kiểm tra hộp đối soát để không ghi tiền hai lần.")
+        }
+        payment.updatedAt = Date()
+        guard sqliteStore.upsertPayment(payment) else {
+            return .failure("Chưa lưu được bản ghi thanh toán. Thử lại sau.")
+        }
+        guard let order else {
+            return .warning("Đã ghi khoản tiền vào hộp chờ đối soát. Gán vào đúng đơn khi kiểm tra xong nội dung chuyển khoản.")
+        }
+        return reconcileOrderAfterPayment(order: order, payment: payment)
+    }
+
+    /// Gán/gỡ một khoản tiền khỏi đơn (xác nhận gợi ý đối soát).
+    public func assignPayment(
+        paymentID: UUID, toOrderID orderID: UUID?
+    ) -> SGCRMActionResult {
+        guard var payment = sqliteStore.payment(id: paymentID) else {
+            return .failure("Không tìm thấy bản ghi thanh toán này.")
+        }
+        if let currentOrderID = payment.orderID, orderID != currentOrderID,
+           let current = sqliteStore.order(id: currentOrderID),
+           current.state.countsAsRevenue {
+            let summary = SGReconciler.summary(
+                order: current, payments: sqliteStore.payments(orderID: current.id))
+            if summary.netVND - payment.signedAmountVND < current.totalVND {
+                return .failure("Đơn \(current.shortCode) đang dựa vào khoản tiền này để đủ thanh toán nên không gỡ/chuyển đi được. Ghi hoàn tiền hoặc huỷ đơn trước.")
+            }
+        }
+        payment.orderID = orderID
+        return savePayment(payment)
+    }
+
+    public func deletePayment(id: UUID) -> SGCRMActionResult {
+        guard let payment = sqliteStore.payment(id: id) else {
+            return .failure("Không tìm thấy bản ghi thanh toán để xoá.")
+        }
+        if let orderID = payment.orderID,
+           let order = sqliteStore.order(id: orderID),
+           order.state.countsAsRevenue {
+            let summary = SGReconciler.summary(
+                order: order, payments: sqliteStore.payments(orderID: order.id))
+            if summary.netVND - payment.signedAmountVND < order.totalVND {
+                return .failure("Xoá khoản này sẽ làm đơn \(order.shortCode) thiếu tiền so với trạng thái đã thanh toán. Ghi hoàn tiền thay vì xoá để giữ lịch sử đối soát.")
+            }
+        }
+        return sqliteStore.deletePayment(id: id)
+            ? .ok : .failure("Chưa xoá được bản ghi thanh toán. Thử lại sau.")
+    }
+
+    private func reconcileOrderAfterPayment(
+        order: SGOrder, payment: SGPaymentRecord
+    ) -> SGCRMActionResult {
+        let summary = SGReconciler.summary(
+            order: order, payments: sqliteStore.payments(orderID: order.id))
+        switch summary.status {
+        case .paid, .overpaid:
+            if order.state == .draft || order.state == .awaitingPayment {
+                var updated = order
+                updated.state = .paid
+                if updated.paidAt == nil || payment.receivedAt < updated.paidAt! {
+                    updated.paidAt = payment.receivedAt
+                }
+                let result = saveOrder(updated)
+                if result.isError {
+                    return .warning("Đã ghi tiền nhưng chưa chuyển đơn sang đã thanh toán được: \(result.message ?? "kiểm tra lại tồn kho/trạng thái đơn.")")
+                }
+                return summary.status == .overpaid
+                    ? .warning("Đơn \(order.shortCode) đã đủ tiền và khách trả thừa \(summary.overpaidVND)đ. Liên hệ khách để hoàn phần thừa.")
+                    : .ok
+            }
+            return summary.status == .overpaid
+                ? .warning("Khách trả thừa \(summary.overpaidVND)đ cho đơn \(order.shortCode). Liên hệ khách để hoàn phần thừa.")
+                : .ok
+        case .partial:
+            if order.state == .draft {
+                var updated = order
+                updated.state = .awaitingPayment
+                _ = saveOrder(updated)
+            }
+            return .warning("Đã ghi một phần cho đơn \(order.shortCode), còn thiếu \(summary.remainingVND)đ.")
+        case .refundDue:
+            return .warning("Đơn \(order.shortCode) đã huỷ nhưng đang giữ \(summary.netVND)đ của khách. Hoàn tiền và ghi khoản hoàn để đối soát về 0.")
+        case .overRefunded:
+            return .warning("Đã hoàn nhiều hơn số tiền đã nhận của đơn \(order.shortCode). Kiểm tra lại các bản ghi tiền.")
+        case .unpaid, .paidWithoutRecord, .cancelled:
+            if order.state.countsAsRevenue {
+                return .warning("Số tiền đã ghi chưa đủ tổng đơn \(order.shortCode) nhưng đơn đang ở trạng thái \(order.state.title). Kiểm tra lại bản ghi tiền, hệ thống không tự hạ trạng thái đơn.")
+            }
+            return .ok
+        }
+    }
+
+    // MARK: - Vận chuyển / mã vận đơn
+
+    /// Lưu vận đơn và đồng bộ trạng thái đơn theo kiện: bàn giao hãng
+    /// thì đơn đã thanh toán chuyển đang giao, giao thành công thì đơn
+    /// đang giao chuyển đã giao. Đơn COD chưa thu tiền giữ nguyên chờ
+    /// thanh toán (không tính doanh thu trước khi thu COD) và được
+    /// nhắc rõ. Trùng mã vận đơn cùng hãng ở đơn khác bị chặn.
+    public func saveShipment(_ rawShipment: SGShipment) -> SGCRMActionResult {
+        var shipment = rawShipment
+        shipment.trackingCode = SGShipment.normalizedTrackingCode(shipment.trackingCode)
+        shipment.carrierName = shipment.carrierName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        shipment.note = shipment.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let error = shipment.validationError { return .failure(error) }
+        guard let order = sqliteStore.order(id: shipment.orderID) else {
+            return .failure("Không tìm thấy đơn của vận đơn này. Đơn có thể đã bị xoá.")
+        }
+        if order.state == .cancelled,
+           shipment.status != .cancelled, shipment.status != .returned {
+            return .failure("Đơn \(order.shortCode) đã huỷ nên không tạo/cập nhật vận đơn đang giao được.")
+        }
+        if let existing = sqliteStore.shipment(id: shipment.id) {
+            guard existing.orderID == shipment.orderID else {
+                return .failure("Vận đơn không chuyển sang đơn khác được. Tạo vận đơn mới cho đơn kia.")
+            }
+            guard existing.status.canTransition(to: shipment.status) else {
+                return .failure("Vận đơn đang ở trạng thái “\(existing.status.title)” nên không chuyển sang “\(shipment.status.title)” được.")
+            }
+            shipment.createdAt = existing.createdAt
+            shipment.shippedAt = shipment.shippedAt ?? existing.shippedAt
+            shipment.deliveredAt = shipment.deliveredAt ?? existing.deliveredAt
+        }
+        if !shipment.trackingCode.isEmpty,
+           sqliteStore.allShipments().contains(where: {
+               $0.id != shipment.id
+                   && $0.carrier == shipment.carrier
+                   && $0.trackingCode == shipment.trackingCode
+                   && $0.status != .cancelled
+           }) {
+            return .failure("Mã vận đơn \(shipment.trackingCode) của \(shipment.carrierTitle) đã gắn với một kiện khác. Kiểm tra lại mã hãng cấp.")
+        }
+        if shipment.codAmountVND > order.totalVND {
+            return .failure("Tiền COD của kiện lớn hơn tổng tiền đơn \(order.shortCode). Kiểm tra lại số COD trước khi lưu.")
+        }
+        let now = Date()
+        if shipment.status.isActive || shipment.status == .delivered
+            || shipment.status == .returned {
+            if shipment.shippedAt == nil { shipment.shippedAt = now }
+        }
+        if shipment.status == .delivered, shipment.deliveredAt == nil {
+            shipment.deliveredAt = now
+        }
+        shipment.updatedAt = now
+        guard sqliteStore.upsertShipment(shipment) else {
+            return .failure("Chưa lưu được vận đơn. Thử lại sau.")
+        }
+        // Đồng bộ trạng thái đơn, không đụng tiền/tồn kho ngoài các
+        // chuyển trạng thái hợp lệ sẵn có của saveOrder.
+        if shipment.status == .delivered, order.state == .shipped {
+            var updated = order
+            updated.state = .delivered
+            let result = saveOrder(updated)
+            if result.isError {
+                return .warning("Đã lưu vận đơn giao thành công nhưng chưa chuyển đơn sang đã giao được: \(result.message ?? "kiểm tra lại đơn.")")
+            }
+            if shipment.codAmountVND > 0 {
+                let collected = sqliteStore.payments(orderID: order.id)
+                    .filter { $0.method == .cod && $0.direction == .received }
+                    .reduce(0) { $0 > Int.max - $1.amountVND ? Int.max : $0 + $1.amountVND }
+                if collected < shipment.codAmountVND {
+                    return .warning("Kiện đã giao, còn \(shipment.codAmountVND - collected)đ COD chưa ghi nhận thu. Ghi khoản COD khi hãng đối soát trả tiền.")
+                }
+            }
+            return .ok
+        }
+        if shipment.status.isActive, order.state == .paid {
+            var updated = order
+            updated.state = .shipped
+            let result = saveOrder(updated)
+            if result.isError {
+                return .warning("Đã lưu vận đơn nhưng chưa chuyển đơn sang đang giao được: \(result.message ?? "kiểm tra lại đơn.")")
+            }
+            return .ok
+        }
+        if shipment.status.isActive,
+           order.state == .draft || order.state == .awaitingPayment {
+            return .warning("Kiện đang giao theo COD/chưa thu tiền: đơn \(order.shortCode) vẫn ở trạng thái \(order.state.title) và chưa tính doanh thu cho tới khi ghi nhận thu tiền.")
+        }
+        if shipment.status == .delivered, shipment.codAmountVND > 0 {
+            let collected = sqliteStore.payments(orderID: order.id)
+                .filter { $0.method == .cod && $0.direction == .received }
+                .reduce(0) { $0 > Int.max - $1.amountVND ? Int.max : $0 + $1.amountVND }
+            if collected < shipment.codAmountVND {
+                return .warning("Kiện đã giao, còn \(shipment.codAmountVND - collected)đ COD chưa ghi nhận thu. Ghi khoản COD khi hãng đối soát trả tiền, rồi chuyển đơn qua đã thanh toán/đang giao/đã giao.")
+            }
+        }
+        if shipment.status == .returned {
+            return .warning("Kiện đã hoàn về shop. Kiểm tra hàng hoàn, nhập lại kho và hoàn tiền cho khách nếu đã thu; hệ thống không tự huỷ đơn hay hoàn tồn kho.")
+        }
+        if shipment.status == .deliveryFailed {
+            return .warning("Kiện giao không thành công. Liên hệ khách/hãng để giao lại hoặc hoàn về, tiền COD chưa thu được.")
+        }
+        return .ok
+    }
+
+    public func deleteShipment(id: UUID) -> SGCRMActionResult {
+        guard let shipment = sqliteStore.shipment(id: id) else {
+            return .failure("Không tìm thấy vận đơn để xoá.")
+        }
+        guard shipment.status == .preparing || shipment.status == .cancelled else {
+            return .failure("Kiện đã bàn giao hãng nên không xoá vận đơn được, để giữ lịch sử giao hàng và đối soát COD.")
+        }
+        return sqliteStore.deleteShipment(id: id)
+            ? .ok : .failure("Chưa xoá được vận đơn. Thử lại sau.")
     }
 
     // MARK: - Lịch hẹn / nhắc việc
@@ -427,7 +700,9 @@ extension SGBusinessApp {
             orders: sqliteStore.allOrders(),
             appointments: sqliteStore.allAppointments(),
             catalog: Self.backupCatalog(loadShopCatalog()),
-            bankAccount: bank.isConfigured ? bank : nil)
+            bankAccount: bank.isConfigured ? bank : nil,
+            payments: sqliteStore.allPayments(),
+            shipments: sqliteStore.allShipments())
     }
 
     /// Khôi phục theo luật gộp an toàn của Core: dữ liệu hiện tại thắng
@@ -442,7 +717,9 @@ extension SGBusinessApp {
             currentOrders: sqliteStore.allOrders(),
             currentAppointments: sqliteStore.allAppointments(),
             currentCatalog: Self.backupCatalog(loadShopCatalog()),
-            currentBankAccount: loadBankAccountConfig())
+            currentBankAccount: loadBankAccountConfig(),
+            currentPayments: sqliteStore.allPayments(),
+            currentShipments: sqliteStore.allShipments())
         for account in merged.accounts { coordinator.store.upsertAccount(account) }
         for customer in merged.customers { coordinator.store.upsertCustomer(customer) }
         var failedWrites = 0
@@ -451,6 +728,15 @@ extension SGBusinessApp {
         }
         for appointment in merged.appointments
         where !sqliteStore.upsertAppointment(appointment) {
+            failedWrites += 1
+        }
+        // Tiền/vận đơn khôi phục sau đơn (gán đơn phải tồn tại). Chỉ
+        // bổ sung bản máy chưa có theo luật gộp ở Core, không ghi đè
+        // bản ghi tiền hiện tại và không nhân đôi giao dịch trùng mã.
+        for payment in merged.payments where !sqliteStore.upsertPayment(payment) {
+            failedWrites += 1
+        }
+        for shipment in merged.shipments where !sqliteStore.upsertShipment(shipment) {
             failedWrites += 1
         }
         let catalog = Self.shopCatalog(merged.catalog)

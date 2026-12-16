@@ -32,11 +32,16 @@ extension SGBusinessApp {
         /// khi mở lại app. Optional để bản ghi cũ vẫn giải mã được.
         var mediaLabel: String?
         var mediaFileNames: [String]?
+        /// Media đến đã chuẩn hoá (thumbnail/nhãn/link https an
+        /// toàn). Optional để bản ghi cũ vẫn giải mã được; decode
+        /// của model tự lọc lại link không an toàn.
+        var incomingMedia: [SGIncomingMediaAttachment]?
     }
 
     /// Tin đến dạng đính kèm được listener/relay rút thành "[image]"
-    /// "[file]"...: hiện nhãn chưa hỗ trợ rõ ràng, không vẽ bong bóng
-    /// chữ giả và không giả vờ xem/gửi được media.
+    /// "[file]"... khi chưa bóc được attachments: hiện nhãn chưa
+    /// hỗ trợ rõ ràng, không vẽ bong bóng chữ giả. Có attachments
+    /// thật thì đi đường `chatContent(caption:attachments:)`.
     static func chatContent(
         fromIncomingText raw: String
     ) -> (text: String, kind: SGChatMessageKind) {
@@ -45,11 +50,32 @@ extension SGBusinessApp {
             "[image]": "Ảnh", "[photo]": "Ảnh", "[video]": "Video",
             "[audio]": "Ghi âm", "[voice]": "Ghi âm", "[file]": "File",
             "[sticker]": "Nhãn dán", "[attachment]": "Đính kèm",
+            "[gif]": "GIF", "[link]": "Liên kết", "[other]": "Đính kèm",
         ]
         if let label = labels[trimmed.lowercased()] {
             return ("", .unsupported(label: label))
         }
         return (raw, .text)
+    }
+
+    /// Nội dung bong bóng cho tin đến có media thật: chú thích là
+    /// text, attachments hiện thumbnail/nhãn/link an toàn. Chú
+    /// thích dạng placeholder "[image]" không hiện lại thành chữ.
+    static func chatContent(
+        caption: String, attachments: [SGIncomingMediaAttachment]
+    ) -> (text: String, kind: SGChatMessageKind) {
+        guard !attachments.isEmpty else {
+            return chatContent(fromIncomingText: caption)
+        }
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let placeholders: Set<String> = [
+            "[image]", "[photo]", "[video]", "[audio]", "[voice]",
+            "[file]", "[sticker]", "[attachment]", "[gif]", "[link]",
+            "[other]",
+        ]
+        return (placeholders.contains(trimmed) ? "" : caption,
+                .incomingMedia(attachments))
     }
 
     /// Nhãn bong bóng media theo tên file (Ảnh/Video/GIF/File/Đính kèm).
@@ -63,15 +89,21 @@ extension SGBusinessApp {
         guard job.state == .failed || job.state == .deadLetter
             || job.state == .unknown else { return nil }
         let reason = job.lastError ?? ""
+        let platformName = job.account.platform == .facebookPage
+            ? "Fanpage" : "Zalo"
         if job.state == .unknown {
             if reason.hasPrefix("media-partial-") {
-                return "Có thể đã gửi một phần. Kiểm tra trên Zalo trước, đừng gửi lại để tránh trùng."
+                return "Có thể đã gửi một phần. Kiểm tra trên \(platformName) trước, đừng gửi lại để tránh trùng."
             }
-            return "Chưa rõ đã gửi hay chưa. Kiểm tra trên Zalo trước, đừng gửi lại để tránh trùng."
+            return "Chưa rõ đã gửi hay chưa. Kiểm tra trên \(platformName) trước, đừng gửi lại để tránh trùng."
         }
         switch reason {
         case "session-expired":
             return "Phiên Zalo đã hết hạn. Đăng nhập lại nick rồi gửi lại."
+        case "needs-login":
+            return "Fanpage cần đăng nhập lại trước khi gửi. Kết nối lại Page rồi gửi lại."
+        case "outside-window":
+            return "Đã quá 24 giờ kể từ tin cuối của khách, Meta không cho nhắn tiếp."
         case "not-connected":
             return "Chưa kết nối được qua proxy của nick sau nhiều lần thử. Kiểm tra proxy rồi gửi lại."
         case "media-outbox-missing":
@@ -133,13 +165,20 @@ extension SGBusinessApp {
         let kindLabel: String?
         let mediaLabel: String?
         let mediaFileNames: [String]?
+        let incomingMedia: [SGIncomingMediaAttachment]?
         switch kind {
         case .text:
             kindLabel = nil; mediaLabel = nil; mediaFileNames = nil
+            incomingMedia = nil
         case .unsupported(let label):
             kindLabel = label; mediaLabel = nil; mediaFileNames = nil
+            incomingMedia = nil
         case .media(let label, let fileNames):
             kindLabel = nil; mediaLabel = label; mediaFileNames = fileNames
+            incomingMedia = nil
+        case .incomingMedia(let attachments):
+            kindLabel = nil; mediaLabel = nil; mediaFileNames = nil
+            incomingMedia = SGIncomingMediaAttachment.normalized(attachments)
         }
         providerLock.lock()
         defer { providerLock.unlock() }
@@ -175,7 +214,8 @@ extension SGBusinessApp {
                 state: state.rawValue,
                 kindLabel: kindLabel,
                 mediaLabel: mediaLabel,
-                mediaFileNames: mediaFileNames))
+                mediaFileNames: mediaFileNames,
+                incomingMedia: incomingMedia))
         }
         stored.sort { $0.sentAt < $1.sentAt }
         if stored.count > 200 { stored.removeFirst(stored.count - 200) }
@@ -217,7 +257,9 @@ extension SGBusinessApp {
         return stored.map { storedMessage in
             let state = SGChatMessageState(rawValue: storedMessage.state) ?? .sent
             let kind: SGChatMessageKind
-            if let mediaLabel = storedMessage.mediaLabel {
+            if let incoming = storedMessage.incomingMedia, !incoming.isEmpty {
+                kind = .incomingMedia(incoming)
+            } else if let mediaLabel = storedMessage.mediaLabel {
                 kind = .media(
                     label: mediaLabel,
                     fileNames: storedMessage.mediaFileNames ?? [])
@@ -280,6 +322,13 @@ extension SGBusinessApp {
                     // Kéo sự kiện đang chờ trên relay trước khi hiện lịch sử,
                     // để tin mới nhất không bị thiếu khi mở từ thông báo.
                     await self.pollFanpageEventsForChat()
+                    // Job chữ/media đang xếp từ trước restart gửi
+                    // tiếp khi mở chat, không nằm chờ lần gửi sau.
+                    let pageID = summary.key.account.localAccountID
+                    self.drainFacebookJobs(page: SGFacebookPage(
+                        id: pageID, name: pageID,
+                        accountKey: summary.key.account,
+                        tokenRef: SGFBOAuth.tokenRef(pageID: pageID)))
                 }
                 return (self.chatHistory(conversation: summary.key), nil)
             },
@@ -421,47 +470,76 @@ extension SGBusinessApp {
             sentAt: now, state: .queued), nil)
     }
 
-    /// Gửi media/file tay qua hàng đợi job của nick Zalo: file staged
-    /// vào outbox, job claim nguyên tử dùng chung spacing/circuit/
-    /// trần với tin chữ và automation. Trả lỗi ở đây nghĩa là chắc
-    /// chắn chưa xếp được job; lỗi lúc gửi thật hiện qua trạng thái
-    /// bong bóng đồng bộ từ job (failed kèm lý do, unknown không
-    /// gửi lại).
+    /// Gửi media/file tay qua hàng đợi job của nick Zalo hoặc
+    /// Fanpage: file staged trên máy, job claim nguyên tử dùng
+    /// chung cổng gửi với tin chữ/automation (spacing/circuit
+    /// Zalo, cửa sổ 24h Fanpage). Trả lỗi ở đây nghĩa là chắc
+    /// chắn chưa xếp được job; lỗi lúc gửi thật hiện qua trạng
+    /// thái bong bóng đồng bộ từ job (failed kèm lý do, unknown
+    /// không gửi lại). Telegram dùng composer gốc, không qua đây.
     private func sendManualChatMedia(
         summary: SGConversationSummary, caption: String,
         attachments: [SGMediaAttachmentDraft]
     ) -> (SGChatMessage?, String?) {
-        guard summary.key.account.platform == .zalo else {
-            return (nil, "Gửi ảnh/file hiện chỉ hỗ trợ qua Zalo đã kết nối trong app. Mở app gốc để gửi qua nền tảng này.")
+        let platform = summary.key.account.platform
+        guard platform == .zalo || platform == .facebookPage else {
+            return (nil, platform == .telegram
+                ? "Hội thoại Telegram mở trong màn chat gốc, gửi ảnh/file bằng nút đính kèm của Telegram tại đó."
+                : "Gửi ảnh/file hiện chỉ hỗ trợ qua Zalo và Fanpage đã kết nối trong app. Mở app gốc để gửi qua nền tảng này.")
         }
         if let blocked = chatSendBlockedReason(summary: summary) {
             return (nil, blocked)
         }
-        if let batchError = SGMediaAttachmentDraft.batchValidationError(attachments) {
+        let batchError = platform == .facebookPage
+            ? SGMediaAttachmentDraft.facebookBatchValidationError(attachments)
+            : SGMediaAttachmentDraft.batchValidationError(attachments)
+        if let batchError {
             return (nil, batchError)
-        }
-        guard let client = zaloClient(for: summary.key.account) else {
-            return (nil, "Nick Zalo chưa sẵn sàng. Mở lại Business Suite hoặc đăng nhập lại nick.")
         }
         let cleanCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date()
-        let job = client.enqueueMediaSend(
-            conversationID: summary.key.remoteConversationID,
-            isGroup: summary.kind == .group,
-            caption: cleanCaption,
-            attachments: attachments.map {
-                SGZaloMediaAttachment(
-                    fileName: $0.fileName, data: $0.data,
-                    imageWidth: $0.imageWidth, imageHeight: $0.imageHeight)
-            },
-            priority: .customerWaiting,
-            idempotencyKey: "manual-media-\(UUID().uuidString)",
-            metadata: ["source": "manual-chat"],
-            now: now)
-        guard let job else {
-            return (nil, "Chưa xếp được ảnh/file vào hàng đợi gửi. Kiểm tra trạng thái nick và dung lượng trống trên máy rồi thử lại.")
+        let job: SGJob?
+        switch platform {
+        case .zalo:
+            guard let client = zaloClient(for: summary.key.account) else {
+                return (nil, "Nick Zalo chưa sẵn sàng. Mở lại Business Suite hoặc đăng nhập lại nick.")
+            }
+            job = client.enqueueMediaSend(
+                conversationID: summary.key.remoteConversationID,
+                isGroup: summary.kind == .group,
+                caption: cleanCaption,
+                attachments: attachments.map {
+                    SGZaloMediaAttachment(
+                        fileName: $0.fileName, data: $0.data,
+                        imageWidth: $0.imageWidth, imageHeight: $0.imageHeight)
+                },
+                priority: .customerWaiting,
+                idempotencyKey: "manual-media-\(UUID().uuidString)",
+                metadata: ["source": "manual-chat"],
+                now: now)
+        case .facebookPage:
+            let pageID = summary.key.account.localAccountID
+            let page = SGFacebookPage(
+                id: pageID,
+                name: coordinator.store.account(for: summary.key.account)?.displayName ?? pageID,
+                accountKey: summary.key.account,
+                tokenRef: SGFBOAuth.tokenRef(pageID: pageID))
+            job = makeFacebookPageClient(page: page).enqueueMediaSend(
+                toPSID: summary.key.remoteConversationID,
+                caption: cleanCaption,
+                attachments: attachments,
+                idempotencyKey: "manual-media-\(UUID().uuidString)",
+                priority: .customerWaiting,
+                metadata: ["source": "manual-chat"],
+                now: now)
+            if job != nil { drainFacebookJobs(page: page) }
+        case .telegram, .facebookPersonal:
+            job = nil
         }
-        drainZaloJobs(key: summary.key.account)
+        guard let job else {
+            return (nil, "Chưa xếp được ảnh/file vào hàng đợi gửi. Kiểm tra trạng thái nick/Page và dung lượng trống trên máy rồi thử lại.")
+        }
+        if platform == .zalo { drainZaloJobs(key: summary.key.account) }
         // Nhân viên đã trả lời tay: automation không chen vào hội thoại này nữa.
         coordinator.recordManualReply(conversation: summary.key, at: now)
         let fileNames = attachments.map(\.fileName)
@@ -495,33 +573,58 @@ extension SGBusinessApp {
     private func retryManualChatMedia(
         summary: SGConversationSummary, message: SGChatMessage
     ) -> (SGChatMessage?, String?) {
-        guard summary.key.account.platform == .zalo else {
-            return (nil, "Gửi ảnh/file hiện chỉ hỗ trợ qua Zalo đã kết nối trong app.")
+        let platform = summary.key.account.platform
+        guard platform == .zalo || platform == .facebookPage else {
+            return (nil, "Gửi ảnh/file hiện chỉ hỗ trợ qua Zalo và Fanpage đã kết nối trong app.")
         }
+        let expectedChannel: SGJobChannel = platform == .zalo
+            ? .zaloMedia : .facebookMedia
         guard message.state == .failed,
               let jobID = UUID(uuidString: message.id),
               let oldJob = sqliteStore.job(id: jobID),
               oldJob.account == summary.key.account,
-              oldJob.payload?.channel == .zaloMedia else {
+              oldJob.payload?.channel == expectedChannel else {
             return (nil, "Không tìm thấy tác vụ gửi file cũ của tin này. Chọn lại ảnh/file rồi gửi.")
         }
         guard oldJob.state == .failed || oldJob.state == .deadLetter else {
-            return (nil, "Tin này chưa rõ đã gửi hay chưa nên không gửi lại được. Kiểm tra trên Zalo trước để tránh trùng tin cho khách.")
+            return (nil, "Tin này chưa rõ đã gửi hay chưa nên không gửi lại được. Kiểm tra trên \(platform == .zalo ? "Zalo" : "Fanpage") trước để tránh trùng tin cho khách.")
         }
-        guard let ref = oldJob.payload?.attachmentRef,
-              let client = zaloClient(for: summary.key.account) else {
-            return (nil, "Nick Zalo chưa sẵn sàng. Mở lại Business Suite hoặc đăng nhập lại nick.")
-        }
-        let staged: [SGZaloMediaAttachment]
-        do {
-            staged = try client.mediaOutbox.load(ref: ref)
-        } catch {
+        guard let ref = oldJob.payload?.attachmentRef else {
             return (nil, "File đã chọn không còn trên máy. Chọn lại ảnh/file rồi gửi.")
         }
-        let drafts = staged.map {
-            SGMediaAttachmentDraft(
-                fileName: $0.fileName, data: $0.data,
-                imageWidth: $0.imageWidth, imageHeight: $0.imageHeight)
+        let drafts: [SGMediaAttachmentDraft]
+        let removeStaged: () -> Void
+        switch platform {
+        case .zalo:
+            guard let client = zaloClient(for: summary.key.account) else {
+                return (nil, "Nick Zalo chưa sẵn sàng. Mở lại Business Suite hoặc đăng nhập lại nick.")
+            }
+            do {
+                drafts = try client.mediaOutbox.load(ref: ref).map {
+                    SGMediaAttachmentDraft(
+                        fileName: $0.fileName, data: $0.data,
+                        imageWidth: $0.imageWidth, imageHeight: $0.imageHeight)
+                }
+            } catch {
+                return (nil, "File đã chọn không còn trên máy. Chọn lại ảnh/file rồi gửi.")
+            }
+            removeStaged = { client.mediaOutbox.remove(ref: ref) }
+        case .facebookPage:
+            let pageID = summary.key.account.localAccountID
+            let page = SGFacebookPage(
+                id: pageID,
+                name: coordinator.store.account(for: summary.key.account)?.displayName ?? pageID,
+                accountKey: summary.key.account,
+                tokenRef: SGFBOAuth.tokenRef(pageID: pageID))
+            let client = makeFacebookPageClient(page: page)
+            do {
+                drafts = try client.mediaStore.load(ref: ref)
+            } catch {
+                return (nil, "File đã chọn không còn trên máy. Chọn lại ảnh/file rồi gửi.")
+            }
+            removeStaged = { client.mediaStore.remove(ref: ref) }
+        case .telegram, .facebookPersonal:
+            return (nil, "Gửi ảnh/file hiện chỉ hỗ trợ qua Zalo và Fanpage đã kết nối trong app.")
         }
         let result = sendManualChatMedia(
             summary: summary,
@@ -530,7 +633,7 @@ extension SGBusinessApp {
         if result.0 != nil {
             // Job mới đã có bản staged riêng: bản của job cũ hết vai
             // trò, xoá để không giữ hai bản file của khách trên máy.
-            client.mediaOutbox.remove(ref: ref)
+            removeStaged()
         }
         return result
     }
@@ -543,7 +646,7 @@ extension SGBusinessApp {
         }
         guard case .text = lastInbound.kind,
               !lastInbound.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return (nil, "Tin mới nhất của khách là đính kèm chưa hiển thị được trong app, AI không gợi ý dựa trên nội dung chưa xem được. Mở app gốc để xem rồi trả lời tay.")
+            return (nil, "Tin mới nhất của khách là ảnh/file, AI không gợi ý dựa trên nội dung media chưa phân tích được. Xem đính kèm trong hội thoại rồi trả lời tay.")
         }
         let customer = summary.customerID.flatMap { id in
             coordinator.store.allCustomers().first(where: { $0.id == id })

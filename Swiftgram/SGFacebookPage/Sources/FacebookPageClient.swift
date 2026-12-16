@@ -72,6 +72,11 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
     /// Mã bình luận khi kind = .comment, dùng cho private reply.
     public var commentID: String?
     public var isFromPage: Bool
+    /// Media/file khách gửi đến (payload.url của Messenger, đã qua
+    /// cổng https an toàn của Core). `text` vẫn giữ placeholder
+    /// "[image]" khi không có chữ để automation không trả lời dựa
+    /// trên nội dung chưa xem.
+    public var attachments: [SGIncomingMediaAttachment]
 
     public init(
         pageID: String,
@@ -82,7 +87,8 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
         timestamp: Date? = nil,
         kind: SGFBWebhookKind = .message,
         commentID: String? = nil,
-        isFromPage: Bool = false
+        isFromPage: Bool = false,
+        attachments: [SGIncomingMediaAttachment] = []
     ) {
         self.pageID = pageID
         self.senderPSID = senderPSID
@@ -93,6 +99,7 @@ public struct SGFBWebhookEvent: Sendable, Equatable {
         self.kind = kind
         self.commentID = commentID
         self.isFromPage = isFromPage
+        self.attachments = SGIncomingMediaAttachment.normalized(attachments)
     }
 }
 
@@ -110,6 +117,16 @@ public protocol SGFacebookPageTransport: Sendable {
     func sendMessage(pageID: String, recipientPSID: String, text: String) async throws -> String
     func sendPrivateReply(pageID: String, commentID: String, text: String) async throws -> String
 }
+
+/// Đường gửi media thật do tầng app cấp cho hàng đợi job (thường là
+/// `SGFacebookGraphTransport.sendMedia`): chú thích gửi thành tin
+/// chữ riêng trước, từng đính kèm một tin attachment. Trả mã tin
+/// từng phần đã gửi; lỗi theo `SGFBTransportError`, gửi một phần
+/// rồi lỗi phải là `ambiguous` để job không tự gửi lại trùng.
+public typealias SGFBMediaSender = @Sendable (
+    _ pageID: String, _ recipientPSID: String, _ caption: String,
+    _ attachments: [SGMediaAttachmentDraft]
+) async throws -> [String]
 
 public enum SGFBSendOutcome: Equatable, Sendable {
     case sent(messageID: String)
@@ -151,6 +168,8 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// đều qua đây để restart không mất tin, idempotency chống gửi trùng,
     /// lỗi tạm retry backoff, kết quả không rõ sang unknown.
     public let jobStore: any SGJobStore
+    /// File staged của job media; job chỉ giữ ref trỏ vào đây.
+    public let mediaStore: SGStagedMediaStore
     private let workerID = "facebook-\(UUID().uuidString)"
     private var sendInFlight = false
 
@@ -168,11 +187,14 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     public init(
         page: SGFacebookPage,
         safetyStore: (any SGSafetyStateStore)? = nil,
-        jobStore: (any SGJobStore)? = nil
+        jobStore: (any SGJobStore)? = nil,
+        mediaStore: SGStagedMediaStore = SGStagedMediaStore(
+            directoryName: "sg-facebook-media-outbox")
     ) {
         self.page = page
         self.safetyStore = safetyStore
         self.jobStore = jobStore ?? SGInMemoryJobStore()
+        self.mediaStore = mediaStore
         // Job running của phiên trước quá hạn lease -> unknown, không gửi lại.
         self.jobStore.recoverExpiredJobLeases(now: Date())
         restoreSafetyState()
@@ -363,7 +385,12 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             key: conversationKey,
             kind: .pageInbox,
             title: raw.senderName.isEmpty ? raw.senderPSID : raw.senderName,
-            lastMessagePreview: String(raw.text.prefix(120)),
+            lastMessagePreview: String((raw.attachments.isEmpty
+                ? raw.text
+                : SGIncomingMediaAttachment.previewText(
+                    attachments: raw.attachments,
+                    caption: raw.text.hasPrefix("[") ? "" : raw.text)
+            ).prefix(120)),
             lastMessageAt: displayAt,
             unreadCount: raw.isFromPage ? 0 : 1,
             needsReply: !raw.isFromPage
@@ -392,6 +419,62 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         return enqueueJob(
             channel: .facebookMessage, recipientID: psid, text: text,
             idempotencyKey: idempotencyKey, priority: priority, metadata: metadata, now: now)
+    }
+
+    /// Xếp lô media/file vào cùng hàng đợi bền vững: file staged
+    /// theo mã job, payload giữ ref + chú thích + tên file. Cùng
+    /// cổng cửa sổ 24h/token như tin chữ, kiểm tra lại lúc gửi.
+    /// Trần Messenger 25 MB/file chặn trước khi xếp; trùng
+    /// idempotencyKey trả nil và không để lại file mồ côi.
+    @discardableResult
+    public func enqueueMediaSend(
+        toPSID psid: String,
+        caption: String = "",
+        attachments: [SGMediaAttachmentDraft],
+        idempotencyKey: String,
+        priority: SGJobPriority = .automation,
+        metadata: [String: String] = [:],
+        now: Date = Date()
+    ) -> SGJob? {
+        guard !psid.isEmpty, !isNeedsLogin,
+              window(forPSID: psid).canReply(now: now),
+              SGMediaAttachmentDraft.facebookBatchValidationError(
+                attachments) == nil,
+              jobStore.job(idempotencyKey: idempotencyKey) == nil
+        else { return nil }
+        let jobID = UUID()
+        let ref = jobID.uuidString
+        do {
+            try mediaStore.stage(ref: ref, attachments: attachments)
+        } catch {
+            return nil
+        }
+        let namesJSON = (try? JSONSerialization.data(
+            withJSONObject: attachments.map(\.fileName)))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        var job = SGJob(
+            id: jobID,
+            idempotencyKey: idempotencyKey,
+            account: page.accountKey,
+            conversation: SGConversationKey(
+                account: page.accountKey, remoteConversationID: psid),
+            priority: priority,
+            state: .draft,
+            createdAt: now,
+            payload: SGJobPayload(
+                channel: .facebookMedia, recipientID: psid,
+                text: caption.isEmpty ? nil : caption,
+                attachmentRef: ref,
+                metadata: metadata.merging([
+                    "mediaCount": String(attachments.count),
+                    "mediaNames": namesJSON,
+                ]) { _, system in system }))
+        guard job.transition(to: .validated), job.transition(to: .queued),
+              jobStore.enqueueJob(job) else {
+            mediaStore.remove(ref: ref)
+            return nil
+        }
+        return job
     }
 
     /// Xếp private reply vào hàng đợi. Quyền một-lần chỉ chiếm lúc gửi
@@ -454,9 +537,12 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// trạng thái lúc xếp hàng. Lỗi tạm (429/613) retry backoff qua
     /// sgApplyTransientFailure, hết lượt thì deadLetter; ambiguous sang
     /// unknown không tự gửi lại.
+    /// Không cấp `mediaSender` thì chỉ claim job chữ/private-reply,
+    /// job media nằm yên thay vì bị claim rồi đánh hỏng.
     @discardableResult
     public func processNext(
         transport: any SGFacebookPageTransport,
+        mediaSender: SGFBMediaSender? = nil,
         now: Date = Date()
     ) async -> SGJob? {
         if isNeedsLogin { return nil }
@@ -467,18 +553,27 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         }
         guard acquired else { return nil }
         defer { withLock { sendInFlight = false } }
+        let channels: Set<SGJobChannel> = mediaSender == nil
+            ? [.facebookMessage, .facebookPrivateReply]
+            : [.facebookMessage, .facebookPrivateReply, .facebookMedia]
         // Chỉ claim khi có job tới hạn để không đốt attempts/lease.
-        let hasReady = jobStore.jobs(account: page.accountKey, state: .queued)
-            .contains {
+        // Job đầu hàng quyết định lease: upload media lâu hơn text.
+        let readyJobs = jobStore.jobs(account: page.accountKey, state: .queued)
+            .filter {
                 $0.notBefore <= now
-                    && ($0.payload?.channel == .facebookMessage
-                        || $0.payload?.channel == .facebookPrivateReply)
+                    && ($0.payload.map { channels.contains($0.channel) } ?? false)
             }
-        guard hasReady,
+            .sorted {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.createdAt < $1.createdAt
+            }
+        guard !readyJobs.isEmpty,
               var job = jobStore.claimNextJob(
                 account: page.accountKey,
-                channels: [.facebookMessage, .facebookPrivateReply],
-                owner: workerID, now: now)
+                channels: channels,
+                owner: workerID, now: now,
+                leaseDuration: readyJobs.first?.payload?.channel == .facebookMedia
+                    ? 900 : 120)
         else { return nil }
 
         func finish(_ mutate: (inout SGJob) -> Void) -> SGJob {
@@ -488,16 +583,20 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             return job
         }
 
-        guard let payload = job.payload, let text = payload.text, !text.isEmpty,
-              payload.channel == .facebookMessage || payload.channel == .facebookPrivateReply
+        guard let payload = job.payload, channels.contains(payload.channel),
+              !payload.recipientID.isEmpty,
+              payload.channel == .facebookMedia
+                || !(payload.text ?? "").isEmpty
         else {
             return finish {
                 _ = $0.transition(to: .unknown)
                 $0.lastError = "missing-or-foreign-payload"
             }
         }
+        let text = payload.text ?? ""
 
-        if payload.channel == .facebookMessage,
+        if payload.channel == .facebookMessage
+            || payload.channel == .facebookMedia,
            !window(forPSID: payload.recipientID).canReply(now: now) {
             return finish {
                 _ = $0.transition(to: .failed)
@@ -523,6 +622,26 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             }
         }
 
+        // File staged mất/hỏng: chắc chắn chưa chạm mạng, failed
+        // để người dùng chọn lại file, không retry tự động.
+        var mediaAttachments: [SGMediaAttachmentDraft] = []
+        if payload.channel == .facebookMedia {
+            guard mediaSender != nil, let ref = payload.attachmentRef else {
+                return finish {
+                    _ = $0.transition(to: .unknown)
+                    $0.lastError = "missing-or-foreign-payload"
+                }
+            }
+            do {
+                mediaAttachments = try mediaStore.load(ref: ref)
+            } catch {
+                return finish {
+                    _ = $0.transition(to: .failed)
+                    $0.lastError = "media-outbox-missing"
+                }
+            }
+        }
+
         do {
             let messageID: String
             switch payload.channel {
@@ -530,15 +649,30 @@ public final class SGFacebookPageClient: @unchecked Sendable {
                 messageID = try await transport.sendPrivateReply(
                     pageID: page.id, commentID: payload.recipientID, text: text)
                 finishPrivateReply(commentID: payload.recipientID, markReplied: true)
+            case .facebookMedia:
+                guard let mediaSender else {
+                    throw SGFBTransportError.ambiguous(
+                        "missing-or-foreign-payload")
+                }
+                let ids = try await mediaSender(
+                    page.id, payload.recipientID, text, mediaAttachments)
+                messageID = ids.joined(separator: ",")
             default:
                 messageID = try await transport.sendMessage(
                     pageID: page.id, recipientPSID: payload.recipientID, text: text)
             }
-            return finish {
+            let finished = finish {
                 _ = $0.transition(to: .succeeded)
                 $0.lastError = nil
                 $0.payload?.metadata["sentMessageID"] = messageID
             }
+            // Gửi xong xoá file staged ngay; failed/unknown giữ file
+            // để gửi lại tay/xử lý tay, không tự gửi lại.
+            if payload.channel == .facebookMedia,
+               let ref = payload.attachmentRef {
+                mediaStore.remove(ref: ref)
+            }
+            return finished
         } catch let error as SGFBTransportError {
             switch error {
             case .transient(let reason):

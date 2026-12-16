@@ -127,7 +127,7 @@ final class BusinessStorageTests: XCTestCase {
     func testSafetyStateKeyValueRoundTripAndReopen() throws {
         let store = try makeStore()
         XCTAssertEqual(store.schemaVersion(), SGBusinessSchema.currentVersion)
-        XCTAssertEqual(SGBusinessSchema.currentVersion, 2)
+        XCTAssertEqual(SGBusinessSchema.currentVersion, 3)
         store.setSafetyData(Data("circuit".utf8), forKey: "zalo.shop1.safety.v1")
         store.setSafetyData(Data("window".utf8), forKey: "facebookPage.page1.safety.v1")
         store.setSafetyData(Data("rate".utf8), forKey: "coordinator.rateLimiter.v1")
@@ -359,7 +359,7 @@ final class BusinessStorageTests: XCTestCase {
         let migrated = try makeStore()
         XCTAssertEqual(migrated.schemaVersion(), SGBusinessSchema.currentVersion)
         XCTAssertEqual(migrated.account(for: accountKey), account)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".pre-v2.bak"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".pre-v3.bak"))
         XCTAssertTrue(migrated.claimSafetyPrivateReply(pageID: "p1", commentID: "c1"))
         migrated.close()
 

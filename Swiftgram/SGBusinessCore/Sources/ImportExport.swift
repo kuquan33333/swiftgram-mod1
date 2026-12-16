@@ -338,7 +338,10 @@ public struct SGBackupCatalog: Codable, Sendable, Equatable {
 /// Sao lưu Business Suite dạng JSON có phiên bản. Không chứa bí mật
 /// (token/cookie/API key/mật khẩu proxy không bao giờ vào đây).
 /// v1: tài khoản/khách/cờ. v2 thêm đơn hàng, lịch hẹn, catalog AI và
-/// tài khoản nhận VietQR; file v1 cũ vẫn khôi phục được.
+/// tài khoản nhận VietQR; file v1 cũ vẫn khôi phục được. Bản ghi đối
+/// soát thanh toán + vận đơn là trường tuỳ chọn trong v2: file cũ
+/// không có hai trường này vẫn đọc được (mặc định rỗng), bản cũ đọc
+/// file mới bỏ qua trường lạ.
 public struct SGBusinessBackup: Codable, Sendable {
     public var version: Int
     public var exportedAt: Date
@@ -350,12 +353,18 @@ public struct SGBusinessBackup: Codable, Sendable {
     public var catalog: SGBackupCatalog
     /// Chỉ thông tin in trên mã QR (BIN/số TK/tên), không phải bí mật.
     public var bankAccount: SGBankAccountConfig?
+    /// Bản ghi tiền đối soát (kể cả khoản chưa gán đơn).
+    public var payments: [SGPaymentRecord]
+    /// Vận đơn/mã vận đơn/COD theo đơn.
+    public var shipments: [SGShipment]
 
     public init(version: Int = 2, exportedAt: Date, accounts: [SGBusinessAccount],
                 customers: [SGCustomer], flags: SGFeatureFlags,
                 orders: [SGOrder] = [], appointments: [SGAppointment] = [],
                 catalog: SGBackupCatalog = SGBackupCatalog(),
-                bankAccount: SGBankAccountConfig? = nil) {
+                bankAccount: SGBankAccountConfig? = nil,
+                payments: [SGPaymentRecord] = [],
+                shipments: [SGShipment] = []) {
         self.version = version
         self.exportedAt = exportedAt
         self.accounts = accounts
@@ -365,11 +374,13 @@ public struct SGBusinessBackup: Codable, Sendable {
         self.appointments = appointments
         self.catalog = catalog
         self.bankAccount = bankAccount
+        self.payments = payments
+        self.shipments = shipments
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, exportedAt, accounts, customers, flags
-        case orders, appointments, catalog, bankAccount
+        case orders, appointments, catalog, bankAccount, payments, shipments
     }
 
     public init(from decoder: Decoder) throws {
@@ -386,6 +397,10 @@ public struct SGBusinessBackup: Codable, Sendable {
             SGBackupCatalog.self, forKey: .catalog) ?? SGBackupCatalog()
         bankAccount = try container.decodeIfPresent(
             SGBankAccountConfig.self, forKey: .bankAccount)
+        payments = try container.decodeIfPresent(
+            [SGPaymentRecord].self, forKey: .payments) ?? []
+        shipments = try container.decodeIfPresent(
+            [SGShipment].self, forKey: .shipments) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -399,6 +414,8 @@ public struct SGBusinessBackup: Codable, Sendable {
         try container.encode(appointments, forKey: .appointments)
         try container.encode(catalog, forKey: .catalog)
         try container.encodeIfPresent(bankAccount, forKey: .bankAccount)
+        try container.encode(payments, forKey: .payments)
+        try container.encode(shipments, forKey: .shipments)
     }
 
     public func encoded() throws -> Data {
@@ -437,7 +454,9 @@ extension SGBusinessBackup {
         currentOrders: [SGOrder] = [],
         currentAppointments: [SGAppointment] = [],
         currentCatalog: SGBackupCatalog = SGBackupCatalog(),
-        currentBankAccount: SGBankAccountConfig? = nil
+        currentBankAccount: SGBankAccountConfig? = nil,
+        currentPayments: [SGPaymentRecord] = [],
+        currentShipments: [SGShipment] = []
     ) -> SGBusinessBackup {
         // Khách trùng ID trong backup: gộp theo hướng an toàn nhất
         // (opt-out thắng), nếu không bản ghi sau ghi đè làm sống lại
@@ -574,11 +593,45 @@ extension SGBusinessBackup {
             mergedBankAccount = currentBankAccount
         }
 
+        // Tiền/vận đơn: bản hiện tại thắng khi trùng mã; backup chỉ
+        // bổ sung phần máy chưa có. Khoản tiền trong backup trùng mã
+        // giao dịch + số tiền với khoản đang có (ghi ở hai máy) bị bỏ
+        // để khôi phục không nhân đôi tiền đã thu. Tiền chưa gán đơn
+        // vẫn giữ (hộp chờ đối soát); tiền trỏ đơn không còn tồn tại
+        // ở cả hai phía bị bỏ, không tạo mồ côi. Vận đơn chỉ giữ khi
+        // đơn của nó còn tồn tại; trùng mã vận đơn cùng đơn bị bỏ.
+        let mergedOrderIDs = Set(mergedOrders.map(\.id))
+        var mergedPayments = currentPayments
+        let currentPaymentIDs = Set(currentPayments.map(\.id))
+        var seenPaymentIDs = currentPaymentIDs
+        for payment in payments
+        where seenPaymentIDs.insert(payment.id).inserted {
+            if let orderID = payment.orderID,
+               !mergedOrderIDs.contains(orderID) { continue }
+            if mergedPayments.contains(where: { $0.isDuplicate(of: payment) }) {
+                continue
+            }
+            mergedPayments.append(payment)
+        }
+        var mergedShipments = currentShipments
+        var seenShipmentIDs = Set(currentShipments.map(\.id))
+        for shipment in shipments
+        where seenShipmentIDs.insert(shipment.id).inserted {
+            guard mergedOrderIDs.contains(shipment.orderID) else { continue }
+            if !shipment.trackingCode.isEmpty,
+               mergedShipments.contains(where: {
+                   $0.orderID == shipment.orderID
+                       && $0.trackingCode == shipment.trackingCode
+               }) { continue }
+            mergedShipments.append(shipment)
+        }
+
         return SGBusinessBackup(
             version: 2, exportedAt: exportedAt,
             accounts: mergedAccounts, customers: mergedCustomers,
             flags: mergedFlags, orders: mergedOrders,
             appointments: mergedAppointments, catalog: mergedCatalog,
-            bankAccount: mergedBankAccount)
+            bankAccount: mergedBankAccount,
+            payments: mergedPayments, shipments: mergedShipments)
     }
 }

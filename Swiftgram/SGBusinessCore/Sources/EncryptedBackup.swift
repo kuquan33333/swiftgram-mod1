@@ -61,6 +61,8 @@ public struct SGEncryptedBackupPreview: Sendable {
     public var accountCountByPlatform: [SGPlatform: Int]
     public var optedOutCustomerCount: Int
     public var orderCount: Int
+    public var paymentCount: Int
+    public var shipmentCount: Int
     public var appointmentCount: Int
     public var productCount: Int
     public var hasBankAccount: Bool
@@ -192,6 +194,8 @@ public extension SGBusinessBackup {
             accountCountByPlatform: byPlatform,
             optedOutCustomerCount: backup.customers.filter(\.optedOut).count,
             orderCount: backup.orders.count,
+            paymentCount: backup.payments.count,
+            shipmentCount: backup.shipments.count,
             appointmentCount: backup.appointments.count,
             productCount: backup.catalog.products.count,
             hasBankAccount: backup.bankAccount?.isConfigured ?? false,

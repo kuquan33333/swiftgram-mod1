@@ -347,6 +347,8 @@ public final class SGBusinessApp: @unchecked Sendable {
             jobIssues: sqliteStore.jobs(account: nil, state: .unknown) + sqliteStore.jobs(account: nil, state: .deadLetter),
             consentRecords: loadConsentRecords(),
             orders: sqliteStore.allOrders(),
+            payments: sqliteStore.allPayments(),
+            shipments: sqliteStore.allShipments(),
             appointments: sqliteStore.allAppointments(),
             catalog: loadShopCatalog(),
             bankAccount: loadBankAccountConfig(),
@@ -934,14 +936,26 @@ public final class SGBusinessApp: @unchecked Sendable {
                 // File media staged: đánh dấu đã gửi/xoá tác vụ thì
                 // xoá file; đánh dấu chưa gửi giữ file để gửi lại tay
                 // từ bong bóng chat; xếp lại chuyển ref sang job mới.
-                let mediaRef = job.payload?.channel == .zaloMedia
+                let mediaChannel = job.payload?.channel
+                let mediaRef = mediaChannel == .zaloMedia
+                    || mediaChannel == .facebookMedia
                     ? job.payload?.attachmentRef : nil
+                let removeStagedMedia = {
+                    guard let mediaRef else { return }
+                    if mediaChannel == .facebookMedia {
+                        SGStagedMediaStore(
+                            directoryName: "sg-facebook-media-outbox")
+                            .remove(ref: mediaRef)
+                    } else {
+                        SGZaloMediaOutbox().remove(ref: mediaRef)
+                    }
+                }
                 switch resolution {
                 case .markSent:
                     guard job.transition(to: .succeeded) else { return "Tác vụ này không đánh dấu đã gửi được." }
                     job.updatedAt = Date()
                     self.sqliteStore.upsertJob(job)
-                    if let mediaRef { SGZaloMediaOutbox().remove(ref: mediaRef) }
+                    removeStagedMedia()
                 case .markFailed:
                     guard job.transition(to: .failed) else { return "Tác vụ này không đánh dấu chưa gửi được." }
                     job.updatedAt = Date()
@@ -966,10 +980,16 @@ public final class SGBusinessApp: @unchecked Sendable {
                     self.sqliteStore.deleteJob(id: job.id)
                     if job.account.platform == .zalo {
                         self.drainZaloJobs(key: job.account)
+                    } else if job.account.platform == .facebookPage {
+                        let pageID = job.account.localAccountID
+                        self.drainFacebookJobs(page: SGFacebookPage(
+                            id: pageID, name: pageID,
+                            accountKey: job.account,
+                            tokenRef: SGFBOAuth.tokenRef(pageID: pageID)))
                     }
                 case .delete:
                     self.sqliteStore.deleteJob(id: job.id)
-                    if let mediaRef { SGZaloMediaOutbox().remove(ref: mediaRef) }
+                    removeStagedMedia()
                 }
                 return nil
             },
@@ -978,6 +998,18 @@ public final class SGBusinessApp: @unchecked Sendable {
             },
             onDeleteOrder: { [weak self] id in
                 self?.deleteOrder(id: id) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onSavePayment: { [weak self] payment in
+                self?.savePayment(payment) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onDeletePayment: { [weak self] id in
+                self?.deletePayment(id: id) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onSaveShipment: { [weak self] shipment in
+                self?.saveShipment(shipment) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onDeleteShipment: { [weak self] id in
+                self?.deleteShipment(id: id) ?? .failure("Ứng dụng chưa sẵn sàng.")
             },
             onSaveAppointment: { [weak self] appointment in
                 guard let self else { return .failure("Ứng dụng chưa sẵn sàng.") }
@@ -1201,7 +1233,11 @@ public final class SGBusinessApp: @unchecked Sendable {
                         name: item.event.senderName)
                     summary.customerID = customer?.id
                     applyInboxUpsert(summary)
-                    let incoming = Self.chatContent(fromIncomingText: item.event.text)
+                    let incoming = item.event.attachments.isEmpty
+                        ? Self.chatContent(fromIncomingText: item.event.text)
+                        : Self.chatContent(
+                            caption: item.event.text,
+                            attachments: item.event.attachments)
                     recordChatMessage(
                         conversation: summary.key, messageID: item.event.messageID,
                         text: incoming.text, isOutgoing: item.event.isFromPage,

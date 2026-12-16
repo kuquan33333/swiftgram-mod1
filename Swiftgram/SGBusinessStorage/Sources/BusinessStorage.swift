@@ -144,6 +144,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 )
                 """)
             try ensureSafetyStateColumnsLocked()
+            try ensurePaymentShipmentTablesLocked()
             try integrityCheckLocked()
             applyFileProtection()
         } catch {
@@ -515,6 +516,15 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                           AND ci.remote_user_id=jobs.remote_conversation_id)
                     """, [.text(customerID)])
                 try runLocked("DELETE FROM conversations WHERE customer_id=?", [.text(customerID)])
+                // Tiền đối soát/vận đơn gắn theo đơn: xoá cùng khách,
+                // không để bản ghi tiền mồ côi trỏ đơn đã mất. Khoản
+                // tiền chưa gán đơn (order_id NULL) không thuộc khách
+                // nào nên giữ lại trong hộp chờ đối soát.
+                for table in ["payments", "shipments"] {
+                    try runLocked(
+                        "DELETE FROM \(table) WHERE order_id IN (SELECT id FROM orders WHERE customer_id=?)",
+                        [.text(customerID)])
+                }
                 for table in ["customer_identities", "customer_tags", "notes",
                               "appointments", "orders", "consent"] {
                     try runLocked("DELETE FROM \(table) WHERE customer_id=?", [.text(customerID)])
@@ -585,8 +595,161 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
     @discardableResult
     public func deleteOrder(id: UUID) -> Bool {
         perform(false) {
+            try transactionLockedResult {
+                // Vận đơn của đơn xoá theo đơn (tầng app đã chặn xoá
+                // đơn còn bản ghi tiền, nên tiền không mất lặng lẽ;
+                // ở tầng lưu trữ vẫn xoá kèm để không còn mồ côi).
+                try runLocked(
+                    "DELETE FROM shipments WHERE order_id=?", [.text(id.uuidString)])
+                try runLocked(
+                    "DELETE FROM payments WHERE order_id=?", [.text(id.uuidString)])
+                return try runLockedReturningChanges(
+                    "DELETE FROM orders WHERE id=?", [.text(id.uuidString)]) > 0
+            }
+        }
+    }
+
+    // MARK: - CRM: đối soát thanh toán & vận chuyển (bảng v3)
+
+    /// Lưu bản ghi tiền. Gán vào đơn không tồn tại thì từ chối (không
+    /// tạo tiền mồ côi); chưa gán đơn (orderID nil) là hộp chờ đối
+    /// soát hợp lệ. Trùng mã giao dịch do tầng app/báo cáo xử lý,
+    /// tầng lưu trữ không chặn cứng để khôi phục sao lưu không hỏng.
+    @discardableResult
+    public func upsertPayment(_ payment: SGPaymentRecord) -> Bool {
+        perform(false) {
+            try transactionLockedResult {
+                if let orderID = payment.orderID {
+                    let owners = try payloadsLocked(
+                        "SELECT payload FROM orders WHERE id=?",
+                        [.text(orderID.uuidString)])
+                    guard !owners.isEmpty else { return false }
+                }
+                try runLocked(
+                    """
+                    INSERT INTO payments (id, order_id, amount_vnd, method, direction,
+                        reference_key, received_at, payload)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        order_id=excluded.order_id, amount_vnd=excluded.amount_vnd,
+                        method=excluded.method, direction=excluded.direction,
+                        reference_key=excluded.reference_key,
+                        received_at=excluded.received_at, payload=excluded.payload
+                    """,
+                    [.text(payment.id.uuidString),
+                     .textOrNull(payment.orderID?.uuidString),
+                     .int(Int64(payment.amountVND)), .text(payment.method.rawValue),
+                     .text(payment.direction.rawValue), .text(payment.referenceKey),
+                     .double(payment.receivedAt.timeIntervalSince1970),
+                     .text(try encode(payment))])
+                return true
+            }
+        }
+    }
+
+    public func payment(id: UUID) -> SGPaymentRecord? {
+        perform(nil) {
+            try payloadsLocked("SELECT payload FROM payments WHERE id=?",
+                               [.text(id.uuidString)])
+                .first.flatMap { decode(SGPaymentRecord.self, $0) }
+        }
+    }
+
+    /// Mới nhất trước; khoản chưa gán đơn nằm lẫn theo thời gian để
+    /// hộp chờ đối soát thấy ngay khoản vừa vào.
+    public func allPayments() -> [SGPaymentRecord] {
+        perform([]) {
+            try payloadsLocked(
+                "SELECT payload FROM payments ORDER BY received_at DESC", [])
+                .compactMap { decode(SGPaymentRecord.self, $0) }
+        }
+    }
+
+    public func payments(orderID: UUID) -> [SGPaymentRecord] {
+        perform([]) {
+            try payloadsLocked(
+                """
+                SELECT payload FROM payments WHERE order_id=?
+                ORDER BY received_at ASC
+                """, [.text(orderID.uuidString)])
+                .compactMap { decode(SGPaymentRecord.self, $0) }
+        }
+    }
+
+    @discardableResult
+    public func deletePayment(id: UUID) -> Bool {
+        perform(false) {
             try runLockedReturningChanges(
-                "DELETE FROM orders WHERE id=?", [.text(id.uuidString)]) > 0
+                "DELETE FROM payments WHERE id=?", [.text(id.uuidString)]) > 0
+        }
+    }
+
+    /// Lưu vận đơn. Đơn không tồn tại thì từ chối, không tạo kiện
+    /// mồ côi không biết thuộc đơn nào.
+    @discardableResult
+    public func upsertShipment(_ shipment: SGShipment) -> Bool {
+        perform(false) {
+            try transactionLockedResult {
+                let owners = try payloadsLocked(
+                    "SELECT payload FROM orders WHERE id=?",
+                    [.text(shipment.orderID.uuidString)])
+                guard !owners.isEmpty else { return false }
+                try runLocked(
+                    """
+                    INSERT INTO shipments (id, order_id, carrier, tracking_code,
+                        status, cod_amount_vnd, created_at, payload)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        order_id=excluded.order_id, carrier=excluded.carrier,
+                        tracking_code=excluded.tracking_code,
+                        status=excluded.status,
+                        cod_amount_vnd=excluded.cod_amount_vnd,
+                        created_at=excluded.created_at, payload=excluded.payload
+                    """,
+                    [.text(shipment.id.uuidString),
+                     .text(shipment.orderID.uuidString),
+                     .text(shipment.carrier.rawValue), .text(shipment.trackingCode),
+                     .text(shipment.status.rawValue),
+                     .int(Int64(shipment.codAmountVND)),
+                     .double(shipment.createdAt.timeIntervalSince1970),
+                     .text(try encode(shipment))])
+                return true
+            }
+        }
+    }
+
+    public func shipment(id: UUID) -> SGShipment? {
+        perform(nil) {
+            try payloadsLocked("SELECT payload FROM shipments WHERE id=?",
+                               [.text(id.uuidString)])
+                .first.flatMap { decode(SGShipment.self, $0) }
+        }
+    }
+
+    public func allShipments() -> [SGShipment] {
+        perform([]) {
+            try payloadsLocked(
+                "SELECT payload FROM shipments ORDER BY created_at DESC", [])
+                .compactMap { decode(SGShipment.self, $0) }
+        }
+    }
+
+    public func shipments(orderID: UUID) -> [SGShipment] {
+        perform([]) {
+            try payloadsLocked(
+                """
+                SELECT payload FROM shipments WHERE order_id=?
+                ORDER BY created_at ASC
+                """, [.text(orderID.uuidString)])
+                .compactMap { decode(SGShipment.self, $0) }
+        }
+    }
+
+    @discardableResult
+    public func deleteShipment(id: UUID) -> Bool {
+        perform(false) {
+            try runLockedReturningChanges(
+                "DELETE FROM shipments WHERE id=?", [.text(id.uuidString)]) > 0
         }
     }
 
@@ -1129,6 +1292,10 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         var handle: OpaquePointer?
         guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { return }
         sqlite3_exec(handle, "DROP TABLE IF EXISTS safety_state", nil, nil, nil)
+        if version < 3 {
+            sqlite3_exec(handle, "DROP TABLE IF EXISTS payments", nil, nil, nil)
+            sqlite3_exec(handle, "DROP TABLE IF EXISTS shipments", nil, nil, nil)
+        }
         // Hình dạng v1 gốc chưa có cột payload: null hoá để chứng minh
         // backfill từ cột rời khôi phục được dữ liệu.
         for table in ["accounts", "conversations", "customers", "jobs"] {
@@ -1480,7 +1647,8 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             let tables = [
                 "accounts", "proxies", "conversations", "customers",
                 "customer_identities", "tags", "customer_tags", "notes",
-                "appointments", "products", "orders", "jobs", "consent",
+                "appointments", "products", "orders", "payments", "shipments",
+                "jobs", "consent",
                 "audit_log", "safety_state",
             ]
             try executeLocked("PRAGMA secure_delete=ON")
@@ -1923,6 +2091,15 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
         try executeLocked(
             "CREATE INDEX IF NOT EXISTS idx_safety_state_expires ON safety_state (expires_at)")
+    }
+
+    /// DB dev ghi user_version=3 nhưng thiếu bảng tiền/vận đơn (hoặc
+    /// nâng cấp dở): tạo bổ sung tại chỗ, không phá dữ liệu đã lưu.
+    /// Lệnh tạo lấy từ chính migration v3 để không lệch schema.
+    private func ensurePaymentShipmentTablesLocked() throws {
+        for statement in SGBusinessSchema.statements(fromVersion: 2) {
+            try executeLocked(statement)
+        }
     }
 
     private func integrityCheckLocked() throws {

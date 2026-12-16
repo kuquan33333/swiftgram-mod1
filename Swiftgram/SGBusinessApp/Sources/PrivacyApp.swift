@@ -494,6 +494,8 @@ extension SGBusinessApp {
         mediaCache.clearAll()
         // File media staged chờ gửi cũng là dữ liệu Business trên máy.
         SGZaloMediaOutbox().removeAll()
+        SGStagedMediaStore(directoryName: "sg-facebook-media-outbox")
+            .removeAll()
 
         // Trạng thái trong bộ nhớ về như mới: không để khách/hội thoại
         // cũ hiện tiếp từ RAM sau khi đĩa đã sạch.

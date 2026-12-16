@@ -48,6 +48,34 @@ public struct SGMediaAttachmentDraft: Identifiable, Equatable, Sendable {
         ["mp4", "mov", "m4v"].contains(fileExtension)
     }
 
+    /// Loại đính kèm Messenger Platform (Send API `attachment.type`).
+    /// WebP/HEIC không nằm trong loại ảnh Meta nhận nên đi dạng file
+    /// (HEIC đã được picker chuyển JPEG từ trước); đuôi lạ cũng là
+    /// file thay vì bịa loại ảnh/video.
+    public var facebookAttachmentType: String {
+        switch fileExtension {
+        case "jpg", "jpeg", "png", "gif": return "image"
+        case "mp4", "mov", "m4v": return "video"
+        case "mp3", "m4a", "wav", "ogg": return "audio"
+        default: return "file"
+        }
+    }
+
+    /// Trần đính kèm Messenger Platform: 25 MB/file. Vượt trần bị
+    /// Meta từ chối chắc chắn, chặn trước khi xếp job để bong bóng
+    /// báo đúng lý do thay vì job failed khó hiểu.
+    public static let facebookMaxFileBytes = 25 * 1024 * 1024
+
+    public static func facebookBatchValidationError(
+        _ drafts: [SGMediaAttachmentDraft]
+    ) -> String? {
+        if let error = batchValidationError(drafts) { return error }
+        for draft in drafts where draft.data.count > facebookMaxFileBytes {
+            return "File \(draft.fileName) nặng \(sizeText(draft.data.count)), Fanpage chỉ nhận tối đa \(sizeText(facebookMaxFileBytes)) mỗi file. Chọn file nhẹ hơn."
+        }
+        return nil
+    }
+
     /// Nhãn ngắn cho preview/bong bóng: Ảnh/Video/GIF/File.
     public var kindLabel: String {
         if fileExtension == "gif" { return "GIF" }

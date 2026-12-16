@@ -139,7 +139,13 @@ extension SGBusinessApp {
         })
         Task {
             for _ in 0..<30 {
-                guard await client.processNext(transport: transport) != nil else { break }
+                guard await client.processNext(
+                    transport: transport,
+                    mediaSender: { pageID, psid, caption, attachments in
+                        try await transport.sendMedia(
+                            pageID: pageID, recipientPSID: psid,
+                            caption: caption, attachments: attachments)
+                    }) != nil else { break }
             }
         }
     }

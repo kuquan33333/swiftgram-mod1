@@ -166,6 +166,8 @@ public struct SGBusinessHomeData: Sendable {
     public var jobIssues: [SGJob]
     public var consentRecords: [SGConsentRecord]
     public var orders: [SGOrder]
+    public var payments: [SGPaymentRecord]
+    public var shipments: [SGShipment]
     public var appointments: [SGAppointment]
     public var catalog: SGShopCatalog
     public var bankAccount: SGBankAccountConfig
@@ -188,6 +190,8 @@ public struct SGBusinessHomeData: Sendable {
         jobIssues: [SGJob] = [],
         consentRecords: [SGConsentRecord] = [],
         orders: [SGOrder] = [],
+        payments: [SGPaymentRecord] = [],
+        shipments: [SGShipment] = [],
         appointments: [SGAppointment] = [],
         catalog: SGShopCatalog = SGShopCatalog(),
         bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
@@ -208,6 +212,8 @@ public struct SGBusinessHomeData: Sendable {
         self.jobIssues = jobIssues
         self.consentRecords = consentRecords
         self.orders = orders
+        self.payments = payments
+        self.shipments = shipments
         self.appointments = appointments
         self.catalog = catalog
         self.bankAccount = bankAccount
@@ -274,6 +280,10 @@ public struct SGBusinessUIActions {
     public var onDeleteZaloAccount: ((SGAccountKey) -> String?)?
     public var onSaveOrder: ((SGOrder) -> SGCRMActionResult)?
     public var onDeleteOrder: ((UUID) -> SGCRMActionResult)?
+    public var onSavePayment: ((SGPaymentRecord) -> SGCRMActionResult)?
+    public var onDeletePayment: ((UUID) -> SGCRMActionResult)?
+    public var onSaveShipment: ((SGShipment) -> SGCRMActionResult)?
+    public var onDeleteShipment: ((UUID) -> SGCRMActionResult)?
     public var onSaveAppointment: ((SGAppointment) async -> SGCRMActionResult)?
     public var onDeleteAppointment: ((UUID) -> SGCRMActionResult)?
     public var onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)?
@@ -332,6 +342,10 @@ public struct SGBusinessUIActions {
         onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil,
         onSaveOrder: ((SGOrder) -> SGCRMActionResult)? = nil,
         onDeleteOrder: ((UUID) -> SGCRMActionResult)? = nil,
+        onSavePayment: ((SGPaymentRecord) -> SGCRMActionResult)? = nil,
+        onDeletePayment: ((UUID) -> SGCRMActionResult)? = nil,
+        onSaveShipment: ((SGShipment) -> SGCRMActionResult)? = nil,
+        onDeleteShipment: ((UUID) -> SGCRMActionResult)? = nil,
         onSaveAppointment: ((SGAppointment) async -> SGCRMActionResult)? = nil,
         onDeleteAppointment: ((UUID) -> SGCRMActionResult)? = nil,
         onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)? = nil,
@@ -382,6 +396,10 @@ public struct SGBusinessUIActions {
         self.onDeleteZaloAccount = onDeleteZaloAccount
         self.onSaveOrder = onSaveOrder
         self.onDeleteOrder = onDeleteOrder
+        self.onSavePayment = onSavePayment
+        self.onDeletePayment = onDeletePayment
+        self.onSaveShipment = onSaveShipment
+        self.onDeleteShipment = onDeleteShipment
         self.onSaveAppointment = onSaveAppointment
         self.onDeleteAppointment = onDeleteAppointment
         self.onSaveCatalog = onSaveCatalog
@@ -508,7 +526,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
+                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, payments: data.payments, shipments: data.shipments, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.2.fill",
@@ -935,6 +953,8 @@ public struct SGCRMView: View {
     public let accounts: [SGBusinessAccount]
     @State private var consentRecords: [SGConsentRecord]
     @State private var orders: [SGOrder]
+    @State private var payments: [SGPaymentRecord]
+    @State private var shipments: [SGShipment]
     @State private var appointments: [SGAppointment]
     @State private var catalog: SGShopCatalog
     @State private var bankAccount: SGBankAccountConfig
@@ -949,7 +969,8 @@ public struct SGCRMView: View {
     public init(
         customers: [SGCustomer], revenueTodayVND: Int = 0,
         accounts: [SGBusinessAccount] = [], consentRecords: [SGConsentRecord] = [],
-        orders: [SGOrder] = [], appointments: [SGAppointment] = [],
+        orders: [SGOrder] = [], payments: [SGPaymentRecord] = [],
+        shipments: [SGShipment] = [], appointments: [SGAppointment] = [],
         catalog: SGShopCatalog = SGShopCatalog(),
         bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
         onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
@@ -961,6 +982,8 @@ public struct SGCRMView: View {
         self.accounts = accounts
         _consentRecords = State(initialValue: consentRecords)
         _orders = State(initialValue: orders)
+        _payments = State(initialValue: payments)
+        _shipments = State(initialValue: shipments)
         _appointments = State(initialValue: appointments)
         _catalog = State(initialValue: catalog)
         _bankAccount = State(initialValue: bankAccount)
@@ -999,12 +1022,17 @@ public struct SGCRMView: View {
                     SGOrdersView(
                         orders: $orders, customers: customers, catalog: $catalog,
                         bankAccount: $bankAccount,
+                        payments: $payments, shipments: $shipments,
                         onSaveOrder: actions.onSaveOrder,
                         onDeleteOrder: actions.onDeleteOrder,
-                        onSaveBankAccount: actions.onSaveBankAccount)
+                        onSaveBankAccount: actions.onSaveBankAccount,
+                        onSavePayment: actions.onSavePayment,
+                        onDeletePayment: actions.onDeletePayment,
+                        onSaveShipment: actions.onSaveShipment,
+                        onDeleteShipment: actions.onDeleteShipment)
                 } label: {
                     SGMenuRow(
-                        systemImage: "cart.fill", color: .orange, title: "Đơn hàng & VietQR",
+                        systemImage: "cart.fill", color: .orange, title: "Đơn hàng, đối soát & vận chuyển",
                         value: openOrderCount > 0 ? "\(openOrderCount) đơn đang xử lý" : nil)
                 }
                 NavigationLink {
@@ -1101,7 +1129,7 @@ public struct SGCRMView: View {
         return orders
             .filter {
                 $0.state.countsAsRevenue
-                    && Calendar.current.isDateInToday($0.updatedAt)
+                    && Calendar.current.isDateInToday($0.revenueDate)
             }
             .reduce(0) { $0 + $1.totalVND }
     }

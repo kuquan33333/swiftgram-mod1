@@ -48,8 +48,12 @@ public struct SGOrder: Codable, Sendable, Equatable, Identifiable {
     /// sửa trạng thái qua lại hoặc lưu lại cùng một đơn.
     public var stockApplied: Bool
     public var note: String
+    /// Mốc thu đủ tiền lần đầu. Doanh thu xếp theo mốc này thay vì
+    /// `updatedAt`, để sửa vận đơn/ghi chú sau đó không dời doanh thu
+    /// sang ngày khác. Đơn cũ chưa có mốc thì dùng `updatedAt`.
+    public var paidAt: Date?
 
-    public init(id: UUID = UUID(), customerID: UUID, items: [SGOrderItem], shippingVND: Int = 0, discountVND: Int = 0, state: SGOrderState = .draft, createdAt: Date, updatedAt: Date? = nil, stockApplied: Bool = false, note: String = "") {
+    public init(id: UUID = UUID(), customerID: UUID, items: [SGOrderItem], shippingVND: Int = 0, discountVND: Int = 0, state: SGOrderState = .draft, createdAt: Date, updatedAt: Date? = nil, stockApplied: Bool = false, note: String = "", paidAt: Date? = nil) {
         self.id = id
         self.customerID = customerID
         self.items = items
@@ -60,11 +64,12 @@ public struct SGOrder: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt ?? createdAt
         self.stockApplied = stockApplied
         self.note = note
+        self.paidAt = paidAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, customerID, items, shippingVND, discountVND, state, createdAt
-        case updatedAt, stockApplied, note
+        case updatedAt, stockApplied, note, paidAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -79,7 +84,12 @@ public struct SGOrder: Codable, Sendable, Equatable, Identifiable {
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         stockApplied = try c.decodeIfPresent(Bool.self, forKey: .stockApplied) ?? false
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        paidAt = try c.decodeIfPresent(Date.self, forKey: .paidAt)
     }
+
+    /// Mốc tính doanh thu: lúc thu đủ tiền, đơn cũ chưa ghi mốc thì
+    /// dùng lần cập nhật gần nhất như trước.
+    public var revenueDate: Date { paidAt ?? updatedAt }
 
     public var totalVND: Int {
         var total = 0

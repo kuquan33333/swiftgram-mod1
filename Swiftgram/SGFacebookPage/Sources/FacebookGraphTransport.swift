@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import SGBusinessCore
 
 /// Dựng request + parse response Graph API thuần, test Linux không cần mạng.
 public enum SGFacebookGraphRequestBuilder {
@@ -81,6 +82,82 @@ public enum SGFacebookGraphRequestBuilder {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
+    }
+
+    /// Request gửi một đính kèm qua Send API dạng multipart:
+    /// `recipient[id]`, `messaging_type=RESPONSE`,
+    /// `message[attachment][type]`, `filedata` là file thật.
+    /// Tên file đã qua sanitized ở picker/Core; ở đây chặn lại
+    /// dấu ngoặc kép/xuống dòng để không phá multipart header.
+    public static func makeSendAttachmentRequest(
+        graphVersion: String,
+        pageID: String,
+        recipientPSID: String,
+        attachment: SGMediaAttachmentDraft,
+        pageAccessToken: String,
+        timeout: TimeInterval = 120
+    ) throws -> URLRequest {
+        guard !pageAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGFBTransportError.tokenExpired
+        }
+        let versionOK = graphVersion.range(
+            of: #"^v[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil
+        let pageOK = !pageID.isEmpty && pageID.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-"
+        }
+        let recipientOK = !recipientPSID.isEmpty
+            && !recipientPSID.contains(where: { $0.isWhitespace })
+        let name = attachment.fileName
+        let nameOK = !name.isEmpty && !name.contains("\"")
+            && !name.contains("\r") && !name.contains("\n")
+            && !attachment.data.isEmpty
+            && attachment.data.count
+                <= SGMediaAttachmentDraft.facebookMaxFileBytes
+        guard versionOK, pageOK, recipientOK, nameOK,
+              let url = URL(string: "https://graph.facebook.com/\(graphVersion)/\(pageID)/messages")
+        else {
+            throw SGFBTransportError.rejected("invalid-graph-attachment-request")
+        }
+        let boundary = "----SGFBAttachmentBoundary"
+            + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var body = Data()
+        func field(_ fieldName: String, _ value: String) {
+            body.append(Data(
+                "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(fieldName)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("recipient[id]", recipientPSID)
+        field("messaging_type", "RESPONSE")
+        field("message[attachment][type]", attachment.facebookAttachmentType)
+        body.append(Data(
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"filedata\"; filename=\"\(name)\"\r\nContent-Type: \(mimeType(fileExtension: attachment.fileExtension))\r\n\r\n".utf8))
+        body.append(attachment.data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue(
+            "multipart/form-data; boundary=\(boundary)",
+            forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(pageAccessToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        return request
+    }
+
+    static func mimeType(fileExtension ext: String) -> String {
+        switch ext {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "m4v": return "video/x-m4v"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "ogg": return "audio/ogg"
+        case "pdf": return "application/pdf"
+        default: return "application/octet-stream"
+        }
     }
 
     /// Trả message_id khi thành công. Lỗi Meta mã 190 = token hết hạn.
@@ -170,6 +247,56 @@ public struct SGFacebookGraphTransport: SGFacebookPageTransport {
             text: text, pageAccessToken: token, timeout: timeout
         )
         return try await perform(request)
+    }
+
+    /// Gửi chú thích (tin chữ riêng, Messenger không gắn chữ vào
+    /// tin attachment) rồi từng đính kèm một tin. Đã gửi được một
+    /// phần mà phần sau lỗi thì `ambiguous`: job sang unknown,
+    /// không tự gửi lại cả lô gây trùng cho khách. Lỗi phần đầu
+    /// tiên giữ nguyên loại (rejected/transient/tokenExpired) để
+    /// hàng đợi xử lý đúng.
+    public func sendMedia(
+        pageID: String, recipientPSID: String, caption: String,
+        attachments: [SGMediaAttachmentDraft]
+    ) async throws -> [String] {
+        guard !attachments.isEmpty else {
+            throw SGFBTransportError.rejected("empty-media-send")
+        }
+        if SGMediaAttachmentDraft.facebookBatchValidationError(
+            attachments) != nil {
+            throw SGFBTransportError.rejected("bad-attachment")
+        }
+        var messageIDs: [String] = []
+        do {
+            let cleanCaption = caption.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if !cleanCaption.isEmpty {
+                messageIDs.append(try await sendMessage(
+                    pageID: pageID, recipientPSID: recipientPSID,
+                    text: cleanCaption))
+            }
+            for attachment in attachments {
+                let token = try await requireToken(pageID: pageID)
+                let request = try SGFacebookGraphRequestBuilder
+                    .makeSendAttachmentRequest(
+                        graphVersion: graphVersion, pageID: pageID,
+                        recipientPSID: recipientPSID,
+                        attachment: attachment, pageAccessToken: token,
+                        timeout: max(timeout, 120))
+                messageIDs.append(try await perform(request))
+            }
+            return messageIDs
+        } catch let error as SGFBTransportError {
+            if messageIDs.isEmpty { throw error }
+            throw SGFBTransportError.ambiguous(
+                "media-partial-\(messageIDs.count)")
+        } catch {
+            if messageIDs.isEmpty {
+                throw SGFBTransportError.ambiguous(String(describing: error))
+            }
+            throw SGFBTransportError.ambiguous(
+                "media-partial-\(messageIDs.count)")
+        }
     }
 
     private func requireToken(pageID: String) async throws -> String {

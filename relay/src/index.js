@@ -120,6 +120,28 @@ export function parseEvents(payload) {
         const isEcho = !!m.message.is_echo;
         let text = m.message.text || "";
         if (!text && m.message.attachments?.length) text = `[${m.message.attachments[0].type || "file"}]`;
+        // Media đến: giữ type + payload.url để app hiện thumbnail/
+        // nhãn/link. Chỉ URL https có host, không user/pass, trần
+        // độ dài/số lượng; app kiểm tra lại lần nữa phía Swift.
+        const attachments = (Array.isArray(m.message.attachments)
+          ? m.message.attachments.slice(0, 10) : []).map((a) => {
+          let url = "";
+          const rawURL = typeof a?.payload?.url === "string" ? a.payload.url : "";
+          if (rawURL.length <= 4096) {
+            try {
+              const parsed = new URL(rawURL);
+              if (parsed.protocol === "https:" && parsed.hostname.includes(".")
+                && !parsed.username && !parsed.password) {
+                url = parsed.toString();
+              }
+            } catch { url = ""; }
+          }
+          return {
+            type: String(a?.type || "file").slice(0, 32),
+            url,
+            title: String(a?.title || a?.payload?.title || "").slice(0, 200),
+          };
+        });
         events.push({
           page_id: pageID,
           sender_psid: isEcho ? (sid(m.recipient?.id) || senderID) : senderID,
@@ -128,6 +150,7 @@ export function parseEvents(payload) {
           timestamp_ms: ts,
           kind: "message",
           is_from_page: senderID === pageID || isEcho,
+          ...(attachments.length ? { attachments } : {}),
         });
       } else if (m.postback) {
         const payloadStr = m.postback.payload || "";

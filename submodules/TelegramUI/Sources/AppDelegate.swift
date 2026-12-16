@@ -11,6 +11,7 @@ import SGAPIWebSettings
 import SGLogging
 import SGStrings
 import SGSimpleSettings
+import SGBusinessApp // MARK: Swiftgram Muse — route thông báo Business
 //
 import UIKit
 import SwiftSignalKit
@@ -3163,11 +3164,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         // Thông báo Fanpage/handoff của Business Suite: chuyển cho tầng
         // Business mở đúng hội thoại, không chạy logic mở chat Telegram.
+        // Chỉ chạm mở (default action) mới mở hội thoại; gạt bỏ/dismiss
+        // thông báo không được tự nhảy vào chat.
         let sgType = response.notification.request.content.userInfo["sg_type"] as? String
         if sgType == "facebook_message" || sgType == "automation_handoff" {
-            NotificationCenter.default.post(
-                name: Notification.Name("sg.business.apns.notification-response"),
-                object: nil,
+            guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+                completionHandler()
+                return
+            }
+            // Gọi trực tiếp thay vì NotificationCenter: mở lạnh từ
+            // thông báo, response có thể tới trước khi root/integration
+            // gắn observer — post lúc đó sẽ mất route. Gọi trực tiếp
+            // khởi tạo tầng Business, route được lưu pending bền vững
+            // và integration tiêu thụ khi gắn xong.
+            _ = SGBusinessApp.shared.handleNotificationResponse(
                 userInfo: response.notification.request.content.userInfo)
             completionHandler()
             return

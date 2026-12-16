@@ -104,6 +104,34 @@ test("parse events: message/echo/postback/comment, bỏ delivery/remove", () => 
   assert.equal(dedupeKey(events[0]), "dedupe:page1:m1");
 });
 
+test("parse events: attachments media đến, chỉ giữ URL https an toàn", () => {
+  const events = parseEvents({
+    object: "page",
+    entry: [{
+      id: "page1",
+      messaging: [{
+        sender: { id: "psid1" }, recipient: { id: "page1" },
+        timestamp: 1700000000000,
+        message: {
+          mid: "m-media",
+          attachments: [
+            { type: "image", payload: { url: "https://cdn.example.com/a.jpg" } },
+            { type: "file", payload: { url: "http://cdn.example.com/b.pdf" } },
+            { type: "fallback", title: "Trang", payload: { url: "javascript:alert(1)" } },
+          ],
+        },
+      }],
+    }],
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].text, "[image]");
+  assert.equal(events[0].attachments.length, 3);
+  assert.equal(events[0].attachments[0].url, "https://cdn.example.com/a.jpg");
+  assert.equal(events[0].attachments[1].url, "");
+  assert.equal(events[0].attachments[2].url, "");
+  assert.equal(events[0].attachments[2].title, "Trang");
+});
+
 test("APNs payload khớp parser phía app", () => {
   const payload = apnsPayload(parseEvents(JSON.parse(body))[0]);
   assert.equal(payload.sg_type, "facebook_message");

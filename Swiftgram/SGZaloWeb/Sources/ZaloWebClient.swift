@@ -61,6 +61,12 @@ public struct SGZaloRawMessage: Sendable, Equatable {
     public var receiptAT: Int?
     public var receiptCMD: Int?
     public var rawTimestampMs: Int64?
+    /// Media/file/link đến đã chuẩn hoá (URL https an toàn) để màn
+    /// chat hiện thumbnail/nhãn. `text` vẫn giữ placeholder dạng
+    /// "[image]" cho automation không trả lời dựa trên nội dung
+    /// chưa xem; chú thích thật nằm ở `caption`.
+    public var attachments: [SGIncomingMediaAttachment]
+    public var caption: String
 
     public init(
         messageID: String,
@@ -78,7 +84,9 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         receiptST: Int? = nil,
         receiptAT: Int? = nil,
         receiptCMD: Int? = nil,
-        rawTimestampMs: Int64? = nil
+        rawTimestampMs: Int64? = nil,
+        attachments: [SGIncomingMediaAttachment] = [],
+        caption: String = ""
     ) {
         self.messageID = messageID
         self.conversationID = conversationID
@@ -96,6 +104,8 @@ public struct SGZaloRawMessage: Sendable, Equatable {
         self.receiptAT = receiptAT
         self.receiptCMD = receiptCMD
         self.rawTimestampMs = rawTimestampMs
+        self.attachments = SGIncomingMediaAttachment.normalized(attachments)
+        self.caption = caption
     }
 }
 
@@ -379,7 +389,11 @@ public final class SGZaloWebClient: @unchecked Sendable {
             key: conversationKey,
             kind: raw.isGroup ? .group : .direct,
             title: raw.conversationTitle ?? raw.senderName,
-            lastMessagePreview: String(raw.text.prefix(120)),
+            lastMessagePreview: String((raw.attachments.isEmpty
+                ? raw.text
+                : SGIncomingMediaAttachment.previewText(
+                    attachments: raw.attachments, caption: raw.caption)
+            ).prefix(120)),
             lastMessageAt: raw.timestamp,
             unreadCount: raw.isFromSelf ? 0 : max(0, raw.unreadCount),
             needsReply: !raw.isFromSelf

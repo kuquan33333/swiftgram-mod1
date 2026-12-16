@@ -201,6 +201,8 @@ public struct SGEncryptedBackupView: View {
                     SGValueRow(title: "Khách hàng", value: "\(preview.customerCount)")
                     SGValueRow(title: "Khách đã từ chối nhận tin", value: "\(preview.optedOutCustomerCount)")
                     SGValueRow(title: "Đơn hàng", value: "\(preview.orderCount)")
+                    SGValueRow(title: "Bản ghi đối soát thanh toán", value: "\(preview.paymentCount)")
+                    SGValueRow(title: "Vận đơn", value: "\(preview.shipmentCount)")
                     SGValueRow(title: "Lịch hẹn", value: "\(preview.appointmentCount)")
                     SGValueRow(title: "Sản phẩm trong catalog", value: "\(preview.productCount)")
                     SGValueRow(title: "Tài khoản nhận VietQR", value: preview.hasBankAccount ? "Có trong bản sao lưu" : "Không có")
@@ -864,6 +866,7 @@ public struct SGJobIssuesView: View {
         case .zaloText: return "Tin Zalo"
         case .zaloMedia: return "Ảnh/file Zalo"
         case .facebookMessage: return "Tin Fanpage"
+        case .facebookMedia: return "Ảnh/file Fanpage"
         case .facebookPrivateReply: return "Trả lời bình luận"
         case .telegramMessage: return "Tin Telegram"
         case .generic: return "Tác vụ gửi"

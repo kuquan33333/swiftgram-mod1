@@ -192,12 +192,17 @@ final class BusinessCoreTests: XCTestCase {
     }
 
     func testSchemaMigrations() {
-        XCTAssertEqual(SGBusinessSchema.currentVersion, 2)
+        XCTAssertEqual(SGBusinessSchema.currentVersion, 3)
         XCTAssertFalse(SGBusinessSchema.statements(fromVersion: 0).isEmpty)
         // DB v1 nâng cấp lên v2 phải có lệnh tạo bảng safety_state.
         XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 1)
             .contains { $0.contains("safety_state") })
-        XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 2).isEmpty)
+        // DB v2 nâng cấp lên v3 phải có bảng đối soát/vận đơn.
+        XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 2)
+            .contains { $0.contains("CREATE TABLE IF NOT EXISTS payments") })
+        XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 2)
+            .contains { $0.contains("CREATE TABLE IF NOT EXISTS shipments") })
+        XCTAssertTrue(SGBusinessSchema.statements(fromVersion: 3).isEmpty)
     }
 
     func testCustomerScoreClamped() {

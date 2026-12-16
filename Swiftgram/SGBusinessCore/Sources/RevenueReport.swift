@@ -85,9 +85,9 @@ public enum SGRevenueReporter {
     static let breakdownLimit = 10
 
     /// Lập báo cáo cho khoảng [from, to). Đơn được xếp vào mốc theo
-    /// `updatedAt` (lần đổi trạng thái gần nhất, xấp xỉ lúc thu tiền
-    /// vì đơn chưa lưu mốc thanh toán riêng) — cùng cách tính doanh
-    /// thu hôm nay hiện có. Mốc căn theo lịch/múi giờ của `calendar`.
+    /// `revenueDate` (mốc thu đủ tiền; đơn cũ chưa có mốc thì dùng
+    /// lần cập nhật gần nhất) — cùng cách tính doanh thu hôm nay
+    /// hiện có. Mốc căn theo lịch/múi giờ của `calendar`.
     public static func report(
         orders: [SGOrder],
         customers: [SGCustomer] = [],
@@ -118,13 +118,13 @@ public enum SGRevenueReporter {
         var byCustomer: [UUID: (revenue: Int, orders: Int)] = [:]
         var byProduct: [String: (title: String, revenue: Int, orders: Int, quantity: Int)] = [:]
 
-        for order in orders where order.updatedAt >= from && order.updatedAt < to {
+        for order in orders where order.revenueDate >= from && order.revenueDate < to {
             switch order.state {
             case .paid, .shipped, .delivered:
                 totalRevenue = addingCapped(totalRevenue, order.totalVND)
                 paidCount += 1
                 if let index = buckets.firstIndex(where: {
-                    order.updatedAt >= $0.start && order.updatedAt < $0.end
+                    order.revenueDate >= $0.start && order.revenueDate < $0.end
                 }) {
                     buckets[index].revenueVND =
                         addingCapped(buckets[index].revenueVND, order.totalVND)

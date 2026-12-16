@@ -14,7 +14,9 @@ import SGBusinessCore
 // thiếu action nào thì hiện rõ "chưa nối/chưa hỗ trợ", không giả vờ đã gửi.
 // Vòng media: composer chọn ảnh/video (PHPicker, không xin quyền thư
 // viện ảnh) + file (Files), xem trước, chú thích, gửi qua action media
-// của tầng app (job Zalo); nền tảng chưa nối media vẫn báo chưa hỗ trợ.
+// của tầng app (job Zalo/Fanpage); Telegram mở màn chat gốc nên dùng
+// composer gốc, Facebook cá nhân vẫn báo chưa hỗ trợ. Media đến hiện
+// thumbnail/nhãn/link https an toàn trong bong bóng.
 
 public enum SGChatMessageState: String, Equatable, Sendable {
     /// Đang gọi action gửi, chưa có kết quả.
@@ -33,8 +35,12 @@ public enum SGChatMessageKind: Equatable, Sendable {
     /// Media/file mình gửi qua hàng đợi job (hiện nhãn + tên file +
     /// chú thích; bản này chưa xem lại được nội dung đã gửi trong app).
     case media(label: String, fileNames: [String])
-    /// Tin đính kèm đến (ảnh/file/ghi âm/sticker...) mà bản này chưa
-    /// hiển thị được. Nhãn kèm theo để hiện rõ, không vẽ khung giả.
+    /// Media/file/link đến đã chuẩn hoá: thumbnail (nếu có), nhãn,
+    /// tên/dung lượng/thời lượng, chạm mở link https an toàn.
+    /// `text` của tin là chú thích kèm theo.
+    case incomingMedia([SGIncomingMediaAttachment])
+    /// Tin đính kèm đến chưa bóc được URL/loại (bản ghi cũ, loại
+    /// lạ). Nhãn kèm theo để hiện rõ, không vẽ khung giả.
     case unsupported(label: String)
 }
 
@@ -282,11 +288,18 @@ public struct SGExternalChatView: View {
         return nil
     }
     private var canSendNow: Bool { sendNotice == nil }
-    /// Gửi media được khi nick không bị khoá gửi và tầng app đã nối
-    /// action media cho hội thoại này (hiện chỉ Zalo).
+    /// Gửi media được khi nick/Page không bị khoá gửi và tầng app
+    /// đã nối action media (Zalo + Fanpage). Telegram không dùng
+    /// màn này: hội thoại Telegram mở màn chat gốc với composer
+    /// media gốc, nên ở đây chỉ báo rõ đường đó thay vì dựng
+    /// composer trùng.
     private var mediaSendNotice: String? {
-        if platform != .zalo || !actions.canSendMedia {
-            return "Gửi ảnh/file chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được qua Zalo đã kết nối; mở app gốc để gửi ảnh/file."
+        if platform == .telegram {
+            return "Hội thoại Telegram mở trong màn chat gốc, gửi ảnh/file bằng nút đính kèm của Telegram tại đó."
+        }
+        if (platform != .zalo && platform != .facebookPage)
+            || !actions.canSendMedia {
+            return "Gửi ảnh/file chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được qua Zalo và Fanpage đã kết nối; mở app gốc để gửi ảnh/file."
         }
         if let sendBlockedReason, !sendBlockedReason.isEmpty { return sendBlockedReason }
         return nil
@@ -864,8 +877,11 @@ public struct SGExternalChatView: View {
             }
         }
         let combined = pendingAttachments + accepted
-        if let batchError = SGMediaAttachmentDraft.batchValidationError(combined),
-           !accepted.isEmpty {
+        // Fanpage trần 25 MB/file: báo ngay lúc chọn, không chờ bấm gửi.
+        let batchError = platform == .facebookPage
+            ? SGMediaAttachmentDraft.facebookBatchValidationError(combined)
+            : SGMediaAttachmentDraft.batchValidationError(combined)
+        if let batchError, !accepted.isEmpty {
             // Lô vượt trần: giữ nguyên preview cũ, báo rõ để bỏ bớt.
             bannerError = batchError
             return
@@ -910,7 +926,8 @@ public struct SGExternalChatView: View {
                 }
                 .disabled(isSuggesting)
             }
-            if actions.canSendMedia, platform == .zalo {
+            if actions.canSendMedia,
+               platform == .zalo || platform == .facebookPage {
                 // Chọn xong mới xem trước + thêm chú thích, chưa gửi
                 // ngay; nick đang bị khoá gửi thì nút gửi khoá kèm lý do.
                 Button {
@@ -1285,6 +1302,17 @@ struct SGChatBubbleView: View {
     var showSenderName: Bool = false
     var onRetry: (() -> Void)?
 
+    @Environment(\.openURL) private var openURL
+    /// Liên kết khách gửi chờ xác nhận mở (hiện rõ host đích).
+    @State private var pendingLink: SGIncomingMediaAttachment?
+
+    private var hasTappableMedia: Bool {
+        if case .incomingMedia(let attachments) = message.kind {
+            return attachments.contains { $0.url != nil }
+        }
+        return false
+    }
+
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
             if message.isOutgoing { Spacer(minLength: 48) }
@@ -1294,9 +1322,25 @@ struct SGChatBubbleView: View {
             }
             if !message.isOutgoing { Spacer(minLength: 48) }
         }
-        // Tin lỗi giữ nút Gửi lại riêng cho VoiceOver, không gộp mất nút.
-        .accessibilityElement(children: message.isOutgoing && message.state == .failed ? .contain : .combine)
+        // Tin lỗi/media chạm mở được giữ nút riêng cho VoiceOver,
+        // không gộp mất nút.
+        .accessibilityElement(children: (message.isOutgoing && message.state == .failed) || hasTappableMedia ? .contain : .combine)
         .accessibilityLabel(accessibilityText)
+        .confirmationDialog(
+            "Mở liên kết khách gửi?",
+            isPresented: Binding(
+                get: { pendingLink != nil },
+                set: { if !$0 { pendingLink = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Mở \(pendingLink?.urlHost ?? "liên kết")") {
+                if let url = pendingLink?.url { openURL(url) }
+                pendingLink = nil
+            }
+            Button("Huỷ", role: .cancel) { pendingLink = nil }
+        } message: {
+            Text("Liên kết sẽ mở ngoài app tại \(pendingLink?.urlHost ?? "trang đích"). Chỉ mở khi bạn tin người gửi.")
+        }
     }
 
     private var bubble: some View {
@@ -1328,6 +1372,15 @@ struct SGChatBubbleView: View {
                         .foregroundColor(
                             message.isOutgoing ? Color.white.opacity(0.85) : .secondary)
                         .lineLimit(3)
+                }
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundColor(message.isOutgoing ? .white : .primary)
+                }
+            case .incomingMedia(let attachments):
+                ForEach(attachments) { attachment in
+                    incomingAttachmentView(attachment)
                 }
                 if !message.text.isEmpty {
                     Text(message.text)
@@ -1373,6 +1426,110 @@ struct SGChatBubbleView: View {
                 }
             }
         }
+    }
+
+    /// Một đính kèm đến: thumbnail (ảnh/video/GIF/nhãn dán/liên
+    /// kết có thumb) + nhãn/tên/dung lượng; chạm mở URL https đã
+    /// kiểm tra ở Core. Không có URL an toàn thì chỉ hiện nhãn,
+    /// không có nút mở giả. File không tự tải về máy.
+    @ViewBuilder
+    private func incomingAttachmentView(
+        _ attachment: SGIncomingMediaAttachment
+    ) -> some View {
+        let content = VStack(alignment: .leading, spacing: 4) {
+            if attachment.kind.showsThumbnail,
+               let thumbnailURL = attachment.thumbnailURL {
+                ZStack {
+                    AsyncImage(url: thumbnailURL) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        case .failure:
+                            incomingThumbnailPlaceholder(attachment)
+                        default:
+                            ZStack {
+                                Color.secondary.opacity(0.2)
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .frame(width: 220, height: 160)
+                    .clipped()
+                    .cornerRadius(12)
+                    if attachment.kind == .video {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 44))
+                            .foregroundColor(.white)
+                            .shadow(radius: 4)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: attachment.kind.systemImage)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(attachment.kind.label)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if let detail = attachment.detailText {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundColor(
+                                message.isOutgoing
+                                    ? Color.white.opacity(0.85) : .secondary)
+                            .lineLimit(2)
+                    }
+                    if attachment.url != nil,
+                       attachment.kind == .link || attachment.kind == .file,
+                       let host = attachment.urlHost {
+                        Text(host)
+                            .font(.caption2)
+                            .foregroundColor(
+                                message.isOutgoing
+                                    ? Color.white.opacity(0.85) : .secondary)
+                            .lineLimit(1)
+                    }
+                }
+                if attachment.url != nil {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.caption)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundColor(message.isOutgoing ? .white : .primary)
+        }
+        if let url = attachment.url {
+            Button {
+                // Liên kết khách gửi: xác nhận kèm host trước khi
+                // mở ngoài app. Media CDN mở thẳng.
+                if attachment.kind == .link {
+                    pendingLink = attachment
+                } else {
+                    openURL(url)
+                }
+            } label: {
+                content.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                "Mở \(attachment.kind.label)\(attachment.detailText.map { ", \($0)" } ?? "")")
+        } else {
+            content
+        }
+    }
+
+    private func incomingThumbnailPlaceholder(
+        _ attachment: SGIncomingMediaAttachment
+    ) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: attachment.kind.systemImage)
+                .font(.title)
+            Text(attachment.kind.label)
+                .font(.caption.weight(.semibold))
+        }
+        .foregroundColor(.secondary)
+        .frame(width: 220, height: 160)
+        .background(Color.secondary.opacity(0.15))
     }
 
     @ViewBuilder
@@ -1439,6 +1596,13 @@ struct SGChatBubbleView: View {
         case .text: parts.append(message.text)
         case .media(let label, let fileNames):
             parts.append("\(label) \(fileNames.joined(separator: ", "))")
+            if !message.text.isEmpty { parts.append(message.text) }
+        case .incomingMedia(let attachments):
+            for attachment in attachments {
+                parts.append(attachment.detailText.map {
+                    "\(attachment.kind.label), \($0)"
+                } ?? attachment.kind.label)
+            }
             if !message.text.isEmpty { parts.append(message.text) }
         case .unsupported(let label): parts.append("\(label) chưa hiển thị được")
         }

@@ -190,9 +190,11 @@ public enum SGFBWebhookParser {
             guard let mid = stringID(message["mid"]) else { return nil }
             let isEcho = (message["is_echo"] as? Bool) ?? false
             var text = message["text"] as? String ?? ""
-            if text.isEmpty, let attachments = message["attachments"] as? [[String: Any]], !attachments.isEmpty {
-                let type = attachments[0]["type"] as? String ?? "file"
-                text = "[\(type)]"
+            let attachments = Self.parseAttachments(
+                message["attachments"] as? [[String: Any]] ?? [],
+                messageID: mid)
+            if text.isEmpty, !attachments.isEmpty {
+                text = "[\(attachments[0].kind.rawValue)]"
             }
             return SGFBWebhookEvent(
                 pageID: pageID,
@@ -204,7 +206,8 @@ public enum SGFBWebhookParser {
                 text: text,
                 timestamp: timestamp,
                 kind: .message,
-                isFromPage: isFromPage || isEcho
+                isFromPage: isFromPage || isEcho,
+                attachments: attachments
             )
         }
         if let postback = messaging["postback"] as? [String: Any] {
@@ -225,6 +228,36 @@ public enum SGFBWebhookParser {
         }
         // delivery/read/reaction/optin...: không phải tin cần xử lý.
         return nil
+    }
+
+    /// Đính kèm Messenger: `type` + `payload.url` (ảnh/video/ghi
+    /// âm/file), fallback mang title + url liên kết. URL qua cổng
+    /// https an toàn của Core ngay lúc tạo model; loại lạ giữ nhãn
+    /// Đính kèm thay vì bỏ tin.
+    static func parseAttachments(
+        _ raw: [[String: Any]], messageID: String
+    ) -> [SGIncomingMediaAttachment] {
+        raw.prefix(SGIncomingMediaAttachment.maxPerMessage)
+            .enumerated().map { index, item in
+                let payload = item["payload"] as? [String: Any] ?? [:]
+                let type = (item["type"] as? String ?? "").lowercased()
+                let kind: SGIncomingMediaAttachment.Kind
+                switch type {
+                case "image": kind = .image
+                case "video": kind = .video
+                case "audio": kind = .audio
+                case "file": kind = .file
+                case "fallback": kind = .link
+                default:
+                    kind = payload["sticker_id"] != nil ? .sticker : .other
+                }
+                return SGIncomingMediaAttachment(
+                    id: "\(messageID)-\(index)",
+                    kind: kind,
+                    title: item["title"] as? String
+                        ?? payload["title"] as? String,
+                    urlString: payload["url"] as? String)
+            }
     }
 
     private static func parseChange(_ change: [String: Any], pageID: String) -> SGFBWebhookEvent? {
@@ -671,6 +704,18 @@ public enum SGFBRelayClient {
             else { return nil }
             let ms = (item["timestamp_ms"] as? NSNumber)?.doubleValue ?? 0
             let eventTimestamp: Date? = ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
+            // Relay cũ không gửi attachments: mảng rỗng, tin giữ
+            // placeholder như trước. Relay mới gửi type/url/title
+            // đã lọc https; Core kiểm tra lại lần nữa.
+            let attachments = SGFBWebhookParser.parseAttachments(
+                (item["attachments"] as? [[String: Any]] ?? []).map { entry in
+                    [
+                        "type": entry["type"] as? String ?? "",
+                        "title": entry["title"] as? String ?? "",
+                        "payload": ["url": entry["url"] as? String ?? ""],
+                    ] as [String: Any]
+                },
+                messageID: messageID)
             return SGFBRelayQueuedEvent(key: key, event: SGFBWebhookEvent(
                 pageID: pageID,
                 senderPSID: psid,
@@ -680,7 +725,8 @@ public enum SGFBRelayClient {
                 timestamp: eventTimestamp,
                 kind: SGFBWebhookKind(rawValue: item["kind"] as? String ?? "message") ?? .message,
                 commentID: item["comment_id"] as? String,
-                isFromPage: item["is_from_page"] as? Bool ?? false
+                isFromPage: item["is_from_page"] as? Bool ?? false,
+                attachments: attachments
             ))
         }
     }

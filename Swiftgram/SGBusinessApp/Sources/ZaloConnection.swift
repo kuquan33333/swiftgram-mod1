@@ -191,7 +191,9 @@ extension SGBusinessApp {
         let customer = upsertZaloCustomer(key: key, raw: raw)
         summary.customerID = customer?.id
         applyInboxUpsert(summary)
-        let incoming = Self.chatContent(fromIncomingText: raw.text)
+        let incoming = raw.attachments.isEmpty
+            ? Self.chatContent(fromIncomingText: raw.text)
+            : Self.chatContent(caption: raw.caption, attachments: raw.attachments)
         recordChatMessage(
             conversation: summary.key, messageID: raw.messageID,
             text: incoming.text, isOutgoing: raw.isFromSelf,
