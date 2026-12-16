@@ -9,6 +9,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
+    sdk_frameworks = [
+        "CoreImage",
+    ],
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
         "//Swiftgram/SGAIEngine:SGAIEngine",

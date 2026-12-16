@@ -66,6 +66,8 @@ extension SGBusinessApp {
         switch request.route {
         case .zalo(let isGroup):
             return enqueueAutomationZaloJob(request, isGroup: isGroup)
+        case .telegram:
+            return enqueueAutomationTelegramJob(request)
         case .facebookMessage, .facebookPrivateReply:
             return await enqueueAutomationFacebookJob(request)
         case .unsupported:
@@ -105,7 +107,7 @@ extension SGBusinessApp {
                 idempotencyKey: request.idempotencyKey, priority: request.priority,
                 conversationID: request.conversation.remoteConversationID,
                 metadata: request.metadata, now: request.now)
-        case .zalo, .unsupported:
+        case .zalo, .telegram, .unsupported:
             job = nil
         }
         guard let job else {

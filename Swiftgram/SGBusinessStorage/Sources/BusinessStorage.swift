@@ -285,7 +285,9 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
               let records = try? JSONDecoder().decode([SGConsentRecord].self, from: data)
         else { return }
         let kept = remove(records)
-        guard kept.count != records.count else { return }
+        // So sánh nội dung, không chỉ số lượng: gộp khách đổi customerID
+        // của bản ghi nhưng giữ nguyên số lượng vẫn phải lưu lại.
+        guard kept != records else { return }
         let encodedKept = try JSONEncoder().encode(kept)
         try runLocked(
             "UPDATE safety_state SET value=? WHERE key=?",
@@ -523,6 +525,334 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    // MARK: - CRM: đơn hàng, lịch hẹn, sản phẩm, gộp khách
+
+    /// Lưu đơn vào bảng `orders` (cột truy vấn + payload JSON đầy đủ).
+    /// Khách không còn tồn tại thì không tạo đơn mồ côi.
+    @discardableResult
+    public func upsertOrder(_ order: SGOrder) -> Bool {
+        perform(false) {
+            try transactionLockedResult {
+                let owners = try payloadsLocked(
+                    "SELECT payload FROM customers WHERE id=?",
+                    [.text(order.customerID.uuidString)])
+                guard !owners.isEmpty else { return false }
+                try runLocked(
+                    """
+                    INSERT INTO orders (id, customer_id, total_vnd, state, created_at, payload)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        customer_id=excluded.customer_id, total_vnd=excluded.total_vnd,
+                        state=excluded.state, created_at=excluded.created_at,
+                        payload=excluded.payload
+                    """,
+                    [.text(order.id.uuidString), .text(order.customerID.uuidString),
+                     .int(Int64(order.totalVND)), .text(order.state.rawValue),
+                     .double(order.createdAt.timeIntervalSince1970),
+                     .text(try encode(order))])
+                return true
+            }
+        }
+    }
+
+    public func order(id: UUID) -> SGOrder? {
+        perform(nil) {
+            try payloadsLocked("SELECT payload FROM orders WHERE id=?",
+                               [.text(id.uuidString)])
+                .first.flatMap { decode(SGOrder.self, $0) }
+        }
+    }
+
+    public func allOrders() -> [SGOrder] {
+        perform([]) {
+            try payloadsLocked(
+                "SELECT payload FROM orders ORDER BY created_at DESC", [])
+                .compactMap { decode(SGOrder.self, $0) }
+        }
+    }
+
+    public func orders(customerID: UUID) -> [SGOrder] {
+        perform([]) {
+            try payloadsLocked(
+                """
+                SELECT payload FROM orders WHERE customer_id=?
+                ORDER BY created_at DESC
+                """, [.text(customerID.uuidString)])
+                .compactMap { decode(SGOrder.self, $0) }
+        }
+    }
+
+    @discardableResult
+    public func deleteOrder(id: UUID) -> Bool {
+        perform(false) {
+            try runLockedReturningChanges(
+                "DELETE FROM orders WHERE id=?", [.text(id.uuidString)]) > 0
+        }
+    }
+
+    /// Lưu lịch hẹn vào bảng `appointments`. Khách không còn tồn tại
+    /// thì không tạo lịch mồ côi.
+    @discardableResult
+    public func upsertAppointment(_ appointment: SGAppointment) -> Bool {
+        perform(false) {
+            try transactionLockedResult {
+                let owners = try payloadsLocked(
+                    "SELECT payload FROM customers WHERE id=?",
+                    [.text(appointment.customerID.uuidString)])
+                guard !owners.isEmpty else { return false }
+                try runLocked(
+                    """
+                    INSERT INTO appointments (id, customer_id, title, due_at, done, payload)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        customer_id=excluded.customer_id, title=excluded.title,
+                        due_at=excluded.due_at, done=excluded.done,
+                        payload=excluded.payload
+                    """,
+                    [.text(appointment.id.uuidString),
+                     .text(appointment.customerID.uuidString),
+                     .text(appointment.title),
+                     .double(appointment.dueAt.timeIntervalSince1970),
+                     .int(appointment.isDone ? 1 : 0),
+                     .text(try encode(appointment))])
+                return true
+            }
+        }
+    }
+
+    public func appointment(id: UUID) -> SGAppointment? {
+        perform(nil) {
+            try payloadsLocked("SELECT payload FROM appointments WHERE id=?",
+                               [.text(id.uuidString)])
+                .first.flatMap { decode(SGAppointment.self, $0) }
+        }
+    }
+
+    /// Lịch chưa xong trước (gần nhất trước), lịch đã xong ở cuối.
+    public func allAppointments() -> [SGAppointment] {
+        perform([]) {
+            try payloadsLocked(
+                "SELECT payload FROM appointments ORDER BY done ASC, due_at ASC", [])
+                .compactMap { decode(SGAppointment.self, $0) }
+        }
+    }
+
+    @discardableResult
+    public func deleteAppointment(id: UUID) -> Bool {
+        perform(false) {
+            try runLockedReturningChanges(
+                "DELETE FROM appointments WHERE id=?", [.text(id.uuidString)]) > 0
+        }
+    }
+
+    /// Đồng bộ catalog sản phẩm vào bảng `products`: sản phẩm không còn
+    /// trong catalog bị xoá khỏi bảng (đơn cũ giữ tên/giá chụp trong
+    /// payload đơn nên không mất lịch sử).
+    @discardableResult
+    public func syncCatalogProducts(_ products: [SGCRMProductRecord]) -> Bool {
+        perform(false) {
+            try transactionLocked {
+                let ids = Set(products.map(\.id))
+                let existing = try rowsLocked("SELECT id FROM products", [])
+                for row in existing {
+                    guard let id = row.first.flatMap({ $0 }), !ids.contains(id)
+                    else { continue }
+                    try runLocked("DELETE FROM products WHERE id=?", [.text(id)])
+                }
+                for product in products where !product.id.isEmpty {
+                    try runLocked(
+                        """
+                        INSERT INTO products (id, name, price_vnd, stock, active)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name=excluded.name, price_vnd=excluded.price_vnd,
+                            stock=excluded.stock, active=excluded.active
+                        """,
+                        [.text(product.id), .text(product.name),
+                         .int(Int64(product.priceVND)),
+                         product.stock.map { Bind.int(Int64($0)) } ?? .null,
+                         .int(product.isActive ? 1 : 0)])
+                }
+            }
+            return true
+        }
+    }
+
+    public func catalogProducts() -> [SGCRMProductRecord] {
+        perform([]) {
+            try rowsLocked(
+                "SELECT id, name, price_vnd, stock, active FROM products ORDER BY name",
+                []).compactMap { row in
+                    guard row.count == 5, let id = row[0], let name = row[1]
+                    else { return nil }
+                    return SGCRMProductRecord(
+                        id: id, name: name,
+                        priceVND: row[2].flatMap(Int.init) ?? 0,
+                        stock: row[3].flatMap(Int.init),
+                        isActive: (row[4].flatMap(Int.init) ?? 1) != 0)
+                }
+        }
+    }
+
+    /// Gộp hồ sơ phụ vào hồ sơ chính trong một giao dịch: đơn hàng, lịch
+    /// hẹn, hội thoại, ghi chú, nhãn, đồng ý và job đang chờ đều chuyển
+    /// sang hồ sơ chính rồi mới xoá hồ sơ phụ. Đồng ý trùng khoá sau khi
+    /// gộp: thu hồi thắng đồng ý. Trả hồ sơ đã gộp, nil nếu không gộp được.
+    @discardableResult
+    public func mergeCustomers(primaryID: UUID, secondaryID: UUID) -> SGCustomer? {
+        guard primaryID != secondaryID else { return nil }
+        return perform(nil) {
+            try transactionLockedResult { () -> SGCustomer? in
+                let primaryRows = try payloadsLocked(
+                    "SELECT payload FROM customers WHERE id=?", [.text(primaryID.uuidString)])
+                let secondaryRows = try payloadsLocked(
+                    "SELECT payload FROM customers WHERE id=?", [.text(secondaryID.uuidString)])
+                guard let primary = primaryRows.first.flatMap({ decode(SGCustomer.self, $0) }),
+                      let secondary = secondaryRows.first.flatMap({ decode(SGCustomer.self, $0) })
+                else { return nil }
+                let merged = SGCustomerMerger.preview(
+                    primary: primary, secondary: secondary).merged
+                let primaryText = primaryID.uuidString
+                let secondaryText = secondaryID.uuidString
+
+                // Đơn + lịch hẹn: đổi cột và payload.
+                for row in try payloadsLocked(
+                    "SELECT payload FROM orders WHERE customer_id=?", [.text(secondaryText)]) {
+                    guard var order = decode(SGOrder.self, row) else { continue }
+                    order.customerID = primaryID
+                    try runLocked(
+                        "UPDATE orders SET customer_id=?, payload=? WHERE id=?",
+                        [.text(primaryText), .text(try encode(order)),
+                         .text(order.id.uuidString)])
+                }
+                for row in try payloadsLocked(
+                    "SELECT payload FROM appointments WHERE customer_id=?",
+                    [.text(secondaryText)]) {
+                    guard var appointment = decode(SGAppointment.self, row) else { continue }
+                    appointment.customerID = primaryID
+                    try runLocked(
+                        "UPDATE appointments SET customer_id=?, payload=? WHERE id=?",
+                        [.text(primaryText), .text(try encode(appointment)),
+                         .text(appointment.id.uuidString)])
+                }
+                // Hội thoại đã gắn khách phụ chuyển sang khách chính.
+                for row in try payloadsLocked(
+                    "SELECT payload FROM conversations WHERE customer_id=?",
+                    [.text(secondaryText)]) {
+                    guard var summary = decode(SGConversationSummary.self, row) else { continue }
+                    summary.customerID = primaryID
+                    try runLocked(
+                        """
+                        UPDATE conversations SET customer_id=?, payload=?
+                        WHERE platform=? AND local_account_id=?
+                          AND remote_conversation_id=?
+                        """,
+                        [.text(primaryText), .text(try encode(summary)),
+                         .text(summary.key.account.platform.rawValue),
+                         .text(summary.key.account.localAccountID),
+                         .text(summary.key.remoteConversationID)])
+                }
+                // Job đang chờ: metadata customerID trỏ sang hồ sơ chính để
+                // kiểm tra consent/opt-out lúc gửi dùng đúng hồ sơ gộp.
+                for row in try payloadsLocked(
+                    "SELECT payload FROM jobs WHERE payload LIKE ? ESCAPE '\\'",
+                    [.text("%\"customerID\":\"\(secondaryText)\"%")]) {
+                    guard var job = decode(SGJob.self, row),
+                          job.payload?.metadata["customerID"] == secondaryText
+                    else { continue }
+                    job.payload?.metadata["customerID"] = primaryText
+                    try runLocked(
+                        "UPDATE jobs SET payload=? WHERE id=?",
+                        [.text(try encode(job)), .text(job.id.uuidString)])
+                }
+                try runLocked(
+                    "UPDATE notes SET customer_id=? WHERE customer_id=?",
+                    [.text(primaryText), .text(secondaryText)])
+                try runLocked(
+                    """
+                    INSERT OR IGNORE INTO customer_tags (customer_id, tag_id)
+                    SELECT ?, tag_id FROM customer_tags WHERE customer_id=?
+                    """, [.text(primaryText), .text(secondaryText)])
+                try runLocked(
+                    "DELETE FROM customer_tags WHERE customer_id=?", [.text(secondaryText)])
+                try runLocked(
+                    """
+                    INSERT OR IGNORE INTO consent
+                        (customer_id, purpose, granted, updated_at)
+                    SELECT ?, purpose, granted, updated_at FROM consent
+                    WHERE customer_id=?
+                    """, [.text(primaryText), .text(secondaryText)])
+                // Thu hồi của hồ sơ phụ thắng đồng ý sẵn có của hồ sơ chính.
+                try runLocked(
+                    """
+                    UPDATE consent SET granted=0
+                    WHERE customer_id=? AND purpose IN (
+                        SELECT purpose FROM consent
+                        WHERE customer_id=? AND granted=0)
+                    """, [.text(primaryText), .text(secondaryText)])
+                try runLocked(
+                    "DELETE FROM consent WHERE customer_id=?", [.text(secondaryText)])
+                try scrubConsentRecordsLocked { records in
+                    var remapped = records.map { record -> SGConsentRecord in
+                        var record = record
+                        if record.customerID == secondaryID {
+                            record.customerID = primaryID
+                        }
+                        return record
+                    }
+                    // Trùng khoá sau gộp: bản thu hồi thắng, còn lại giữ
+                    // bản mới nhất.
+                    var byKey: [String: SGConsentRecord] = [:]
+                    for record in remapped {
+                        let key = "\(record.customerID)|\(record.purpose.rawValue)|"
+                            + "\(record.platform?.rawValue ?? "")|\(record.account?.description ?? "")"
+                        if let existing = byKey[key] {
+                            if existing.granted, !record.granted {
+                                byKey[key] = record
+                            } else if existing.granted == record.granted,
+                                      record.updatedAt > existing.updatedAt {
+                                byKey[key] = record
+                            }
+                        } else {
+                            byKey[key] = record
+                        }
+                    }
+                    remapped = Array(byKey.values)
+                    return remapped
+                }
+                // Hồ sơ chính nhận toàn bộ danh tính; xoá hồ sơ phụ sau cùng.
+                try runLocked(
+                    """
+                    UPDATE customers SET display_name=?, phone=?, stage=?,
+                        score=?, opted_out=?, next_follow_up_at=?, payload=?
+                    WHERE id=?
+                    """,
+                    [.text(merged.displayName), .textOrNull(merged.phone),
+                     .text(merged.stage.rawValue), .int(Int64(merged.score)),
+                     .int(merged.optedOut ? 1 : 0),
+                     .doubleOrNull(merged.nextFollowUpAt?.timeIntervalSince1970),
+                     .text(try encode(merged)), .text(primaryText)])
+                try runLocked(
+                    "DELETE FROM customer_identities WHERE customer_id IN (?, ?)",
+                    [.text(primaryText), .text(secondaryText)])
+                for identity in merged.identities {
+                    try runLocked(
+                        """
+                        INSERT OR REPLACE INTO customer_identities
+                            (customer_id, platform, remote_user_id, local_account_id)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        [.text(primaryText), .text(identity.platform.rawValue),
+                         .text(identity.remoteUserID),
+                         .text(identity.account.localAccountID)])
+                }
+                try runLocked(
+                    "DELETE FROM customers WHERE id=?", [.text(secondaryText)])
+                return merged
+            }
+        }
+    }
+
     // MARK: - Jobs bền vững (hàng đợi gửi)
 
     /// Lưu/cập nhật job có kiểm tra an toàn:
@@ -645,22 +975,45 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
     /// worker (kể cả hai tiến trình cùng file DB) không claim trùng.
     public func claimNextJob(account: SGAccountKey, owner: String, now: Date,
                              leaseDuration: TimeInterval) -> SGJob? {
+        claimNextJob(account: account, channels: nil, owner: owner,
+                     now: now, leaseDuration: leaseDuration)
+    }
+
+    /// Claim chỉ job thuộc `channels`: job kênh khác cùng tài khoản bị
+    /// bỏ qua nguyên trạng (không claim, không unknown), quét theo lô
+    /// trong cùng giao dịch để job kênh khác đứng đầu không chặn hàng.
+    public func claimNextJob(account: SGAccountKey, channels: Set<SGJobChannel>,
+                             owner: String, now: Date,
+                             leaseDuration: TimeInterval) -> SGJob? {
+        claimNextJob(account: account, channels: Optional(channels), owner: owner,
+                     now: now, leaseDuration: leaseDuration)
+    }
+
+    private func claimNextJob(account: SGAccountKey, channels: Set<SGJobChannel>?,
+                              owner: String, now: Date,
+                              leaseDuration: TimeInterval) -> SGJob? {
         perform(nil) {
             #if canImport(SQLite3)
             return try transactionLockedResult { () -> SGJob? in
                 // Recovery lười: lease hết hạn của nick này sang unknown
                 // trước khi claim, không để job kẹt running vĩnh viễn.
                 _ = try recoverExpiredLeasesLocked(account: account, now: now)
+                var claimed: SGJob?
+                var offset = 0
+                // Quét tối đa 20 lô x 50: đủ vượt qua job kênh khác/hỏng
+                // đứng đầu mà vẫn có trần trong một giao dịch.
+                for _ in 0..<20 where claimed == nil {
                 let rows = try rowsLocked(
                     """
                     SELECT id, payload FROM jobs
                     WHERE platform=? AND local_account_id=? AND state=? AND not_before<=?
-                    ORDER BY priority DESC, created_at ASC LIMIT 50
+                    ORDER BY priority DESC, created_at ASC LIMIT 50 OFFSET ?
                     """,
                     [.text(account.platform.rawValue), .text(account.localAccountID),
                      .text(SGJobState.queued.rawValue),
-                     .double(now.timeIntervalSince1970)])
-                var claimed: SGJob?
+                     .double(now.timeIntervalSince1970), .int(Int64(offset))])
+                if rows.isEmpty { break }
+                offset += rows.count
                 for row in rows {
                     guard row.count == 2, let jobID = row[0] else { continue }
                     guard var job = decode(SGJob.self, row[1]) else {
@@ -673,9 +1026,14 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                              .text("corrupt-payload"), .text(jobID)])
                         continue
                     }
+                    if let channels,
+                       !(job.payload.map { channels.contains($0.channel) } ?? false) {
+                        continue
+                    }
                     guard job.transition(to: .running) else { continue }
                     claimed = job
                     break
+                }
                 }
                 guard var job = claimed else { return nil }
                 job.attempts += 1
@@ -1239,7 +1597,8 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
 
     /// Schema v1 chưa có cột payload; thêm cột nếu thiếu, không phá dữ liệu cũ.
     private func ensurePayloadColumnsLocked() throws {
-        for table in ["accounts", "conversations", "customers", "jobs"] {
+        for table in ["accounts", "conversations", "customers", "jobs",
+                      "appointments", "orders"] {
             let statement = try prepareLocked("PRAGMA table_info(\(table))", [])
             var columns: Set<String> = []
             while sqlite3_step(statement) == SQLITE_ROW {
@@ -1382,6 +1741,51 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 "UPDATE jobs SET payload=? WHERE id=?",
                 [.text(try encode(job)), .text(idText)])
         }
+
+        // Lịch hẹn/đơn cũ chỉ có cột rời (schema v1): dựng payload để
+        // màn hình CRM đọc được, giữ nguyên tổng tiền/trạng thái đã ghi.
+        for row in try rowsLocked(
+            """
+            SELECT id, customer_id, title, due_at, done
+            FROM appointments WHERE payload IS NULL
+            """, []) {
+            guard row.count == 5, let idText = row[0],
+                  let id = UUID(uuidString: idText),
+                  let customerText = row[1],
+                  let customerID = UUID(uuidString: customerText) else { continue }
+            let dueAt = Date(timeIntervalSince1970: double(row[3]))
+            let appointment = SGAppointment(
+                id: id, customerID: customerID, title: row[2] ?? "",
+                dueAt: dueAt, isDone: int(row[4]) != 0,
+                createdAt: dueAt, updatedAt: dueAt)
+            try runLocked(
+                "UPDATE appointments SET payload=? WHERE id=?",
+                [.text(try encode(appointment)), .text(idText)])
+        }
+
+        for row in try rowsLocked(
+            """
+            SELECT id, customer_id, total_vnd, state, created_at
+            FROM orders WHERE payload IS NULL
+            """, []) {
+            guard row.count == 5, let idText = row[0],
+                  let id = UUID(uuidString: idText),
+                  let customerText = row[1],
+                  let customerID = UUID(uuidString: customerText) else { continue }
+            let total = max(0, int(row[2]))
+            let createdAt = Date(timeIntervalSince1970: double(row[4]))
+            let order = SGOrder(
+                id: id, customerID: customerID,
+                items: total > 0
+                    ? [SGOrderItem(productID: "", name: "Đơn hàng",
+                                   unitPriceVND: total, quantity: 1)]
+                    : [],
+                state: SGOrderState(rawValue: row[3] ?? "") ?? .draft,
+                createdAt: createdAt, updatedAt: createdAt)
+            try runLocked(
+                "UPDATE orders SET payload=? WHERE id=?",
+                [.text(try encode(order)), .text(idText)])
+        }
     }
 
     /// DB dev tạo trước khi safety_state có created_at/expires_at:
@@ -1423,6 +1827,12 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         throw SGBusinessStorageError.sqliteUnavailable
     }
     private func transactionLocked(_ body: () throws -> Void) throws {
+        throw SGBusinessStorageError.sqliteUnavailable
+    }
+    private func transactionLockedResult<T>(_ body: () throws -> T) throws -> T {
+        throw SGBusinessStorageError.sqliteUnavailable
+    }
+    private func runLockedReturningChanges(_ sql: String, _ binds: [Bind]) throws -> Int {
         throw SGBusinessStorageError.sqliteUnavailable
     }
     #endif

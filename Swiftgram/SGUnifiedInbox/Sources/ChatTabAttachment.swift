@@ -139,6 +139,25 @@ public struct SGChatTabAttachment: Sendable {
         return state
     }
 
+    /// Trang hội thoại của bộ lọc/tìm kiếm hiện tại để lớp vỏ render
+    /// danh sách chung. Chỉ gọi khi `state.content == .unifiedSummary`;
+    /// nội dung native dùng danh sách gốc của ChatListController.
+    public func page(offset: Int = 0, limit: Int = 50) -> SGInboxPage {
+        container.page(offset: offset, limit: limit)
+    }
+
+    /// Route mở chat cho một dòng vừa chạm, kiểm tra lại theo store
+    /// hiện tại: dòng cũ còn trên màn hình sau khi đổi/đăng xuất nick
+    /// hoặc hội thoại đã bị xoá thì trả nil thay vì mở nhầm tài khoản.
+    /// Route lấy từ bản tóm tắt mới nhất trong store, không tin bản
+    /// sao giao diện đang giữ.
+    public func route(for summary: SGConversationSummary) -> SGUnifiedInboxRoute? {
+        guard let current = container.store.item(for: summary.key) else {
+            return nil
+        }
+        return SGUnifiedInboxContainer.route(for: current)
+    }
+
     /// Đăng xuất một nick Telegram: xoá tóm tắt của đúng nick đó.
     @discardableResult
     public mutating func telegramAccountLoggedOut(accountID: String) -> SGChatTabAttachmentState {

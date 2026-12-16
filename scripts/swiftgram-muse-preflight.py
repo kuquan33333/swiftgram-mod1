@@ -37,7 +37,7 @@ SYSTEM_MODULES = {
     "XCTest", "SQLite3", "Security", "CFNetwork", "MessageUI", "WebKit",
     "Combine", "AVFoundation", "Photos", "PhotosUI", "UserNotifications",
     "CryptoKit", "Network", "Darwin", "Dispatch", "Observation", "os",
-    "CoreGraphics", "CoreLocation", "MapKit", "StoreKit", "AuthenticationServices",
+    "CoreGraphics", "CoreImage", "CoreLocation", "MapKit", "StoreKit", "AuthenticationServices",
     "UniformTypeIdentifiers", "QuickLook", "SafariServices", "Intents",
     "WidgetKit", "ActivityKit", "SwiftData", "CoreData", "BackgroundTasks",
 }

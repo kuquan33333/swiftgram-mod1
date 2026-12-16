@@ -34,6 +34,14 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
     private var qrScanned = false
     private var listener: SGZaloWebListener?
 
+    // Cầu nối nội bộ cho ZaloGroupTransport (cùng module): dùng chung
+    // secretKey/crypto và đường perform qua cổng proxy + cookie jar.
+    var groupCrypto: any SGZaloCrypto { crypto }
+    var groupSecretKey: String? { withLock { secretKey } }
+    func groupPerform(_ request: URLRequest) async throws -> SGZaloHTTPResponse {
+        try await perform(request)
+    }
+
     private struct SessionMetadata: Codable {
         var imei: String
         var userAgent: String

@@ -34,16 +34,22 @@ public struct SGOrderItem: Codable, Sendable, Equatable {
     }
 }
 
-public struct SGOrder: Codable, Sendable, Equatable {
+public struct SGOrder: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
-    public let customerID: UUID
+    /// Biến đổi được để gộp khách chuyển đơn sang hồ sơ chính.
+    public var customerID: UUID
     public var items: [SGOrderItem]
     public var shippingVND: Int
     public var discountVND: Int
     public var state: SGOrderState
     public var createdAt: Date
+    public var updatedAt: Date
+    /// Đã trừ tồn kho cho đơn này chưa: chống trừ/hoàn kho hai lần khi
+    /// sửa trạng thái qua lại hoặc lưu lại cùng một đơn.
+    public var stockApplied: Bool
+    public var note: String
 
-    public init(id: UUID = UUID(), customerID: UUID, items: [SGOrderItem], shippingVND: Int = 0, discountVND: Int = 0, state: SGOrderState = .draft, createdAt: Date) {
+    public init(id: UUID = UUID(), customerID: UUID, items: [SGOrderItem], shippingVND: Int = 0, discountVND: Int = 0, state: SGOrderState = .draft, createdAt: Date, updatedAt: Date? = nil, stockApplied: Bool = false, note: String = "") {
         self.id = id
         self.customerID = customerID
         self.items = items
@@ -51,10 +57,14 @@ public struct SGOrder: Codable, Sendable, Equatable {
         self.discountVND = max(0, discountVND)
         self.state = state
         self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
+        self.stockApplied = stockApplied
+        self.note = note
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, customerID, items, shippingVND, discountVND, state, createdAt
+        case updatedAt, stockApplied, note
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +76,9 @@ public struct SGOrder: Codable, Sendable, Equatable {
         discountVND = max(0, try c.decodeIfPresent(Int.self, forKey: .discountVND) ?? 0)
         state = try c.decodeIfPresent(SGOrderState.self, forKey: .state) ?? .draft
         createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        stockApplied = try c.decodeIfPresent(Bool.self, forKey: .stockApplied) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 
     public var totalVND: Int {

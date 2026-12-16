@@ -37,6 +37,38 @@ public final class SGBusinessApp: @unchecked Sendable {
         }
     }
     let zaloRuntime = SGZaloRuntime()
+    /// Sender Telegram engine gốc do TelegramUI đăng ký + drainer dùng
+    /// chung một instance (cờ in-flight theo nick chỉ có nghĩa khi
+    /// mọi lượt drain đi qua cùng drainer).
+    final class SGTelegramRuntime: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sender: (any SGTelegramMessageSender)?
+        private var _drainer: SGTelegramJobDrainer?
+        var sender: (any SGTelegramMessageSender)? {
+            lock.lock(); defer { lock.unlock() }
+            return _sender
+        }
+        func setSender(_ sender: (any SGTelegramMessageSender)?) {
+            lock.lock(); defer { lock.unlock() }
+            _sender = sender
+        }
+        func drainer(
+            jobStore: any SGJobStore,
+            gate: @escaping @Sendable (SGAccountKey) -> Bool
+        ) -> SGTelegramJobDrainer {
+            lock.lock(); defer { lock.unlock() }
+            if let _drainer { return _drainer }
+            let created = SGTelegramJobDrainer(jobStore: jobStore, gate: gate)
+            _drainer = created
+            return created
+        }
+    }
+    let telegramRuntime = SGTelegramRuntime()
+    /// Adapter hộp thư chung tab Chat dùng chung một chủ sở hữu: mọi
+    /// thay đổi tóm tắt (Telegram/Zalo/Facebook) đi qua đây dưới
+    /// `inboxLock`, lớp vỏ TelegramUI chỉ đọc state/page/route qua
+    /// API trong ChatTabWiring.swift.
+    var chatTabAttachment = SGChatTabAttachment()
     /// Proxy profiles/assignments/health/pin IP thoát persist trong SQLite,
     /// restart không mất gắn proxy của nick (mất gắn = nguy cơ chạy IP thật).
     public let proxyManager: SGProxyManager
@@ -58,9 +90,30 @@ public final class SGBusinessApp: @unchecked Sendable {
     /// trực tiếp trong async context là warning (thành lỗi với
     /// -warnings-as-errors), nên mọi đường async đi qua helper này.
     func applyInboxUpsert(_ summary: SGConversationSummary) {
+        applyInboxChanges([.upsert(summary)])
+    }
+
+    /// Một đường duy nhất cập nhật hộp thư chung: store gương
+    /// `inboxStore` và adapter tab Chat không bao giờ lệch nhau, kể cả
+    /// khi hội thoại bị xoá/lưu trữ (trước đây không có đường remove
+    /// nên tóm tắt cũ sống mãi trong hộp thư).
+    func applyInboxChanges(_ changes: [SGInboxChange]) {
+        guard !changes.isEmpty else { return }
         inboxLock.lock()
         defer { inboxLock.unlock() }
-        inboxStore.apply([.upsert(summary)])
+        inboxStore.apply(changes)
+        chatTabAttachment.apply(changes)
+        chatTabAttachment.setHasExternalAccounts(hasExternalBusinessAccountsLocked())
+    }
+
+    /// Đã kết nối nick ngoài Telegram chưa, theo sổ tài khoản (không
+    /// suy từ hội thoại): nick đã đăng xuất không tính, nick cần đăng
+    /// nhập lại/proxy lỗi vẫn tính để lọc Zalo/Facebook hiện gợi ý xử lý
+    /// thay vì âm thầm quay về danh sách Telegram.
+    func hasExternalBusinessAccountsLocked() -> Bool {
+        coordinator.store.allAccounts().contains {
+            $0.key.platform != .telegram && $0.state != .loggedOut
+        }
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -89,6 +142,10 @@ public final class SGBusinessApp: @unchecked Sendable {
         engine.rules = loadRules()
         coordinator.automation = engine
         automationExecutor = makeAutomationExecutor()
+        // Nạp tóm tắt hội thoại đã lưu bền vững vào hộp thư chung ngay
+        // lúc khởi động: mở app lại không thấy hộp thư rỗng chờ listener.
+        applyInboxChanges(
+            coordinator.store.conversations(platform: nil).map(SGInboxChange.upsert))
         restoreZaloListeners()
     }
 
@@ -191,6 +248,9 @@ public final class SGBusinessApp: @unchecked Sendable {
     }
 
     public func homeData() -> SGBusinessHomeData {
+        // Lịch hẹn còn hạn luôn có nhắc trên máy, kể cả khi quyền thông
+        // báo được cấp sau lúc tạo lịch. Cùng mã nhắc nên không trùng.
+        rescheduleAppointmentReminders()
         let aiConfig = loadAIConfig()
         return SGBusinessHomeData(
             flags: coordinator.flags,
@@ -205,9 +265,14 @@ public final class SGBusinessApp: @unchecked Sendable {
                 isConnected: aiConfig != nil
             ),
             aiConfig: aiConfig,
+            revenueTodayVND: revenueTodayVND(),
             fanpageConnection: fanpageConnectionSummary(),
             jobIssues: sqliteStore.jobs(account: nil, state: .unknown) + sqliteStore.jobs(account: nil, state: .deadLetter),
-            consentRecords: loadConsentRecords()
+            consentRecords: loadConsentRecords(),
+            orders: sqliteStore.allOrders(),
+            appointments: sqliteStore.allAppointments(),
+            catalog: loadShopCatalog(),
+            bankAccount: loadBankAccountConfig()
         )
     }
 
@@ -499,6 +564,12 @@ public final class SGBusinessApp: @unchecked Sendable {
         }
         var campaign = SGCampaign(name: name, template: template, account: account.key)
         let enqueued = planAndEnqueue(campaign: campaign)
+        // Campaign Telegram trước đây xếp job rồi không ai drain: job
+        // nằm queued vĩnh viễn. Drain ngay (job giãn cách tương lai
+        // vẫn chờ tới giờ hẹn ở lượt drain sau/đăng ký sender).
+        if account.key.platform == .telegram {
+            drainTelegramJobs(account: account.key)
+        }
         campaign.paused = enqueued == 0
         saveCampaign(campaign)
         return SGCampaignSummary(
@@ -551,6 +622,9 @@ public final class SGBusinessApp: @unchecked Sendable {
                 spacingSeconds: campaign.spacingSeconds,
                 now: Date())
             _ = planAndEnqueue(campaign: campaign)
+            if campaign.account.platform == .telegram {
+                drainTelegramJobs(account: campaign.account)
+            }
         } else {
             campaign.paused = true
             saveCampaign(campaign)
@@ -819,6 +893,33 @@ public final class SGBusinessApp: @unchecked Sendable {
                     self.sqliteStore.deleteJob(id: job.id)
                 }
                 return nil
+            },
+            onSaveOrder: { [weak self] order in
+                self?.saveOrder(order) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onDeleteOrder: { [weak self] id in
+                self?.deleteOrder(id: id) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onSaveAppointment: { [weak self] appointment in
+                guard let self else { return .failure("Ứng dụng chưa sẵn sàng.") }
+                return await self.saveAppointment(appointment)
+            },
+            onDeleteAppointment: { [weak self] id in
+                self?.deleteAppointment(id: id) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onSaveCatalog: { [weak self] catalog in
+                self?.saveCatalog(catalog) ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onSaveBankAccount: { [weak self] config in
+                self?.saveBankAccountConfig(config) ?? "Ứng dụng chưa sẵn sàng."
+            },
+            onMergeCustomers: { [weak self] primaryID, secondaryID in
+                self?.mergeCustomers(primaryID: primaryID, secondaryID: secondaryID)
+                    ?? .failure("Ứng dụng chưa sẵn sàng.")
+            },
+            onImportCustomers: { [weak self] parsed in
+                self?.importCustomers(parsed)
+                    ?? SGCRMImportSummary(errors: ["Ứng dụng chưa sẵn sàng."])
             }
         )
     }

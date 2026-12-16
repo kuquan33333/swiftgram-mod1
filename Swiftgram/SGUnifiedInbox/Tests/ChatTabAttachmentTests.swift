@@ -109,6 +109,18 @@ final class ChatTabAttachmentTests: XCTestCase {
         // Chưa nối badge gốc: badge = tổng store còn lại (1 Telegram + 3 Zalo).
         XCTAssertEqual(state.tabBadgeValue, "4")
 
+        // Route lấy từ store hiện tại: dòng của nick cũ đã bị xoá thì
+        // không mở được nữa, dòng còn lại mở đúng nick/nền tảng.
+        XCTAssertNil(adapter.route(for: summary(
+            platform: .telegram, accountID: "acc-1", conversationID: "1")))
+        XCTAssertEqual(
+            adapter.route(for: summary(
+                platform: .zalo, accountID: "shop", conversationID: "z1")),
+            .zalo(SGConversationKey(
+                account: SGAccountKey(platform: .zalo, localAccountID: "shop"),
+                remoteConversationID: "z1")))
+        XCTAssertEqual(adapter.page().totalCount, 2)
+
         let loggedOut = adapter.telegramAccountLoggedOut(accountID: "acc-2")
         XCTAssertEqual(adapter.container.store.count, 1)
         XCTAssertEqual(loggedOut.tabBadgeValue, "3")

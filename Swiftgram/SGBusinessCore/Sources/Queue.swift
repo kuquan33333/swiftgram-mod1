@@ -269,9 +269,10 @@ public struct SGJobQueue: Sendable {
     /// gắn lease. Hai worker cùng claim chỉ một được job.
     public mutating func claimNext(
         account: SGAccountKey, owner: String, now: Date,
-        leaseDuration: TimeInterval = 120
+        leaseDuration: TimeInterval = 120,
+        channels: Set<SGJobChannel>? = nil
     ) -> SGJob? {
-        guard let candidate = nextReady(account: account, now: now),
+        guard let candidate = nextReady(account: account, now: now, channels: channels),
               let index = jobs.firstIndex(where: { $0.id == candidate.id })
         else { return nil }
         var job = jobs[index]
@@ -302,9 +303,17 @@ public struct SGJobQueue: Sendable {
         return recovered
     }
 
-    public func nextReady(account: SGAccountKey, now: Date) -> SGJob? {
+    public func nextReady(
+        account: SGAccountKey, now: Date, channels: Set<SGJobChannel>? = nil
+    ) -> SGJob? {
         jobs
-            .filter { $0.account == account && $0.state == .queued && $0.notBefore <= now }
+            .filter {
+                $0.account == account && $0.state == .queued && $0.notBefore <= now
+                    // Lọc kênh ngay lúc claim: worker Zalo/Facebook/Telegram
+                    // không được claim (rồi đánh unknown) job của kênh khác
+                    // chỉ vì cùng một tài khoản.
+                    && (channels == nil || $0.payload.map { channels!.contains($0.channel) } == true)
+            }
             .sorted {
                 if $0.priority != $1.priority { return $0.priority > $1.priority }
                 return $0.createdAt < $1.createdAt
@@ -353,6 +362,11 @@ public protocol SGJobStore: AnyObject, Sendable {
     /// attempts + 1, gắn lease. Nil nếu không có job sẵn sàng.
     func claimNextJob(account: SGAccountKey, owner: String, now: Date,
                       leaseDuration: TimeInterval) -> SGJob?
+    /// Claim nguyên tử chỉ job thuộc `channels`. Bắt buộc implement thật
+    /// (không có bản mặc định không nguyên tử): mỗi kênh gửi chỉ được
+    /// chạm job của mình.
+    func claimNextJob(account: SGAccountKey, channels: Set<SGJobChannel>,
+                      owner: String, now: Date, leaseDuration: TimeInterval) -> SGJob?
     /// Ghi kết quả/cập nhật job đã claim (succeeded/failed/unknown/
     /// queued retry/deadLetter...).
     func updateJob(_ job: SGJob)
@@ -364,6 +378,12 @@ public extension SGJobStore {
     func claimNextJob(account: SGAccountKey, owner: String, now: Date = Date(),
                       leaseDuration: TimeInterval = 120) -> SGJob? {
         claimNextJob(account: account, owner: owner, now: now, leaseDuration: leaseDuration)
+    }
+    func claimNextJob(account: SGAccountKey, channels: Set<SGJobChannel>,
+                      owner: String, now: Date = Date(),
+                      leaseDuration: TimeInterval = 120) -> SGJob? {
+        claimNextJob(account: account, channels: channels, owner: owner,
+                     now: now, leaseDuration: leaseDuration)
     }
 }
 
@@ -415,6 +435,13 @@ public final class SGInMemoryJobStore: SGJobStore, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return queue.claimNext(account: account, owner: owner, now: now,
                                leaseDuration: leaseDuration)
+    }
+    public func claimNextJob(account: SGAccountKey, channels: Set<SGJobChannel>,
+                             owner: String, now: Date,
+                             leaseDuration: TimeInterval) -> SGJob? {
+        lock.lock(); defer { lock.unlock() }
+        return queue.claimNext(account: account, owner: owner, now: now,
+                               leaseDuration: leaseDuration, channels: channels)
     }
     public func updateJob(_ job: SGJob) {
         lock.lock(); defer { lock.unlock() }

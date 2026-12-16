@@ -434,7 +434,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
         if let safetyStore {
             // Chỉ chiếm suất khi thật sự có job tới hạn, tránh phí trần.
             let hasReadyJob = jobStore.jobs(account: accountKey, state: .queued)
-                .contains { $0.notBefore <= now }
+                .contains { $0.notBefore <= now && $0.payload?.channel == .zaloText }
             guard hasReadyJob else {
                 if circuitCleared { persistSafetyState(now: now) }
                 return nil
@@ -451,7 +451,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
         // Claim nguyên tử từ job store: hai worker/client cùng nick
         // không gửi trùng một job.
         guard var claimedJob = jobStore.claimNextJob(
-            account: accountKey, owner: workerID, now: now) else { return nil }
+            account: accountKey, channels: [.zaloText],
+            owner: workerID, now: now) else { return nil }
         guard let payload = claimedJob.payload, let text = payload.text,
               payload.channel == .zaloText,
               !payload.recipientID.isEmpty,

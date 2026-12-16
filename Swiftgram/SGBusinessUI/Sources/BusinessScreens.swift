@@ -164,6 +164,10 @@ public struct SGBusinessHomeData: Sendable {
     public var fanpageConnection: SGFanpageConnectionSummary
     public var jobIssues: [SGJob]
     public var consentRecords: [SGConsentRecord]
+    public var orders: [SGOrder]
+    public var appointments: [SGAppointment]
+    public var catalog: SGShopCatalog
+    public var bankAccount: SGBankAccountConfig
 
     public init(
         flags: SGFeatureFlags = SGFeatureFlags(),
@@ -178,7 +182,11 @@ public struct SGBusinessHomeData: Sendable {
         revenueTodayVND: Int = 0,
         fanpageConnection: SGFanpageConnectionSummary = SGFanpageConnectionSummary(),
         jobIssues: [SGJob] = [],
-        consentRecords: [SGConsentRecord] = []
+        consentRecords: [SGConsentRecord] = [],
+        orders: [SGOrder] = [],
+        appointments: [SGAppointment] = [],
+        catalog: SGShopCatalog = SGShopCatalog(),
+        bankAccount: SGBankAccountConfig = SGBankAccountConfig()
     ) {
         self.flags = flags
         self.accounts = accounts
@@ -193,13 +201,29 @@ public struct SGBusinessHomeData: Sendable {
         self.fanpageConnection = fanpageConnection
         self.jobIssues = jobIssues
         self.consentRecords = consentRecords
+        self.orders = orders
+        self.appointments = appointments
+        self.catalog = catalog
+        self.bankAccount = bankAccount
     }
 
     public var followUpCount: Int {
-        customers.filter { customer in
-            guard let due = customer.nextFollowUpAt else { return false }
-            return due <= Date() && !customer.optedOut
-        }.count
+        let now = Date()
+        let endOfToday = Calendar.current.date(
+            byAdding: .day, value: 1,
+            to: Calendar.current.startOfDay(for: now)) ?? now
+        var customerIDs = Set(customers.compactMap { customer -> UUID? in
+            guard let due = customer.nextFollowUpAt, due <= now,
+                  !customer.optedOut else { return nil }
+            return customer.id
+        })
+        // Lịch hẹn quá hạn/trong hôm nay cũng là việc cần chăm, tính theo
+        // khách để một khách nhiều lịch không làm badge phình.
+        for appointment in appointments
+        where !appointment.isDone && appointment.dueAt < endOfToday {
+            customerIDs.insert(appointment.customerID)
+        }
+        return customerIDs.count
     }
 
     public var failedProxyCount: Int { proxies.filter { !$0.isHealthy }.count }
@@ -240,6 +264,14 @@ public struct SGBusinessUIActions {
     public var onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
     public var onLogoutZalo: ((SGAccountKey) -> String?)?
     public var onDeleteZaloAccount: ((SGAccountKey) -> String?)?
+    public var onSaveOrder: ((SGOrder) -> SGCRMActionResult)?
+    public var onDeleteOrder: ((UUID) -> SGCRMActionResult)?
+    public var onSaveAppointment: ((SGAppointment) async -> SGCRMActionResult)?
+    public var onDeleteAppointment: ((UUID) -> SGCRMActionResult)?
+    public var onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)?
+    public var onSaveBankAccount: ((SGBankAccountConfig) -> String?)?
+    public var onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)?
+    public var onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)?
 
     public init(
         onRefreshData: (() async -> SGBusinessHomeData?)? = nil,
@@ -268,7 +300,15 @@ public struct SGBusinessUIActions {
         onRestartZaloQR: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))? = nil,
         onLogoutZalo: ((SGAccountKey) -> String?)? = nil,
         onDeleteZaloAccount: ((SGAccountKey) -> String?)? = nil,
-        onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil
+        onResolveJobIssue: ((UUID, SGJobManualResolution) -> String?)? = nil,
+        onSaveOrder: ((SGOrder) -> SGCRMActionResult)? = nil,
+        onDeleteOrder: ((UUID) -> SGCRMActionResult)? = nil,
+        onSaveAppointment: ((SGAppointment) async -> SGCRMActionResult)? = nil,
+        onDeleteAppointment: ((UUID) -> SGCRMActionResult)? = nil,
+        onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)? = nil,
+        onSaveBankAccount: ((SGBankAccountConfig) -> String?)? = nil,
+        onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)? = nil,
+        onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)? = nil
     ) {
         self.onRefreshData = onRefreshData
         self.onFlagsChanged = onFlagsChanged
@@ -297,6 +337,14 @@ public struct SGBusinessUIActions {
         self.onRestartZaloQR = onRestartZaloQR
         self.onLogoutZalo = onLogoutZalo
         self.onDeleteZaloAccount = onDeleteZaloAccount
+        self.onSaveOrder = onSaveOrder
+        self.onDeleteOrder = onDeleteOrder
+        self.onSaveAppointment = onSaveAppointment
+        self.onDeleteAppointment = onDeleteAppointment
+        self.onSaveCatalog = onSaveCatalog
+        self.onSaveBankAccount = onSaveBankAccount
+        self.onMergeCustomers = onMergeCustomers
+        self.onImportCustomers = onImportCustomers
     }
 }
 
@@ -367,7 +415,7 @@ public struct SGBusinessSuiteHomeView: View {
             }
             Section("Business Suite") {
                 NavigationLink {
-                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged)
+                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.2.fill",
@@ -503,8 +551,13 @@ public struct SGCRMView: View {
     public let revenueTodayVND: Int
     public let accounts: [SGBusinessAccount]
     @State private var consentRecords: [SGConsentRecord]
+    @State private var orders: [SGOrder]
+    @State private var appointments: [SGAppointment]
+    @State private var catalog: SGShopCatalog
+    @State private var bankAccount: SGBankAccountConfig
     public var onUpsertCustomer: ((SGCustomer) -> Void)?
     public var onConsentChanged: ((SGConsentRecord) -> String?)?
+    public var actions: SGBusinessUIActions
     @State private var searchText = ""
     @State private var editingCustomer: SGCustomerEditItem?
     @State private var showingAdd = false
@@ -513,15 +566,24 @@ public struct SGCRMView: View {
     public init(
         customers: [SGCustomer], revenueTodayVND: Int = 0,
         accounts: [SGBusinessAccount] = [], consentRecords: [SGConsentRecord] = [],
+        orders: [SGOrder] = [], appointments: [SGAppointment] = [],
+        catalog: SGShopCatalog = SGShopCatalog(),
+        bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
         onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
-        onConsentChanged: ((SGConsentRecord) -> String?)? = nil
+        onConsentChanged: ((SGConsentRecord) -> String?)? = nil,
+        actions: SGBusinessUIActions = SGBusinessUIActions()
     ) {
         _customers = State(initialValue: customers)
         self.revenueTodayVND = revenueTodayVND
         self.accounts = accounts
         _consentRecords = State(initialValue: consentRecords)
+        _orders = State(initialValue: orders)
+        _appointments = State(initialValue: appointments)
+        _catalog = State(initialValue: catalog)
+        _bankAccount = State(initialValue: bankAccount)
         self.onUpsertCustomer = onUpsertCustomer
         self.onConsentChanged = onConsentChanged
+        self.actions = actions
     }
 
     private var filtered: [SGCustomer] {
@@ -549,6 +611,50 @@ public struct SGCRMView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
             }
+            Section("Bán hàng & chăm sóc") {
+                NavigationLink {
+                    SGOrdersView(
+                        orders: $orders, customers: customers, catalog: $catalog,
+                        bankAccount: $bankAccount,
+                        onSaveOrder: actions.onSaveOrder,
+                        onDeleteOrder: actions.onDeleteOrder,
+                        onSaveBankAccount: actions.onSaveBankAccount)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "cart.fill", color: .orange, title: "Đơn hàng & VietQR",
+                        value: openOrderCount > 0 ? "\(openOrderCount) đơn đang xử lý" : nil)
+                }
+                NavigationLink {
+                    SGAppointmentsView(
+                        appointments: $appointments, customers: customers,
+                        onSaveAppointment: actions.onSaveAppointment,
+                        onDeleteAppointment: actions.onDeleteAppointment)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "calendar.badge.clock", color: .teal,
+                        title: "Lịch hẹn & nhắc việc",
+                        value: dueAppointmentCount > 0 ? "\(dueAppointmentCount) việc tới hạn" : nil)
+                }
+                NavigationLink {
+                    SGCatalogView(catalog: $catalog, onSaveCatalog: actions.onSaveCatalog)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "tag.fill", color: .purple,
+                        title: "Sản phẩm & kiến thức AI",
+                        value: catalog.products.isEmpty ? "Chưa có sản phẩm" : "\(catalog.products.count) sản phẩm")
+                }
+                NavigationLink {
+                    SGCustomerToolsView(
+                        customers: $customers, orders: $orders,
+                        appointments: $appointments,
+                        onMergeCustomers: actions.onMergeCustomers,
+                        onImportCustomers: actions.onImportCustomers)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "person.2.badge.gearshape.fill", color: .blue,
+                        title: "Gộp & nhập khách", value: nil)
+                }
+            }
             Section("Khách hàng") {
                 if customers.isEmpty {
                     SGEmptyState(systemImage: "person.2", title: "Chưa có khách hàng", message: "Bấm dấu + để thêm khách đầu tiên.")
@@ -564,7 +670,8 @@ public struct SGCRMView: View {
                 }
             }
             Section("Hôm nay") {
-                SGValueRow(title: "Doanh thu", value: SGMoneyFormat.vnd(revenueTodayVND))
+                SGValueRow(title: "Doanh thu", value: SGMoneyFormat.vnd(currentRevenueTodayVND))
+                SGValueRow(title: "Đơn chờ thanh toán", value: "\(orders.filter { $0.state == .awaitingPayment }.count)")
                 SGValueRow(title: "Khách VIP", value: "\(count(.vip))")
             }
         }
@@ -588,6 +695,25 @@ public struct SGCRMView: View {
                 save(customer, consents: consents)
             }
         }
+    }
+
+    private var openOrderCount: Int { orders.filter { $0.state.isOpen }.count }
+
+    private var dueAppointmentCount: Int {
+        let endOfToday = Calendar.current.date(
+            byAdding: .day, value: 1,
+            to: Calendar.current.startOfDay(for: Date())) ?? Date()
+        return appointments.filter { !$0.isDone && $0.dueAt < endOfToday }.count
+    }
+
+    private var currentRevenueTodayVND: Int {
+        guard !orders.isEmpty else { return revenueTodayVND }
+        return orders
+            .filter {
+                $0.state.countsAsRevenue
+                    && Calendar.current.isDateInToday($0.updatedAt)
+            }
+            .reduce(0) { $0 + $1.totalVND }
     }
 
     /// Trả về lỗi để form giữ nguyên dữ liệu đang nhập thay vì đóng sheet

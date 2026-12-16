@@ -1,6 +1,6 @@
 # Swiftgram Muse — Kế hoạch xây dựng
 
-Tài liệu này là kế hoạch chi tiết để tích hợp **Zalo Web + Facebook + CRM + tự động hoá AI + proxy đa tài khoản** vào Swiftgram, giữ nguyên trải nghiệm Swiftgram hiện tại. Lượt này chỉ lập kế hoạch và tài liệu, **chưa code**.
+Tài liệu này là kế hoạch chi tiết để tích hợp **Zalo Web + Facebook + CRM + tự động hoá AI + proxy đa tài khoản** vào Swiftgram, giữ nguyên trải nghiệm Swiftgram hiện tại. Kế hoạch gốc lập trước khi code; code staging đã triển khai theo các phase, trạng thái thật xem `08-status.md` và bảng còn thiếu ở `18-group-transport-and-gap-table.md`. Chưa gọi là hoàn thiện trước build Codemagic xanh + nghiệm thu iPhone.
 
 ## Thông tin nhánh
 
@@ -24,8 +24,8 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 
 ## Nguyên tắc không đổi
 
-- Giữ nguyên thanh tab: **Danh bạ · Cuộc gọi · Chat · Cài đặt** và nút tìm kiếm nổi.
-- Tab **Chat** là hộp thư chung. Không tạo tab CRM riêng ở thanh dưới.
+- Giữ nguyên thanh tab mặc định: **Danh bạ · Cuộc gọi · Chat · Cài đặt** và nút tìm kiếm nổi. Tab CRM ở thanh dưới chỉ là tuỳ chọn mặc định tắt (doc 15).
+- Tab **Chat** là hộp thư chung.
 - Tab **Cài đặt** thêm nhóm **Business Suite** dưới Swiftgram Pro/Swiftgram.
 - Không nhét hội thoại Zalo/Facebook giả vào cơ sở dữ liệu chat Telegram.
 - Không thêm thư viện nặng nếu hệ thống iOS đã có sẵn khả năng tương đương.
@@ -48,8 +48,12 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 11. [Tích hợp tab Chat](11-chat-tab-integration.md)
 12. [Transport Zalo Web](12-zalo-web-transport.md)
 13. [Điểm gắn Cài đặt/Chat](13-settings-chat-attachment.md)
-14. [Checklist pháp lý trước thương mại](14-legal-commercial-checklist.md)
-15. [Audit điểm gắn hộp thư chung tab Chat](16-chat-tab-attachment-audit.md)
+14. [Automation Executor](14-automation-executor.md)
+14. [Checklist pháp lý trước thương mại](14-legal-commercial-checklist.md) (trùng số 14 với file trên, giữ nguyên tên file)
+15. [Tab CRM tuỳ chọn ở thanh dưới](15-crm-bottom-tab.md)
+16. [Audit điểm gắn hộp thư chung tab Chat](16-chat-tab-attachment-audit.md)
+17. [Telegram sender + tab Chat](17-telegram-sender-and-chat-tab.md)
+18. [Transport Nhóm + audit docs + bảng còn thiếu theo phase](18-group-transport-and-gap-table.md)
 
 ## Ảnh demo giao diện
 

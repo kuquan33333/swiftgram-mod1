@@ -6,18 +6,33 @@ import SGAIEngine
 /// webhook; executor không tự suy diễn comment thành tin thường hay ngược lại.
 public enum SGAutomationRoute: Equatable, Sendable {
     case zalo(isGroup: Bool)
+    /// Telegram qua engine gốc: job bền vững kênh `telegramMessage`,
+    /// tầng TelegramUI đăng ký sender gọi `enqueueMessages` (xem
+    /// `SGTelegramMessageSender`). Chưa đăng ký sender thì job nằm
+    /// queued chờ, không gửi nhầm kênh và không báo đã gửi.
+    case telegram(isGroup: Bool)
     case facebookMessage
     case facebookPrivateReply(commentID: String)
-    /// Kênh chưa có sender automation (Telegram/personal): fail-closed,
+    /// Kênh chưa có sender automation (Facebook cá nhân): fail-closed,
     /// executor tạo việc handoff thay vì gửi nhầm kênh.
     case unsupported
 
     public var channel: SGJobChannel {
         switch self {
         case .zalo: return .zaloText
+        case .telegram: return .telegramMessage
         case .facebookMessage: return .facebookMessage
         case .facebookPrivateReply: return .facebookPrivateReply
         case .unsupported: return .generic
+        }
+    }
+
+    /// AI không tự trả lời trong nhóm ở mọi nền tảng (spam/lộ ngữ cảnh);
+    /// keyword rule vẫn chạy với cooldown/chống lặp/trần theo hội thoại.
+    public var isGroupConversation: Bool {
+        switch self {
+        case .zalo(let isGroup), .telegram(let isGroup): return isGroup
+        case .facebookMessage, .facebookPrivateReply, .unsupported: return false
         }
     }
 }
@@ -373,7 +388,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
 
         // AI không tự trả lời trong nhóm (dễ spam/lộ ngữ cảnh khách khác);
         // keyword rule vẫn chạy với cooldown/chống lặp/trần theo hội thoại.
-        if case .aiReply = decision, case .zalo(let isGroup) = route, isGroup {
+        if case .aiReply = decision, route.isGroupConversation {
             return await createHandoff(
                 event: event, summary: summary, customer: customer,
                 decision: decision, reason: "group-ai-disabled", draft: "", now: now)
@@ -458,7 +473,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
             switch route {
             case .facebookPrivateReply(let commentID):
                 recipientID = commentID
-            case .zalo, .facebookMessage, .unsupported:
+            case .zalo, .telegram, .facebookMessage, .unsupported:
                 recipientID = event.message.conversation.remoteConversationID
             }
             let request = SGAutomationSendRequest(
@@ -838,7 +853,9 @@ public final class SGAutomationExecutor: @unchecked Sendable {
             return .zalo(isGroup: summary.kind == .group)
         case .facebookPage:
             return .facebookMessage
-        case .telegram, .facebookPersonal:
+        case .telegram:
+            return .telegram(isGroup: summary.kind == .group)
+        case .facebookPersonal:
             return .unsupported
         }
     }

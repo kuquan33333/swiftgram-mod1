@@ -469,10 +469,16 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         defer { withLock { sendInFlight = false } }
         // Chỉ claim khi có job tới hạn để không đốt attempts/lease.
         let hasReady = jobStore.jobs(account: page.accountKey, state: .queued)
-            .contains { $0.notBefore <= now }
+            .contains {
+                $0.notBefore <= now
+                    && ($0.payload?.channel == .facebookMessage
+                        || $0.payload?.channel == .facebookPrivateReply)
+            }
         guard hasReady,
               var job = jobStore.claimNextJob(
-                account: page.accountKey, owner: workerID, now: now)
+                account: page.accountKey,
+                channels: [.facebookMessage, .facebookPrivateReply],
+                owner: workerID, now: now)
         else { return nil }
 
         func finish(_ mutate: (inout SGJob) -> Void) -> SGJob {
