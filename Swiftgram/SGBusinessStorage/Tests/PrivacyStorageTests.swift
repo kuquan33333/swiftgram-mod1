@@ -205,3 +205,75 @@ final class PrivacyStorageTests: XCTestCase {
         reopened.close()
     }
 }
+
+extension PrivacyStorageTests {
+    func testWipeDeletesEveryMigrationBackup() throws {
+        let store = try makeStore()
+        for version in [2, 3, 99] {
+            try Data("old-db".utf8).write(
+                to: URL(fileURLWithPath: path + ".pre-v\(version).bak"))
+        }
+        XCTAssertTrue(store.wipeAllBusinessData())
+        for version in [2, 3, 99] {
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: path + ".pre-v\(version).bak"))
+        }
+        store.close()
+    }
+
+    func testDeleteAccountAndCustomerScrubChatAndAutomation() throws {
+        let store = try makeStore()
+        let customer = SGCustomer(
+            displayName: "Chị Lan",
+            identities: [SGCustomerIdentity(
+                platform: .zalo, remoteUserID: "u1", account: accountKey)])
+        store.upsertCustomer(customer)
+        var summary = conversation(id: "u1", daysAgo: 0)
+        summary.customerID = customer.id
+        store.upsertConversation(summary)
+        let chatKey = "chat-history.v1.zalo.shop1.dTE"
+        store.setSafetyData(Data("private-chat".utf8), forKey: chatKey)
+        let log: [[String: Any]] = [[
+            "conversation": [
+                "account": ["platform": "zalo", "localAccountID": "shop1"],
+                "remoteConversationID": "u1",
+            ],
+            "customerID": customer.id.uuidString,
+            "preview": "private",
+        ], [
+            "conversation": [
+                "account": ["platform": "zalo", "localAccountID": "other"],
+                "remoteConversationID": "u2",
+            ],
+            "preview": "keep",
+        ]]
+        store.setSafetyData(
+            try JSONSerialization.data(withJSONObject: log),
+            forKey: "automation.log.v1")
+
+        store.deleteCustomer(id: customer.id)
+        XCTAssertNil(store.safetyData(forKey: chatKey))
+        let keptData = try XCTUnwrap(store.safetyData(forKey: "automation.log.v1"))
+        let kept = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: keptData) as? [[String: Any]])
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(kept.first?["preview"] as? String, "keep")
+
+        store.setSafetyData(Data("x".utf8), forKey: chatKey)
+        store.setSafetyData(Data("x".utf8), forKey: "rateLimit.telegram-automation.zalo:shop1.events")
+        store.deleteAccount(accountKey)
+        XCTAssertNil(store.safetyData(forKey: chatKey))
+        XCTAssertNil(store.safetyData(
+            forKey: "rateLimit.telegram-automation.zalo:shop1.events"))
+        store.close()
+    }
+
+    func testPruneHistoryDeletesStaleChatHistoryKeys() throws {
+        let store = try makeStore()
+        let chatKey = "chat-history.v1.zalo.shop1.dTE"
+        store.setSafetyData(Data("private-chat".utf8), forKey: chatKey)
+        _ = store.pruneHistory(before: Date().addingTimeInterval(31 * 86_400))
+        XCTAssertNil(store.safetyData(forKey: chatKey))
+        store.close()
+    }
+}

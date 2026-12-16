@@ -356,6 +356,29 @@ public enum SGAIHTTPRequestBuilder {
     }
 }
 
+/// Redirect AI chỉ được ở cùng host và không hạ https xuống http
+/// (ngoại lệ localhost http cho gateway local do người dùng chủ động chọn).
+final class SGAIRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let originalHost = task.originalRequest?.url?.host?.lowercased(),
+              let url = request.url,
+              url.host?.lowercased() == originalHost,
+              url.scheme == "https"
+                || (url.scheme == "http"
+                    && (originalHost == "localhost" || originalHost == "127.0.0.1")) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 /// Transport AI thật qua URLSession. API key lấy lúc chạy qua closure
 /// (tầng app đọc Keychain), module không lưu key.
 public struct SGAIHTTPTransport: SGAIChatTransport {
@@ -370,12 +393,12 @@ public struct SGAIHTTPTransport: SGAIChatTransport {
     public var timeout: TimeInterval
 
     public init(
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         timeout: TimeInterval = 60,
         dataLoader: DataLoader? = nil,
         apiKeyProvider: @escaping APIKeyProvider
     ) {
-        self.session = session
+        self.session = session ?? Self.makeSecureSession(timeout: timeout)
         self.timeout = timeout
         self.dataLoader = dataLoader
         self.apiKeyProvider = apiKeyProvider
@@ -383,7 +406,7 @@ public struct SGAIHTTPTransport: SGAIChatTransport {
 
     public init(
         apiKey: String,
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         timeout: TimeInterval = 60,
         dataLoader: DataLoader? = nil
     ) {
@@ -469,12 +492,32 @@ public struct SGAIHTTPTransport: SGAIChatTransport {
         }
     }
 
+    private static func makeSecureSession(timeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = max(1, timeout)
+        configuration.timeoutIntervalForResource = max(60, timeout)
+        return URLSession(
+            configuration: configuration,
+            delegate: SGAIRedirectDelegate(),
+            delegateQueue: nil)
+    }
+
     private func load(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
+            let result: (Data, URLResponse)
             if let dataLoader {
-                return try await dataLoader(request)
+                result = try await dataLoader(request)
+            } else {
+                result = try await session.data(for: request)
             }
-            return try await session.data(for: request)
+            guard result.0.count <= 5 * 1024 * 1024 else {
+                throw SGAIHTTPError.malformedResponse("response-too-large")
+            }
+            return result
         } catch let error as SGAIHTTPError {
             throw error
         } catch {

@@ -51,6 +51,12 @@ API_MIN_IOS = {
     "ContentUnavailableView": 17, "@Observable": 17, "symbolEffect": 17,
     "sensoryFeedback": 17, "PhaseAnimator": 17, "containerRelativeFrame": 17,
     "scrollTargetBehavior": 17, "scrollTransition": 17,
+    "PhotosPicker": 16, "presentationDetents": 16,
+    "scrollDismissesKeyboard": 16, "toolbarBackground": 16,
+    "LabeledContent": 16, "ViewThatFits": 16,
+    # MainActor.assumeIsolated chỉ có từ iOS 17 (đã dính ở
+    # FanpageAuthPresenter, audit Lane A 16/12/2026).
+    "assumeIsolated": 17, "withObservationTracking": 17,
 }
 
 SECRET_PATTERNS = [
@@ -102,6 +108,27 @@ def glob_to_regex(pattern):
         else:
             out += re.escape(pattern[i]); i += 1
     return re.compile("^" + out + "$")
+
+
+def strip_build_strings_and_comments(text):
+    """BUILD là Starlark: comment chỉ bằng #. Bỏ chuỗi (dep "//Swiftgram/..."
+    là chuỗi hợp lệ) và comment # trước khi quét comment // /* */ sai cú pháp
+    (lỗi e6ff622: BUILD chứa // chết build sau ~17 giây)."""
+    text = re.sub(r'"""(?:.|\n)*?"""', '""', text)
+    text = re.sub(r"'''(?:.|\n)*?'''", "''", text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+    text = re.sub(r"'(?:\\.|[^'\\])*'", "''", text)
+    text = re.sub(r"#[^\n]*", "", text)
+    return text
+
+
+def parse_string_tuple(text, var_name):
+    """Đọc tuple/list chuỗi gán cho var_name trong script Python (slim/inject)."""
+    m = re.search(var_name + r"\s*=\s*[\(\[]([^\)\]]*)[\)\]]", text)
+    if not m:
+        return None
+    return re.findall(r"'([^']+)'|\"([^\"]+)\"", m.group(1)) and [
+        a or b for a, b in re.findall(r"'([^']+)'|\"([^\"]+)\"", m.group(1))]
 
 
 def check(root):
@@ -294,12 +321,65 @@ def check(root):
     else:
         if re.search(r"^\t", yaml_text, re.M) or re.search(r"^ +\t", yaml_text, re.M):
             errors.append("codemagic.yaml có tab thụt dòng — YAML cấm tab, Codemagic sẽ từ chối file")
-        errors += check_codemagic(yaml_text, warnings)
+        errors += check_codemagic(yaml_text, warnings, root)
         if re.search(r'api_(?:id|hash)"?\s*:\s*"?[0-9a-fA-F]{8,}', yaml_text):
             errors.append("codemagic.yaml ghi cứng api_id/api_hash — phải dùng $TELEGRAM_API_ID/$TELEGRAM_API_HASH từ env")
 
-    if not (root / "scripts" / "slim-ipa.py").exists():
+    # 8a) BUILD comment // hoặc /* */: Starlark chỉ nhận comment #. Đây là
+    # lỗi e6ff622 (build chết ~17 giây). Quét mọi BUILD Muse chạm tới
+    # (Swiftgram/** + overlay TelegramUI) sau khi bỏ chuỗi/comment # để
+    # dep "//Swiftgram/..." và URL trong comment không báo oan. Trong repo
+    # gốc đầy đủ, BUILD upstream hợp lệ Starlark nên không báo oan.
+    build_files = sorted((root / "Swiftgram").rglob("BUILD")) if (root / "Swiftgram").exists() else []
+    telegramui = root / "submodules" / "TelegramUI"
+    if telegramui.exists():
+        build_files += sorted(telegramui.rglob("BUILD"))
+    for build_path in build_files:
+        stripped = strip_build_strings_and_comments(build_path.read_text(errors="ignore"))
+        for lineno, line in enumerate(stripped.splitlines(), 1):
+            if "//" in line or "/*" in line:
+                rel = build_path.relative_to(root).as_posix()
+                errors.append(
+                    f"{rel}:{lineno} có comment // hoặc /* */ — BUILD/Starlark chỉ nhận "
+                    f"comment # (lỗi e6ff622 chết build ~17 giây): {line.strip()[:80]}")
+                break
+
+    # 8a2) Slim: nội dung script, không chỉ tồn tại. drop_ext chứa
+    # Share/Notification hoặc mất verify read-back là giao IPA mất gửi
+    # file/thông báo; ngưỡng cảnh báo 80 MB phải còn.
+    slim_path = root / "scripts" / "slim-ipa.py"
+    if not slim_path.exists():
         errors.append("Thiếu scripts/slim-ipa.py — bước rút gọn IPA trong codemagic.yaml sẽ chết sau build dài")
+    else:
+        slim_text = slim_path.read_text(errors="ignore")
+        try:
+            compile(slim_text, str(slim_path), "exec")
+        except SyntaxError as exc:
+            errors.append(f"scripts/slim-ipa.py lỗi cú pháp Python: {exc}")
+        drop_ext = parse_string_tuple(slim_text, "drop_ext")
+        if drop_ext is None:
+            errors.append("scripts/slim-ipa.py thiếu drop_ext — không kiểm chứng được slim bỏ extension nào")
+        else:
+            for kept in ("Share", "Notification", "NotificationService", "NotificationContent"):
+                if kept in drop_ext:
+                    errors.append(
+                        f"scripts/slim-ipa.py drop_ext chứa '{kept}' — slim phải GIỮ Share/Notification "
+                        f"(gửi file qua share sheet + thông báo), cấm bỏ")
+        if "keep_ext_markers" not in slim_text or '"Share"' not in slim_text or '"Notification"' not in slim_text:
+            errors.append("scripts/slim-ipa.py thiếu keep_ext_markers Share/Notification kiểm tra trước drop_ext")
+        if "sys.exit" not in slim_text or "must_keep" not in slim_text:
+            errors.append("scripts/slim-ipa.py thiếu verify read-back must_keep + sys.exit — "
+                          "slim làm mất Share/Notification sẽ lặng lẽ giao IPA hỏng")
+        for locale in ("vi.lproj", "en.lproj", "Base.lproj"):
+            if locale not in slim_text:
+                errors.append(f"scripts/slim-ipa.py thiếu locale giữ '{locale}' — slim sẽ bỏ ngôn ngữ cần thiết")
+        if not re.search(r"slim\s*>\s*80", slim_text):
+            errors.append("scripts/slim-ipa.py thiếu cảnh báo dung lượng slim >80 MB (mục tiêu IPA <=80 MB)")
+
+    # Mọi script Python codemagic.yaml gọi phải tồn tại (thiếu là chết sau build dài).
+    for script_rel in sorted(set(re.findall(r"scripts/[\w.-]+\.py", yaml_text))):
+        if not (root / script_rel).exists():
+            errors.append(f"codemagic.yaml gọi {script_rel} nhưng file không tồn tại trong repo/staging")
 
     # 8b) Face ID: PrivacyApp dùng LAContext nhưng staging/repo không có
     # Info.plist overlay của app gốc để khai NSFaceIDUsageDescription.
@@ -312,6 +392,24 @@ def check(root):
                       "NSFaceIDUsageDescription/CFBundleAlternateIcons vào Info.plist IPA")
     else:
         inject_text = inject_path.read_text(errors="ignore")
+        try:
+            compile(inject_text, str(inject_path), "exec")
+        except SyntaxError as exc:
+            errors.append(f"scripts/inject-alternate-icons.py lỗi cú pháp Python: {exc}")
+        if "CFBundleIcons~iphone" not in inject_text:
+            errors.append("scripts/inject-alternate-icons.py thiếu CFBundleIcons~iphone — "
+                          "iPhone đọc khoá ~iphone, chỉ chèn CFBundleIcons thì đổi biểu tượng sẽ bị iOS từ chối")
+        # Danh sách ICONS trong inject phải khớp danh sách cổng biểu tượng
+        # trong codemagic.yaml, lệch một tên là icon đó không đổi được.
+        inject_icons = parse_string_tuple(inject_text, "ICONS")
+        gate = re.search(r"required=\[([^\]]*)\]", yaml_text)
+        gate_icons = [a or b for a, b in re.findall(r"'([^']+)'|\"([^\"]+)\"", gate.group(1))] if gate else []
+        if not inject_icons:
+            errors.append("scripts/inject-alternate-icons.py thiếu danh sách ICONS biểu tượng thay thế")
+        elif gate_icons and inject_icons != gate_icons:
+            errors.append(
+                f"Danh sách biểu tượng lệch nhau: inject ICONS={inject_icons} nhưng cổng "
+                f"codemagic.yaml required={gate_icons} — phải khớp từng tên")
         if "NSFaceIDUsageDescription" not in inject_text:
             errors.append("scripts/inject-alternate-icons.py thiếu NSFaceIDUsageDescription — "
                           "Face ID khoá Business Suite (LAContext) sẽ không hiện nếu Info.plist gốc thiếu khoá")
@@ -364,7 +462,7 @@ def check(root):
     return errors, warnings, infos, total_files, min_ios
 
 
-def check_codemagic(yaml_text, warnings):
+def check_codemagic(yaml_text, warnings, root=None):
     errors = []
     data = None
     try:
@@ -403,20 +501,49 @@ def check_codemagic(yaml_text, warnings):
         env = wf.get("environment") or {}
         # Không ghim environment.xcode thì Codemagic cấp ảnh mặc định mới hơn,
         # máy có thể không có đúng Xcode theo versions.json (27.1) và build
-        # chết ngay ở bước chọn Xcode. Ghim phải khớp versions.json.
-        if str(env.get("xcode") or "") != "27.1":
-            errors.append("codemagic.yaml: environment.xcode phải ghim 27.1 khớp versions.json "
-                          "(không ghim sẽ nhận ảnh máy mặc định, có thể thiếu Xcode 27.1)")
+        # chết ngay ở bước chọn Xcode. Ghim phải là CHUỖI có dấu nháy:
+        # xcode: 27.1 không nháy là float YAML (27.10 sẽ thành 27.1).
+        if not isinstance(env.get("xcode"), str) or env.get("xcode") != "27.1":
+            errors.append('codemagic.yaml: environment.xcode phải ghim chuỗi "27.1" có dấu nháy khớp versions.json '
+                          "(không ghim sẽ nhận ảnh máy mặc định; không nháy là float YAML)")
+        # versions.json có mặt (repo gốc/Codemagic) thì pin phải khớp thật,
+        # không chỉ khớp hằng số 27.1 trong preflight này.
+        if root is not None and (root / "versions.json").exists():
+            import json
+            try:
+                pinned = str(json.loads((root / "versions.json").read_text()).get("xcode") or "")
+                if pinned and pinned != str(env.get("xcode") or ""):
+                    errors.append(
+                        f"codemagic.yaml: environment.xcode={env.get('xcode')!r} lệch versions.json "
+                        f"xcode={pinned!r} — ảnh máy Codemagic sẽ không có đúng Xcode, build chết ở bước chọn Xcode")
+            except Exception:
+                pass  # lỗi parse versions.json đã báo ở mục 9
         if "telegram_api" not in (env.get("groups") or []):
             errors.append("codemagic.yaml: environment.groups thiếu nhóm 'telegram_api' (nơi chứa TELEGRAM_API_ID/HASH)")
         if not (env.get("vars") or {}).get("BUILD_CONFIG"):
             errors.append("codemagic.yaml: environment.vars thiếu BUILD_CONFIG")
-        events = ((wf.get("triggering") or {}).get("events")) or []
-        if "workflow_dispatch" in events:
-            errors.append("codemagic.yaml: triggering.events chứa workflow_dispatch — không đúng schema Codemagic, phải bỏ (build thủ công từ giao diện Codemagic)")
-        cache_paths = ((wf.get("cache") or {}).get("cache_paths")) or []
-        if not any("bazel" in str(p) for p in cache_paths):
+        # Triggering: hiện build thủ công (không khai triggering). Nếu sau
+        # này khai, chỉ nhận event Codemagic thật và push phải giới hạn
+        # nhánh swiftgram-muse — push nhánh khác tự build tốn 1-2 giờ/máy.
+        triggering = wf.get("triggering") or {}
+        events = triggering.get("events") or []
+        for event in events:
+            if event not in ("push", "pull_request", "tag"):
+                errors.append(
+                    f"codemagic.yaml: triggering.events chứa '{event}' không đúng schema Codemagic "
+                    f"(chỉ push/pull_request/tag; workflow_dispatch là của GitHub, build tay từ giao diện Codemagic)")
+        if "push" in events:
+            patterns = triggering.get("branch_patterns") or []
+            pattern_text = " ".join(str(p.get("pattern") if isinstance(p, dict) else p) for p in patterns)
+            if "swiftgram-muse" not in pattern_text:
+                errors.append("codemagic.yaml: triggering push thiếu branch_patterns giới hạn 'swiftgram-muse' "
+                              "— mọi push sẽ tự kích build dài")
+        cache_paths = [str(p) for p in ((wf.get("cache") or {}).get("cache_paths") or [])]
+        if not any("bazel" in p for p in cache_paths):
             errors.append("codemagic.yaml: cache.cache_paths thiếu cache Bazel (build lạnh rất lâu)")
+        for p in cache_paths:
+            if "ci-configuration" in p or "TELEGRAM" in p:
+                errors.append(f"codemagic.yaml: cache_paths chứa '{p}' — cấm cache file chứa secret")
         artifacts = [str(a) for a in (wf.get("artifacts") or [])]
         if not any(a.endswith("build/artifacts/Swiftgram.ipa") for a in artifacts):
             errors.append("codemagic.yaml: artifacts thiếu …/build/artifacts/Swiftgram.ipa (khớp --outputBuildArtifactsPath)")
@@ -424,22 +551,64 @@ def check_codemagic(yaml_text, warnings):
             errors.append("codemagic.yaml: artifacts thiếu …/build/artifacts/Swiftgram-slim.ipa (IPA rút gọn để cài ESign)")
         if not any(a.endswith("build.log") for a in artifacts):
             errors.append("codemagic.yaml: artifacts thiếu build.log (cần log để sửa đúng lớp lỗi)")
-        if not wf.get("instance_type"):
-            errors.append("codemagic.yaml: thiếu instance_type")
+        for a in artifacts:
+            if "ci-configuration" in a:
+                errors.append(f"codemagic.yaml: artifacts chứa '{a}' — file này chứa TELEGRAM_API_HASH, cấm xuất artifact")
+        instance = str(wf.get("instance_type") or "")
+        if not instance.startswith("mac_"):
+            errors.append(f"codemagic.yaml: instance_type='{instance}' phải là máy mac_* (build iOS/Bazel cần macOS+Xcode)")
+        # Build thật đã chạy ~55 phút mới qua thư viện nặng; trần 60 phút
+        # sẽ giết build ở đoạn cuối. Trần Codemagic là 120.
         duration = wf.get("max_build_duration") or 0
-        if duration < 60 or duration > 120:
-            errors.append(f"codemagic.yaml: max_build_duration={duration} phải trong 60..120 phút (giới hạn Codemagic)")
+        if not isinstance(duration, int) or duration < 90 or duration > 120:
+            errors.append(f"codemagic.yaml: max_build_duration={duration} phải là số nguyên 90..120 phút "
+                          f"(build thật ~55 phút qua thư viện nặng, trần thấp sẽ giết build cuối đoạn; trần Codemagic 120)")
+        # bash -n từng script block: lỗi cú pháp shell phải chết ở preflight
+        # vài giây, không chết giữa build Codemagic sau khi đã tốn máy.
+        bash = shutil.which("bash")
+        if bash:
+            for step in wf.get("scripts") or []:
+                script = step.get("script") if isinstance(step, dict) else None
+                if not script:
+                    continue
+                proc = subprocess.run([bash, "-n"], input=script, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    errors.append(
+                        f"codemagic.yaml: script '{step.get('name', '?')}' lỗi cú pháp bash: "
+                        f"{proc.stderr.strip()[:200]}")
 
-    if "workflow_dispatch" in yaml_text:
+    # Quét pattern trên dòng code (bỏ dòng comment) để comment giải thích
+    # không báo oan, và needle trong comment không tính là đã có cổng.
+    code_text = "\n".join(
+        ln for ln in yaml_text.splitlines() if not ln.strip().startswith("#"))
+    if "workflow_dispatch" in code_text:
         errors.append("codemagic.yaml còn workflow_dispatch — sai schema Codemagic")
-    if re.search(r"^\s*set -x\s*$", yaml_text, re.M):
-        errors.append("codemagic.yaml có set -x — có thể log secrets, phải bỏ")
+    # Mọi dạng bật xtrace đều log lệnh đã expand secret: set -x, set -eux,
+    # set -o xtrace, bash -x. Chỉ set +x (tắt) là được phép.
+    if re.search(r"\bset\s+-[a-zA-Z]*x[a-zA-Z]*\b", code_text) or re.search(r"\bset\s+-o\s+xtrace\b", code_text) \
+            or re.search(r"\b(?:bash|sh)\s+-[a-zA-Z]*x[a-zA-Z]*\b", code_text):
+        errors.append("codemagic.yaml có bật xtrace (set -x/set -eux/bash -x) — sẽ log secrets đã expand, phải bỏ")
     script_count = len(re.findall(r"^\s*script: \|", yaml_text, re.M))
     pipefail_count = len(re.findall(r"^\s*set -euo pipefail\s*$", yaml_text, re.M))
     if pipefail_count < script_count:
         errors.append(f"codemagic.yaml: chỉ {pipefail_count}/{script_count} script có set -euo pipefail")
-    if re.search(r"echo[^\n]*\$\{?TELEGRAM_API_(?:ID|HASH)", yaml_text):
-        errors.append("codemagic.yaml echo giá trị secret TELEGRAM_API_* — cấm log secrets")
+    # In secret ra log mọi dạng: echo/printf biến secret, printenv/env/set
+    # trần (dump toàn bộ env), cat file cấu hình chứa api_hash.
+    if re.search(r"(?:echo|printf)[^\n]*\$\{?TELEGRAM_API_(?:ID|HASH)", code_text):
+        errors.append("codemagic.yaml echo/printf giá trị secret TELEGRAM_API_* — cấm log secrets")
+    if re.search(r"^\s*(?:printenv|env|set)\s*$", code_text, re.M):
+        errors.append("codemagic.yaml có printenv/env/set trần — dump toàn bộ biến môi trường gồm secret ra log")
+    if re.search(r"\bcat\s+(?!>)[^\n]*ci-configuration\.json", code_text):
+        errors.append("codemagic.yaml cat ci-configuration.json — file chứa TELEGRAM_API_HASH, cấm in ra log")
+    # Cổng kiểm biến rỗng dưới set -u phải dùng ${VAR:-}: biến chưa đặt mà
+    # viết "$VAR" trần thì shell abort "unbound variable" trước thông báo
+    # hướng dẫn (thiếu env group telegram_api là dính đúng lớp này).
+    if re.search(r'\[\s+-[nz]\s+"\$(?:CM_BRANCH|TELEGRAM_API_ID|TELEGRAM_API_HASH|BUILD_CONFIG)"\s+\]', code_text):
+        errors.append('codemagic.yaml kiểm rỗng bằng "$VAR" trần dưới set -u — phải dùng ${VAR:-} '
+                      "để cổng fail-fast in được hướng dẫn thay vì abort unbound variable")
+    for var in ("CM_BRANCH", "TELEGRAM_API_ID", "TELEGRAM_API_HASH"):
+        if "${" + var + ":-}" not in code_text:
+            errors.append(f"codemagic.yaml thiếu dạng an toàn ${{{var}:-}} cho cổng kiểm biến dưới set -u")
     required = [
         ("TELEGRAM_API_ID", "kiểm tra env TELEGRAM_API_ID"),
         ("TELEGRAM_API_HASH", "kiểm tra env TELEGRAM_API_HASH"),
@@ -464,17 +633,47 @@ def check_codemagic(yaml_text, warnings):
         ("scripts/slim-ipa.py", "chạy bước rút gọn IPA sau build"),
         ("Swiftgram-slim.ipa", "liệt kê IPA rút gọn trong artifacts"),
         ("CFBundleIcons~iphone", "cổng biểu tượng gộp cả khoá CFBundleIcons~iphone, không chỉ CFBundleIcons"),
+        ("/usr/sbin/sysctl", "shim sysctl chuyển khoá khác hw.ncpu cho sysctl thật, không echo 4 cho mọi khoá"),
+        ("ccache shim", "shim ccache phân loại --version/-s, không exec thành lệnh"),
+        ("chmod +x /usr/local/bin/ccache /usr/local/bin/sysctl", "shim ccache/sysctl phải executable"),
+        ("umask 077", "file cấu hình chứa secret tạo với quyền chặt"),
+        ("chmod 600 build-system/ci-configuration.json", "ci-configuration.json chứa api_hash phải chmod 600"),
+        ("NSFaceIDUsageDescription", "verify Face ID trong IPA slim cuối, không chỉ trong inject"),
+        ("must_keep", "cổng hậu slim so appex Share/Notification gốc vs slim, không đoán tên cứng"),
+        ("BUILD_NUMBER_OFFSET", "validate build_number_offset là số trước khi cộng build number"),
     ]
     for needle, why in required:
-        if needle not in yaml_text:
+        if needle not in code_text:
             errors.append(f"codemagic.yaml thiếu '{needle}' — cần để {why}")
-    if re.search(r"slim-ipa\.py[^\n]*\|\|\s*true", yaml_text):
-        errors.append("codemagic.yaml: bước slim-ipa.py còn '|| true' nuốt lỗi — slim hỏng sẽ lặng lẽ mất IPA rút gọn")
-    if re.search(r"inject-alternate-icons\.py[^\n]*\|\|\s*true", yaml_text):
-        errors.append("codemagic.yaml: bước inject-alternate-icons.py còn '|| true' nuốt lỗi — "
-                      "IPA thiếu NSFaceIDUsageDescription/biểu tượng sẽ lặng lẽ được giao")
-    inject_at = yaml_text.find("scripts/inject-alternate-icons.py")
-    slim_at = yaml_text.find("scripts/slim-ipa.py")
+    # || true nuốt lỗi ở bước trọng yếu: build/extension/Face ID hỏng mà
+    # workflow vẫn xanh. (downloadComponent Metal được phép || true vì
+    # ngay sau có metal --version fail-fast verify thật.)
+    for critical, why in (
+            (r"slim-ipa\.py[^\n]*\|\|\s*true", "slim hỏng sẽ lặng lẽ mất IPA rút gọn"),
+            (r"inject-alternate-icons\.py[^\n]*\|\|\s*true", "IPA thiếu NSFaceIDUsageDescription/biểu tượng sẽ lặng lẽ được giao"),
+            (r"metal --version[^\n]*\|\|\s*true", "Metal Toolchain chưa sẵn sàng vẫn build dài rồi chết muộn"),
+            (r"xcode-select[^\n]*\|\|\s*true", "chọn Xcode hỏng vẫn build sai toolchain"),
+            (r"git submodule update[^\n]*\|\|\s*true", "submodule thiếu vẫn build rồi chết muộn"),
+            (r"ImportCertificates\.py[^\n]*\|\|\s*true", "fake codesigning hỏng vẫn build"),
+            (r"swiftgram-muse-preflight\.py[^\n]*\|\|\s*true", "preflight fail vẫn build dài"),
+            (r"Make\.py[^\n]*\|\|\s*true", "build Bazel fail vẫn báo xanh")):
+        if re.search(critical, code_text):
+            errors.append(f"codemagic.yaml: '{critical.split('[')[0]}' còn '|| true' nuốt lỗi — {why}")
+    # Thứ tự bước: cổng rẻ/toolchain trước build dài, inject trước slim.
+    order_pairs = [
+        ("swiftgram-muse-preflight.py", "python3 -u build-system/Make/Make.py", "preflight phải chạy trước build Bazel dài"),
+        ("xcode-select", "xcodebuild -downloadComponent MetalToolchain", "chọn Xcode xong mới tải Metal Toolchain của bản đó"),
+        ("xcodebuild -downloadComponent MetalToolchain", "metal --version", "tải Metal Toolchain xong phải verify metal --version"),
+        ("metal --version", "python3 -u build-system/Make/Make.py", "verify Metal Toolchain trước build Bazel"),
+        ("/usr/local/bin/ccache", "python3 -u build-system/Make/Make.py", "shim ccache/sysctl phải đặt trước build Bazel (genrule td)"),
+        ("git submodule update --init --recursive", "python3 -u build-system/Make/Make.py", "submodule phải init trước build"),
+    ]
+    for first, second, why in order_pairs:
+        first_at, second_at = code_text.find(first), code_text.find(second)
+        if first_at != -1 and second_at != -1 and first_at > second_at:
+            errors.append(f"codemagic.yaml: '{first}' phải đứng trước '{second}' — {why}")
+    inject_at = code_text.find("scripts/inject-alternate-icons.py")
+    slim_at = code_text.find("scripts/slim-ipa.py")
     if inject_at != -1 and slim_at != -1 and inject_at > slim_at:
         errors.append("codemagic.yaml: inject-alternate-icons.py phải chạy TRƯỚC slim-ipa.py "
                       "(slim tạo IPA từ bản đã chèn NSFaceIDUsageDescription/biểu tượng)")
@@ -496,7 +695,8 @@ def run(root):
         return 1
     print(f"PREFLIGHT OK: {total_files} file Swift trong {len(MUSE_MODULES) + len(LINK_ONLY_MODULES)} module "
           f"(deployment target iOS {min_ios:g}), không trùng khai báo cùng module, import đều có dep, "
-          f"glob bao phủ đủ, không bí mật ghi cứng, cổng NSFaceIDUsageDescription + codemagic.yaml đủ cổng fail-fast.")
+          f"glob bao phủ đủ, không bí mật ghi cứng, BUILD không comment //, slim giữ Share/Notification, "
+          f"cổng NSFaceIDUsageDescription/biểu tượng + codemagic.yaml (Xcode/Metal/shim/triggering/secret) đủ cổng fail-fast.")
     if warnings:
         print(f"({len(warnings)} cảnh báo heuristic ở trên — kiểm tra tay, không chặn build.)")
     return 0
@@ -556,6 +756,89 @@ def self_test(root):
             "    }\n"
             "}\n"))
 
+    def mutate_build_slash_comment(dst):
+        p = dst / "Swiftgram/SGBusinessCore/BUILD"
+        p.write_text(p.read_text() + "\n// comment kieu Swift, Starlark khong nhan\n")
+
+    def mutate_xcode_unquoted(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace('xcode: "27.1"', "xcode: 27.1"))
+
+    def mutate_versions_mismatch(dst):
+        (dst / "versions.json").write_text('{"xcode": "26.0", "app": "1.0"}\n')
+
+    def mutate_duration_low(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace("max_build_duration: 120", "max_build_duration: 60"))
+
+    def mutate_triggering_dispatch(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "    environment:",
+            "    triggering:\n      events:\n        - workflow_dispatch\n    environment:", 1))
+
+    def mutate_triggering_push_unscoped(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "    environment:",
+            "    triggering:\n      events:\n        - push\n    environment:", 1))
+
+    def mutate_env_group_wrong(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace("- telegram_api", "- telegram"))
+
+    def mutate_xtrace(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace("set -euo pipefail", "set -euxo pipefail", 1))
+
+    def mutate_printf_secret(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            'case "${TELEGRAM_API_ID:-}" in',
+            'printf "%s" "$TELEGRAM_API_HASH"\n          case "${TELEGRAM_API_ID:-}" in', 1))
+
+    def mutate_bare_set_u(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace('[ -n "${CM_BRANCH:-}" ]', '[ -n "$CM_BRANCH" ]', 1))
+
+    def mutate_metal_verify_swallowed(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "xcrun -sdk iphoneos metal --version",
+            "xcrun -sdk iphoneos metal --version || true", 1))
+
+    def mutate_sysctl_shim_no_passthrough(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace('exec /usr/sbin/sysctl "$@"', "echo 4", 1))
+
+    def mutate_slim_drops_share(dst):
+        p = dst / "scripts/slim-ipa.py"
+        p.write_text(p.read_text().replace(
+            'drop_ext = ("Watch"', 'drop_ext = ("Share", "Watch"', 1))
+
+    def mutate_inject_icon_mismatch(dst):
+        p = dst / "scripts/inject-alternate-icons.py"
+        p.write_text(p.read_text().replace("'SGBlack'", "'SGBlackX'", 1))
+
+    def mutate_artifact_secret(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "- /Users/Shared/telegram-ios/build.log",
+            "- /Users/Shared/telegram-ios/build.log\n      - /Users/Shared/telegram-ios/build-system/ci-configuration.json", 1))
+
+    def mutate_bash_syntax(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "test -f build/artifacts/Swiftgram.ipa", "if [ ; then", 1))
+
+    def mutate_inject_after_slim(dst):
+        p = dst / "codemagic.yaml"
+        text = p.read_text()
+        text = text.replace("scripts/inject-alternate-icons.py", "scripts/TAM-INJECT.py")
+        text = text.replace("scripts/slim-ipa.py", "scripts/inject-alternate-icons.py")
+        text = text.replace("scripts/TAM-INJECT.py", "scripts/slim-ipa.py")
+        p.write_text(text)
+
     cases = [
         ("bản sạch phải PASS", mutate_clean, 0, "PREFLIGHT OK"),
         ("trùng khai báo cùng module phải FAIL", mutate_dup, 1, "Trùng khai báo SGPlatform"),
@@ -568,6 +851,23 @@ def self_test(root):
         ("mất NSFaceIDUsageDescription trong inject phải FAIL", mutate_no_face_id, 1, "NSFaceIDUsageDescription"),
         ("codemagic bỏ bước inject Face ID/biểu tượng phải FAIL", mutate_no_inject_step, 1, "inject-alternate-icons.py"),
         ("NSLock trực tiếp trong async func phải FAIL", mutate_nslock_async, 1, "NSLock trực tiếp trong async func"),
+        ("comment // trong BUILD phải FAIL", mutate_build_slash_comment, 1, "comment //"),
+        ("xcode không nháy (float YAML) phải FAIL", mutate_xcode_unquoted, 1, 'chuỗi "27.1"'),
+        ("pin Xcode lệch versions.json phải FAIL", mutate_versions_mismatch, 1, "lệch versions.json"),
+        ("max_build_duration 60 phải FAIL", mutate_duration_low, 1, "max_build_duration=60"),
+        ("triggering workflow_dispatch phải FAIL", mutate_triggering_dispatch, 1, "workflow_dispatch"),
+        ("triggering push không giới hạn nhánh phải FAIL", mutate_triggering_push_unscoped, 1, "branch_patterns"),
+        ("env group sai tên telegram phải FAIL", mutate_env_group_wrong, 1, "telegram_api"),
+        ("set -euxo pipefail (xtrace) phải FAIL", mutate_xtrace, 1, "xtrace"),
+        ("printf secret phải FAIL", mutate_printf_secret, 1, "cấm log secrets"),
+        ("kiểm rỗng $CM_BRANCH trần dưới set -u phải FAIL", mutate_bare_set_u, 1, "unbound variable"),
+        ("metal --version || true phải FAIL", mutate_metal_verify_swallowed, 1, "Metal Toolchain chưa sẵn sàng"),
+        ("shim sysctl không passthrough phải FAIL", mutate_sysctl_shim_no_passthrough, 1, "/usr/sbin/sysctl"),
+        ("slim drop_ext chứa Share phải FAIL", mutate_slim_drops_share, 1, "drop_ext chứa 'Share'"),
+        ("ICONS inject lệch cổng codemagic phải FAIL", mutate_inject_icon_mismatch, 1, "lệch nhau"),
+        ("artifacts chứa ci-configuration.json phải FAIL", mutate_artifact_secret, 1, "cấm xuất artifact"),
+        ("lỗi cú pháp bash trong script phải FAIL", mutate_bash_syntax, 1, "lỗi cú pháp bash"),
+        ("inject chạy sau slim phải FAIL", mutate_inject_after_slim, 1, "TRƯỚC slim-ipa.py"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="sg-preflight-selftest-") as tmp:

@@ -421,7 +421,23 @@ public final class SGPushNotificationManager: @unchecked Sendable {
                 pageIDs: config.pageIDs,
                 appVersion: config.appVersion,
                 relayAPIKey: config.relayAPIKey)
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            configuration.urlCache = nil
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.timeoutIntervalForRequest = 30
+            configuration.timeoutIntervalForResource = 60
+            let session = URLSession(
+                configuration: configuration,
+                delegate: SGSameHostHTTPSRedirectDelegate(
+                    allowedHost: request.url?.host),
+                delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response) = try await session.data(for: request)
+            guard data.count <= 1024 * 1024 else {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(status) else {
                 let message = "Relay không nhận đăng ký push (HTTP \(status)). Kiểm tra khoá relay và cấu hình APNs trên relay."

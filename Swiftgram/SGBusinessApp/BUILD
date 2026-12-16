@@ -12,7 +12,9 @@ swift_library(
         "-warnings-as-errors",
     ],
     sdk_frameworks = [
+        "AuthenticationServices",
         "LocalAuthentication",
+        "UserNotifications",
     ],
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",

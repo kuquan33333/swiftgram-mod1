@@ -65,6 +65,23 @@ public struct SGFeatureFlags: Codable, Sendable, Equatable {
         case .facebookPersonal: return facebookPersonalExperiment
         }
     }
+
+    /// Kết nối thành công một nick/Page là hành động bật module rõ ràng.
+    /// Trước đây cờ Zalo/Fanpage mặc định tắt và không có công tắc UI,
+    /// khiến automation/campaign của hai kênh này không bao giờ chạy.
+    /// Không tự bật Facebook cá nhân thử nghiệm và không tắt kill switch.
+    public mutating func enableConnectedPlatform(_ platform: SGPlatform) {
+        switch platform {
+        case .telegram:
+            unifiedInbox = true
+        case .zalo:
+            zalo = true
+        case .facebookPage:
+            facebookPage = true
+        case .facebookPersonal:
+            break
+        }
+    }
 }
 
 /// Đồng ý nhận tin theo mục đích. Opt-out có hiệu lực ngay và phải kiểm tra lại lúc gửi.

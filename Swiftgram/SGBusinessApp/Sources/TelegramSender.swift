@@ -47,16 +47,21 @@ public final class SGTelegramJobDrainer: @unchecked Sendable {
     /// Cổng kiểm tra lại tại thời điểm gửi (kill switch/cờ nền tảng/
     /// tài khoản còn active). Đóng cổng thì không claim, job giữ queued.
     private let gate: @Sendable (SGAccountKey) -> Bool
+    /// Cổng theo từng job sau claim: consent/opt-out/campaign/automation
+    /// phải còn đúng tại thời điểm gửi, không chỉ lúc xếp hàng.
+    private let jobGate: @Sendable (SGJob) -> Bool
     private let workerID = "telegram-\(UUID().uuidString)"
     private let lock = NSLock()
     private var inFlight: Set<SGAccountKey> = []
 
     public init(
         jobStore: any SGJobStore,
-        gate: @escaping @Sendable (SGAccountKey) -> Bool = { _ in true }
+        gate: @escaping @Sendable (SGAccountKey) -> Bool = { _ in true },
+        jobGate: @escaping @Sendable (SGJob) -> Bool = { _ in true }
     ) {
         self.jobStore = jobStore
         self.gate = gate
+        self.jobGate = jobGate
     }
 
     private func begin(_ account: SGAccountKey) -> Bool {
@@ -92,6 +97,15 @@ public final class SGTelegramJobDrainer: @unchecked Sendable {
             job.updatedAt = now
             jobStore.updateJob(job)
             return job
+        }
+
+        guard jobGate(job) else {
+            return finish {
+                _ = $0.transition(to: .paused)
+                $0.lastError = "send-gate-closed"
+                $0.leaseOwner = nil
+                $0.leaseExpiresAt = nil
+            }
         }
 
         guard let payload = job.payload,
@@ -226,14 +240,19 @@ extension SGBusinessApp {
     public func drainTelegramJobs(account: SGAccountKey) {
         guard account.platform == .telegram,
               let sender = telegramRuntime.sender else { return }
-        let drainer = telegramRuntime.drainer(jobStore: sqliteStore) { [weak self] key in
-            guard let self else { return false }
-            let flags = self.coordinator.flags
-            guard !flags.killSwitch, flags.platformEnabled(.telegram) else {
-                return false
-            }
-            return self.coordinator.store.account(for: key)?.canSend == true
-        }
+        let drainer = telegramRuntime.drainer(
+            jobStore: sqliteStore,
+            gate: { [weak self] key in
+                guard let self else { return false }
+                let flags = self.coordinator.flags
+                guard !flags.killSwitch, flags.platformEnabled(.telegram) else {
+                    return false
+                }
+                return self.coordinator.store.account(for: key)?.canSend == true
+            },
+            jobGate: { [weak self] job in
+                self?.jobSendGate(job) ?? false
+            })
         Task {
             await drainer.drain(account: account, sender: sender)
         }

@@ -304,6 +304,18 @@ public final class SGProxyManager: @unchecked Sendable {
         persistLocked()
     }
 
+    /// Mật khẩu proxy vừa đổi nhưng host/port/secretRef giữ nguyên:
+    /// health và pin cũ không còn là bằng chứng cho credential mới.
+    public func invalidateHealth(profileID: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard var profile = profilesByID[profileID] else { return }
+        profile.pinnedExitIP = nil
+        profilesByID[profileID] = profile
+        healthByID[profileID] = SGProxyHealth()
+        _ = bumpGenerationLocked(profileID)
+        persistLocked()
+    }
+
     // MARK: - Gắn theo tài khoản
 
     /// Gắn proxy cho một nick. Health thuộc về profile (đường mạng), không

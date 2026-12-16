@@ -543,6 +543,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     public func processNext(
         transport: any SGFacebookPageTransport,
         mediaSender: SGFBMediaSender? = nil,
+        sendGate: @Sendable (SGJob) -> Bool = { _ in true },
         now: Date = Date()
     ) async -> SGJob? {
         if isNeedsLogin { return nil }
@@ -581,6 +582,17 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             job.updatedAt = now
             jobStore.updateJob(job)
             return job
+        }
+
+        // Consent/opt-out/kill switch/account phải còn đúng tại thời
+        // điểm gửi, không chỉ lúc xếp hàng. Chưa chạm mạng nên paused.
+        guard sendGate(job) else {
+            return finish {
+                _ = $0.transition(to: .paused)
+                $0.lastError = "send-gate-closed"
+                $0.leaseOwner = nil
+                $0.leaseExpiresAt = nil
+            }
         }
 
         guard let payload = job.payload, channels.contains(payload.channel),

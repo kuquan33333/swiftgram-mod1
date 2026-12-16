@@ -12,6 +12,7 @@ swift_library(
     sdk_frameworks = [
         "CoreImage",
         "PhotosUI",
+        "UniformTypeIdentifiers",
     ],
     deps = [
         "//Swiftgram/SGBusinessCore:SGBusinessCore",

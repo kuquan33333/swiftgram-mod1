@@ -308,3 +308,35 @@ final class FacebookPageClientTests: XCTestCase {
         XCTAssertFalse(client.window(forPSID: "psidNone").canReply(now: now))
     }
 }
+
+private final class CountingFacebookTransport: SGFacebookPageTransport, @unchecked Sendable {
+    private(set) var sendCount = 0
+    func sendMessage(pageID: String, recipientPSID: String, text: String) async throws -> String {
+        sendCount += 1
+        return "fb-m1"
+    }
+    func sendPrivateReply(pageID: String, commentID: String, text: String) async throws -> String {
+        sendCount += 1
+        return "fb-pr1"
+    }
+}
+
+extension FacebookPageClientTests {
+    func testSendGatePausesBeforeTransport() async {
+        let client = makeClient()
+        let now = Date()
+        _ = client.normalize(SGFBWebhookEvent(
+            pageID: "page1", senderPSID: "psid1", senderName: "Lan",
+            messageID: "m1", text: "hi", timestamp: now))
+        let job = client.enqueueSend(
+            toPSID: "psid1", text: "Campaign", idempotencyKey: "gate1",
+            metadata: ["campaignID": "c1"], now: now)
+        XCTAssertEqual(job?.state, .queued)
+        let transport = CountingFacebookTransport()
+        let processed = await client.processNext(
+            transport: transport, sendGate: { _ in false }, now: now)
+        XCTAssertEqual(processed?.state, .paused)
+        XCTAssertEqual(processed?.lastError, "send-gate-closed")
+        XCTAssertEqual(transport.sendCount, 0)
+    }
+}

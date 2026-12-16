@@ -298,16 +298,19 @@ struct SGWipeBusinessDataView: View {
         isWiping = true
         // Xoá SQLite + VACUUM có thể mất một lúc với dữ liệu lớn: chạy
         // ngoài luồng giao diện, xong mới đóng màn hình và báo kết quả.
-        Task.detached(priority: .userInitiated) {
-            let error = onWipe(confirmation)
-            await MainActor.run {
-                isWiping = false
-                if let error {
-                    errorMessage = error
-                } else {
-                    onWiped(SGPrivacySummary())
-                    dismiss()
-                }
+        // Detached chỉ bắt giá trị Sendable (onWipe đã @Sendable, chuỗi
+        // xác nhận copy ra local), không bắt cả View/@State/dismiss.
+        let confirmationText = confirmation
+        Task {
+            let error = await Task.detached(priority: .userInitiated) {
+                onWipe(confirmationText)
+            }.value
+            isWiping = false
+            if let error {
+                errorMessage = error
+            } else {
+                onWiped(SGPrivacySummary())
+                dismiss()
             }
         }
     }

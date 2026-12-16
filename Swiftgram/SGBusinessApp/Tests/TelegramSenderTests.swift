@@ -146,3 +146,21 @@ final class TelegramSenderTests: XCTestCase {
         XCTAssertTrue(SGAutomationRoute.telegram(isGroup: true).isGroupConversation)
     }
 }
+
+extension TelegramSenderTests {
+    func testJobGatePausesBeforeNativeSender() async {
+        let store = SGInMemoryJobStore()
+        XCTAssertTrue(store.enqueueJob(job(
+            key: "campaign:opted-out",
+            metadata: ["campaignID": "c1", "customerID": UUID().uuidString])))
+        let sender = MockTelegramSender()
+        let drainer = SGTelegramJobDrainer(
+            jobStore: store, jobGate: { _ in false })
+        let processed = await drainer.processNext(
+            account: telegramKey, sender: sender, now: t0)
+        XCTAssertEqual(processed?.state, .paused)
+        XCTAssertEqual(processed?.lastError, "send-gate-closed")
+        XCTAssertTrue(sender.calls.isEmpty)
+        XCTAssertEqual(store.job(idempotencyKey: "campaign:opted-out")?.state, .paused)
+    }
+}

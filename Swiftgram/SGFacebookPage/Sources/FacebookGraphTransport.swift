@@ -205,6 +205,25 @@ public enum SGFacebookGraphRequestBuilder {
     }
 }
 
+/// Chặn redirect Graph sang host khác hoặc hạ https xuống http, tránh
+/// Authorization token bị chuyển tới đích lạ.
+final class SGFacebookRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard request.url?.scheme == "https",
+              request.url?.host == "graph.facebook.com" else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 /// Transport Graph API thật qua URLSession. Token Page lấy lúc chạy qua closure
 /// (Keychain ở tầng app), module không lưu token.
 public struct SGFacebookGraphTransport: SGFacebookPageTransport {
@@ -218,16 +237,16 @@ public struct SGFacebookGraphTransport: SGFacebookPageTransport {
     public init(
         graphVersion: String = "v21.0",
         timeout: TimeInterval = 30,
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         tokenProvider: @escaping TokenProvider
     ) {
         self.graphVersion = graphVersion
         self.timeout = timeout
-        self.session = session
+        self.session = session ?? Self.makeSecureSession(timeout: timeout)
         self.tokenProvider = tokenProvider
     }
 
-    public init(pageAccessToken: String, graphVersion: String = "v21.0", timeout: TimeInterval = 30, session: URLSession = .shared) {
+    public init(pageAccessToken: String, graphVersion: String = "v21.0", timeout: TimeInterval = 30, session: URLSession? = nil) {
         self.init(graphVersion: graphVersion, timeout: timeout, session: session) { _ in pageAccessToken }
     }
 
@@ -306,6 +325,20 @@ public struct SGFacebookGraphTransport: SGFacebookPageTransport {
         return token
     }
 
+    private static func makeSecureSession(timeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = max(1, timeout)
+        configuration.timeoutIntervalForResource = max(120, timeout)
+        return URLSession(
+            configuration: configuration,
+            delegate: SGFacebookRedirectDelegate(),
+            delegateQueue: nil)
+    }
+
     private func perform(_ request: URLRequest) async throws -> String {
         let data: Data
         let response: URLResponse
@@ -314,6 +347,9 @@ public struct SGFacebookGraphTransport: SGFacebookPageTransport {
         } catch {
             // Mất mạng giữa chừng: tin có thể đã tới Meta, không tự gửi lại.
             throw SGFBTransportError.ambiguous(String(describing: error))
+        }
+        guard data.count <= 2 * 1024 * 1024 else {
+            throw SGFBTransportError.ambiguous("graph-response-too-large")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         return try SGFacebookGraphRequestBuilder.parseResponse(data: data, statusCode: status)

@@ -396,6 +396,6 @@ extension CampaignCRMTests {
         let payload = SGVietQR.payload(
             bankBIN: "970422", accountNumber: "0123456789",
             amountVND: 1000, note: "Cảm ơn bạn")
-        XCTAssertTrue(payload.contains("62200816Cảm ơn bạn"))
+        XCTAssertTrue(payload.contains("62190815Cảm ơn bạn"))
     }
 }

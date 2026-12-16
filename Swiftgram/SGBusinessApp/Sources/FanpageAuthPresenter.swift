@@ -48,6 +48,11 @@ enum SGFanpageAuthError: Error {
 final class SGFanpageAuthPresenter: NSObject {
     #if canImport(AuthenticationServices) && canImport(UIKit)
     private var session: ASWebAuthenticationSession?
+    /// Cửa sổ neo phiên đăng nhập, chụp trên MainActor lúc authenticate.
+    /// `presentationAnchor` là nonisolated nên không chạm UIApplication
+    /// ở đó; cũng không dùng `MainActor.assumeIsolated` (chỉ iOS 17+,
+    /// deployment target là iOS 15).
+    private nonisolated let anchorBox = SGFanpageAnchorBox()
     #endif
 
     func authenticate(url: URL, callbackScheme: String) async throws -> URL {
@@ -70,6 +75,7 @@ final class SGFanpageAuthPresenter: NSObject {
                 continuation.resume(throwing: SGFanpageAuthError.failed(
                     "Không mở được đăng nhập Facebook: \(error?.localizedDescription ?? "lỗi không rõ")"))
             }
+            anchorBox.window = Self.currentKeyWindow()
             session.presentationContextProvider = self
             // Dùng phiên Safari hệ thống để người dùng không phải nhập lại
             // mật khẩu Facebook nếu đã đăng nhập; app không thấy mật khẩu.
@@ -89,23 +95,46 @@ final class SGFanpageAuthPresenter: NSObject {
 }
 
 #if canImport(AuthenticationServices) && canImport(UIKit)
-extension SGFanpageAuthPresenter: ASWebAuthenticationPresentationContextProviding {
-    // nonisolated để conformance không cắt qua MainActor isolation của
-    // class (warning thành lỗi với -warnings-as-errors); hệ thống gọi
-    // presentationAnchor trên main thread khi trình bày phiên đăng nhập.
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            for scene in scenes {
-                if let window = scene.windows.first(where: \.isKeyWindow) {
-                    return window
-                }
-            }
-            if let window = scenes.first?.windows.first {
+/// Hộp giữ yếu cửa sổ neo, khoá bằng NSLock để đọc/ghi an toàn từ
+/// MainActor (lúc authenticate) và nonisolated presentationAnchor.
+private final class SGFanpageAnchorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var storedWindow: UIWindow?
+
+    var window: UIWindow? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedWindow
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storedWindow = newValue
+        }
+    }
+}
+
+extension SGFanpageAuthPresenter {
+    /// Chỉ gọi trên MainActor (class đã @MainActor).
+    static func currentKeyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            if let window = scene.windows.first(where: \.isKeyWindow) {
                 return window
             }
-            return ASPresentationAnchor()
         }
+        return scenes.first?.windows.first
+    }
+}
+
+extension SGFanpageAuthPresenter: ASWebAuthenticationPresentationContextProviding {
+    // nonisolated để conformance không cắt qua MainActor isolation của
+    // class (warning thành lỗi với -warnings-as-errors). Không dùng
+    // MainActor.assumeIsolated: API đó chỉ có từ iOS 17, target iOS 15.
+    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        anchorBox.window ?? ASPresentationAnchor()
     }
 }
 #endif

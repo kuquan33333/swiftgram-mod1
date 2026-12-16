@@ -145,6 +145,9 @@ extension SGBusinessApp {
                         try await transport.sendMedia(
                             pageID: pageID, recipientPSID: psid,
                             caption: caption, attachments: attachments)
+                    },
+                    sendGate: { [weak self] job in
+                        self?.jobSendGate(job) ?? false
                     }) != nil else { break }
             }
         }

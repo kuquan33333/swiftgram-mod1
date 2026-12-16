@@ -74,6 +74,13 @@ enum SGChatAttachmentLoader {
     }
 }
 
+/// Hộp chỉ-đọc cho NSItemProvider (không Sendable) khi chuyển sang
+/// Task nạp dữ liệu; provider không bị sửa, chỉ load tuần tự.
+private final class SGItemProviderBox: @unchecked Sendable {
+    let providers: [NSItemProvider]
+    init(providers: [NSItemProvider]) { self.providers = providers }
+}
+
 /// PHPicker bọc SwiftUI. Huỷ chọn chỉ đóng sheet, không đụng nội
 /// dung/preview đang có trong composer.
 struct SGChatPhotoPicker: UIViewControllerRepresentable {
@@ -113,13 +120,18 @@ struct SGChatPhotoPicker: UIViewControllerRepresentable {
                 parent.onCancel()
                 return
             }
-            let providers = results.map(\.itemProvider)
+            // NSItemProvider không Sendable: bọc hộp chỉ-đọc để Task
+            // @Sendable không bắt trực tiếp mảng provider (cảnh báo
+            // concurrency thành lỗi với -warnings-as-errors). Provider
+            // chỉ được đọc tuần tự trong Task này.
+            let providers = SGItemProviderBox(
+                providers: results.map(\.itemProvider))
             let onFinish = parent.onFinish
             Task {
                 var drafts: [SGMediaAttachmentDraft] = []
                 var problems: [String] = []
                 // Tuần tự để giữ đúng thứ tự người dùng đã chọn.
-                for (index, provider) in providers.enumerated() {
+                for (index, provider) in providers.providers.enumerated() {
                     do {
                         drafts.append(try await Self.loadDraft(
                             provider: provider, index: index))

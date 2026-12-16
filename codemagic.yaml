@@ -1,7 +1,9 @@
 # Codemagic — build Swiftgram Muse IPA (unsigned, ký ESign sau)
-# Cần đặt biến môi trường trong Codemagic (nhóm telegram):
+# Cần đặt biến môi trường trong Codemagic (nhóm telegram_api):
 #   TELEGRAM_API_ID, TELEGRAM_API_HASH (lấy tại https://my.telegram.org/apps)
 # Build rất nặng (Telegram-iOS + Bazel): lần đầu có thể 60–120 phút.
+# Không khai triggering: build thủ công từ giao diện Codemagic, chọn đúng
+# nhánh swiftgram-muse (Codemagic không có workflow_dispatch như GitHub).
 
 workflows:
   swiftgram-muse-ipa:
@@ -11,7 +13,7 @@ workflows:
     environment:
       # Ghim đúng ảnh máy Xcode 27.1 theo versions.json. Không ghim, Codemagic
       # cấp ảnh mặc định mới hơn và máy có thể không có Xcode 27.1.
-      xcode: 27.1
+      xcode: "27.1"
       groups:
         - telegram_api
       vars:
@@ -27,8 +29,10 @@ workflows:
         script: |
           set -euo pipefail
           echo "Nhánh Codemagic báo: ${CM_BRANCH:-<không có>} — commit: $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
-          if [ -n "$CM_BRANCH" ] && [ "$CM_BRANCH" != "swiftgram-muse" ]; then
-            echo "LỖI: đang build nhánh '$CM_BRANCH', không phải 'swiftgram-muse'. Dừng ngay, chọn lại đúng nhánh rồi build."
+          # ${CM_BRANCH:-} bắt buộc: set -u + biến chưa đặt sẽ abort trước
+          # thông báo lỗi rõ ràng (cổng fail-fast tự chết vì chính nó).
+          if [ -n "${CM_BRANCH:-}" ] && [ "${CM_BRANCH:-}" != "swiftgram-muse" ]; then
+            echo "LỖI: đang build nhánh '${CM_BRANCH:-}', không phải 'swiftgram-muse'. Dừng ngay, chọn lại đúng nhánh rồi build."
             exit 1
           fi
           for p in versions.json build_number_offset build-system/Make/Make.py build-system/Make/ImportCertificates.py build-system/fake-codesigning scripts/swiftgram-muse-preflight.py; do
@@ -41,11 +45,17 @@ workflows:
       - name: Kiểm tra secrets
         script: |
           set -euo pipefail
-          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
-            echo "Thiếu TELEGRAM_API_ID / TELEGRAM_API_HASH trong Codemagic environment variables (nhóm telegram)"
+          # ${...:-} bắt buộc: thiếu env group thì set -u abort với
+          # "unbound variable" trước khi in được hướng dẫn sửa (nhóm telegram_api).
+          if [ -z "${TELEGRAM_API_ID:-}" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
+            echo "Thiếu TELEGRAM_API_ID / TELEGRAM_API_HASH trong Codemagic environment variables (nhóm telegram_api)"
             exit 1
           fi
-          case "$TELEGRAM_API_ID" in
+          if [ -z "${BUILD_CONFIG:-}" ]; then
+            echo "LỖI: thiếu BUILD_CONFIG trong environment.vars của codemagic.yaml."
+            exit 1
+          fi
+          case "${TELEGRAM_API_ID:-}" in
             *[!0-9]*)
               echo "LỖI: TELEGRAM_API_ID phải là số (lấy tại my.telegram.org/apps), giá trị hiện tại không phải số."
               exit 1
@@ -75,7 +85,8 @@ workflows:
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
           # Verify bản ĐÃ CHỌN đúng pin, không lặng lẽ chạy bản khác (bài học fmt/Xcode mới).
-          if ! xcodebuild -version | head -1 | grep -q "Xcode ${XCODE_VERSION}"; then
+          # Khớp cả dòng: grep tiền tố "Xcode 27.1" sẽ khớp oan "Xcode 27.10".
+          if [ "$(xcodebuild -version | head -1)" != "Xcode ${XCODE_VERSION}" ]; then
             echo "LỖI: xcodebuild đang dùng bản khác Xcode ${XCODE_VERSION} theo versions.json. Dừng ngay."
             exit 1
           fi
@@ -87,17 +98,39 @@ workflows:
       - name: Shim ccache/sysctl cho genrule td (PATH hẹp)
         script: |
           set -euo pipefail
-          printf '#!/bin/sh\nexec "$@"\n' | sudo tee /usr/local/bin/ccache >/dev/null
-          printf '#!/bin/sh\necho 4\n' | sudo tee /usr/local/bin/sysctl >/dev/null
+          # Genrule td chạy với PATH hẹp, không thấy ccache/sysctl thật
+          # (lỗi ecd2404). Shim phải phân loại tham số: ccache --version/-s
+          # không được exec thành lệnh, sysctl khoá khác hw.ncpu phải chuyển
+          # cho /usr/sbin/sysctl thật (echo 4 cho mọi khoá sẽ sai memsize...).
+          sudo tee /usr/local/bin/ccache >/dev/null <<'EOS'
+          #!/bin/sh
+          case "${1:-}" in
+            ""|--version|-V|--help|-h) echo "ccache shim (passthrough, không cache)"; exit 0 ;;
+            -s|--show-stats|--print-stats|-z|--zero-stats|-C|--clear) exit 0 ;;
+            *) exec "$@" ;;
+          esac
+          EOS
+          sudo tee /usr/local/bin/sysctl >/dev/null <<'EOS'
+          #!/bin/sh
+          for arg in "$@"; do
+            case "$arg" in
+              hw.ncpu|hw.logicalcpu|hw.physicalcpu|machdep.cpu.core_count) echo 4; exit 0 ;;
+            esac
+          done
+          exec /usr/sbin/sysctl "$@"
+          EOS
           sudo chmod +x /usr/local/bin/ccache /usr/local/bin/sysctl
-          /usr/local/bin/ccache /usr/bin/true && /usr/local/bin/sysctl -n hw.ncpu
+          /usr/local/bin/ccache --version
+          /usr/local/bin/ccache /usr/bin/true
+          test "$(/usr/local/bin/sysctl -n hw.ncpu)" = "4"
+          /usr/local/bin/sysctl -n hw.memsize >/dev/null
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |
           set -euo pipefail
           set +x
           sudo mkdir -p /Users/Shared
           rm -rf /Users/Shared/telegram-ios
-          cp -R "$CM_BUILD_DIR" /Users/Shared/telegram-ios
+          cp -R "${CM_BUILD_DIR:?CM_BUILD_DIR chưa được Codemagic đặt}" /Users/Shared/telegram-ios
           cd /Users/Shared/telegram-ios
           git submodule update --init --recursive
           # Submodule còn dấu '-' = chưa init: build sẽ chết muộn, dừng ngay tại đây.
@@ -142,6 +175,12 @@ workflows:
           set +x
           cd /Users/Shared/telegram-ios
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          case "$BUILD_NUMBER_OFFSET" in
+            ""|*[!0-9]*)
+              echo "LỖI: build_number_offset phải là số nguyên không âm, nội dung hiện tại không phải số."
+              exit 1
+              ;;
+          esac
           export APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')
           export BUILD_NUMBER=$(( $(git rev-list --count HEAD) + BUILD_NUMBER_OFFSET ))
           # Giới hạn song song: máy m2 ít RAM, td/CMake + Bazel chạy hết lõi dễ OOM (exit 2).
@@ -216,15 +255,50 @@ workflows:
           python3 scripts/inject-alternate-icons.py build/artifacts/Swiftgram.ipa
           python3 scripts/slim-ipa.py build/artifacts/Swiftgram.ipa
           python3 - <<'PYEOF'
-          import zipfile, sys
-          names = zipfile.ZipFile('build/artifacts/Swiftgram-slim.ipa').namelist()
-          # Gửi file cần Share extension + thông báo cần NotificationService:
-          # slim thiếu một trong hai là lỗi đóng gói, dừng rõ thay vì giao IPA hỏng.
+          import os, plistlib, zipfile, sys
+          orig = zipfile.ZipFile('build/artifacts/Swiftgram.ipa').namelist()
+          slim_zip = zipfile.ZipFile('build/artifacts/Swiftgram-slim.ipa')
+          names = slim_zip.namelist()
+          # Gửi file cần Share extension + thông báo cần Notification*:
+          # slim phải giữ MỌI appex Share/Notification mà IPA gốc có (không
+          # đoán tên cứng), thiếu là lỗi đóng gói, dừng rõ thay vì giao IPA hỏng.
+          def appex_set(all_names):
+              return {p for n in all_names for p in n.split('/') if p.endswith('.appex')}
+          must_keep = {a for a in appex_set(orig) if 'Share' in a or 'Notification' in a}
+          missing = sorted(must_keep - appex_set(names))
+          if missing:
+              print('LỖI đóng gói: IPA slim làm mất extension', missing, '— kiểm tra scripts/slim-ipa.py')
+              sys.exit(1)
           for need in ('Share.appex/', 'NotificationService.appex/'):
               if not any(need in n for n in names):
                   print('LỖI đóng gói: IPA slim thiếu', need, '— kiểm tra scripts/slim-ipa.py')
                   sys.exit(1)
-          print('Kiểm tra extension gửi file/thông báo trong IPA slim OK')
+          # Verify artifact CUỐI (sau inject + slim): Face ID + biểu tượng thay thế.
+          cands = [n for n in names if n.startswith('Payload/') and n.endswith('.app/Info.plist')
+                   and '/Watch/' not in n and '/PlugIns/' not in n]
+          cands.sort(key=lambda n: (n.count('/'), len(n)))
+          if not cands:
+              print('LỖI đóng gói: IPA slim không có Info.plist app chính')
+              sys.exit(1)
+          plist = plistlib.loads(slim_zip.read(cands[0]))
+          face_id = plist.get('NSFaceIDUsageDescription')
+          if not isinstance(face_id, str) or not face_id.strip():
+              print('LỖI đóng gói: IPA slim thiếu NSFaceIDUsageDescription — Face ID sẽ không hiện')
+              sys.exit(1)
+          alt = {}
+          for key in ('CFBundleIcons', 'CFBundleIcons~iphone'):
+              icons = plist.get(key)
+              if isinstance(icons, dict) and isinstance(icons.get('CFBundleAlternateIcons'), dict):
+                  alt.update(icons['CFBundleAlternateIcons'])
+          if 'SGBlack' not in alt:
+              print('LỖI đóng gói: IPA slim thiếu khai báo biểu tượng thay thế SGBlack')
+              sys.exit(1)
+          orig_mb = os.path.getsize('build/artifacts/Swiftgram.ipa') / 1048576
+          slim_mb = os.path.getsize('build/artifacts/Swiftgram-slim.ipa') / 1048576
+          print(f'Dung lượng IPA: gốc {orig_mb:.1f} MB -> slim {slim_mb:.1f} MB (mục tiêu slim <=80 MB)')
+          if slim_mb > 80:
+              print(f'CẢNH BÁO dung lượng: IPA slim {slim_mb:.1f} MB vượt mục tiêu 80 MB — vẫn giao artifact, cần quyết định cắt tiếp.')
+          print('Kiểm tra extension gửi file/thông báo + Face ID + biểu tượng trong IPA slim OK')
           PYEOF
           ls -lh build/artifacts/
     artifacts:

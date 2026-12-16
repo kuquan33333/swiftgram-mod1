@@ -214,3 +214,22 @@ extension ProxyManagerTests {
         XCTAssertNil(manager.profile(id: "p1")?.pinnedExitIP)
     }
 }
+
+extension ProxyManagerTests {
+    func testInvalidateHealthAfterCredentialChange() async throws {
+        let manager = SGProxyManager(store: SGInMemorySafetyStateStore())
+        try manager.upsert(SGProxyProfile(
+            id: "p1", name: "VN-01", kind: .socks5, host: "proxy.example",
+            port: 1080, username: "shop", secretRef: "proxy.p1.password"))
+        try manager.assign(profileID: "p1", to: account)
+        _ = await manager.checkHealth(
+            profileID: "p1",
+            transport: StubTransport(result: .success(
+                SGProxyProbeResult(exitIP: "203.0.113.7", latencyMs: 10))))
+        XCTAssertTrue(manager.canRun(account: account, requiresProxy: true))
+        manager.invalidateHealth(profileID: "p1")
+        XCTAssertFalse(manager.canRun(account: account, requiresProxy: true))
+        XCTAssertEqual(manager.health(id: "p1").status, .unknown)
+        XCTAssertNil(manager.profile(id: "p1")?.pinnedExitIP)
+    }
+}

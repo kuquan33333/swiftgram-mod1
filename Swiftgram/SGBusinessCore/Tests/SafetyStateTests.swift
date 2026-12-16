@@ -201,3 +201,39 @@ extension SafetyStateTests {
             scope: "test", account: account, perMinute: 1, perDay: 100, now: now))
     }
 }
+
+extension SafetyStateTests {
+    private struct ThrowingEncodable: Encodable {
+        func encode(to encoder: Encoder) throws {
+            throw EncodingError.invalidValue(
+                self, EncodingError.Context(
+                    codingPath: [], debugDescription: "boom"))
+        }
+    }
+
+    func testSafetyEncodeFailureDoesNotDeleteExistingValue() {
+        let safety = SGInMemorySafetyStateStore()
+        safety.setSafetyValue(["consent-kept"], forKey: "consent.records.v1")
+        safety.setSafetyValue(ThrowingEncodable(), forKey: "consent.records.v1")
+        XCTAssertEqual(
+            safety.safetyValue([String].self, forKey: "consent.records.v1"),
+            ["consent-kept"])
+    }
+
+    func testConnectedPlatformFlagsAndRunningPausedTransition() {
+        var flags = SGFeatureFlags(killSwitch: true)
+        XCTAssertFalse(flags.platformEnabled(.zalo))
+        flags.enableConnectedPlatform(.zalo)
+        flags.enableConnectedPlatform(.facebookPage)
+        flags.enableConnectedPlatform(.facebookPersonal)
+        XCTAssertTrue(flags.zalo)
+        XCTAssertTrue(flags.facebookPage)
+        XCTAssertFalse(flags.facebookPersonalExperiment)
+        XCTAssertTrue(flags.killSwitch)
+        XCTAssertFalse(flags.platformEnabled(.zalo))
+        flags.killSwitch = false
+        XCTAssertTrue(flags.platformEnabled(.zalo))
+        XCTAssertTrue(SGJobState.running.canTransition(to: .paused))
+        XCTAssertFalse(SGJobState.succeeded.canTransition(to: .paused))
+    }
+}

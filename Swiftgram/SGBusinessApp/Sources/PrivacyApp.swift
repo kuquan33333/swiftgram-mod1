@@ -407,33 +407,99 @@ extension SGBusinessApp {
         chatTabAttachment.setHasExternalAccounts(hasExternalBusinessAccountsLocked())
     }
 
-    /// Ảnh avatar từ cache có trần dung lượng. Trúng cache trả ngay;
-    /// trượt và khoá là URL https thì tải nền rồi cất vào cache (lượt
-    /// vẽ sau sẽ trúng), trả nil để giao diện hiện chữ cái đầu — không
-    /// dùng AsyncImage/URLCache không trần cho avatar khách nữa khi
-    /// tầng vỏ đã cấp provider này.
+    /// API cũ chỉ có khoá, không biết avatar thuộc nick nào nên chỉ đọc
+    /// cache. Tải mạng bằng IP thật có thể lộ IP của nick gắn proxy.
     public func cachedAvatarImage(key: String) -> Data? {
+        mediaCache.data(key: key, kind: .avatar)
+    }
+
+    /// Avatar theo đúng hội thoại/nick: Zalo đi qua cấu hình proxy của
+    /// nick hoặc lựa chọn Không dùng proxy đã ghi rõ; kênh khác dùng
+    /// session ephemeral không cookie/cache. Trượt cache tải nền, giao
+    /// diện hiện chữ cái đầu trong lúc chờ.
+    public func cachedAvatarImage(summary: SGConversationSummary) -> Data? {
+        guard let key = summary.avatarCacheKey, !key.isEmpty else { return nil }
         if let data = mediaCache.data(key: key, kind: .avatar) {
             return data
         }
-        guard let url = URL(string: key), url.scheme == "https" else {
+        guard let url = URL(string: key), url.scheme == "https",
+              url.host != nil, url.user == nil, url.password == nil else {
             return nil
         }
-        avatarFetchLock.lock()
-        let alreadyFetching = avatarFetchInFlight.contains(key)
-        if !alreadyFetching { avatarFetchInFlight.insert(key) }
-        avatarFetchLock.unlock()
-        guard !alreadyFetching else { return nil }
-        let cache = mediaCache
-        Task.detached(priority: .utility) { [weak self] in
-            defer { self?.finishAvatarFetch(key: key) }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
-                  let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  !data.isEmpty else { return }
-            cache.store(data, key: key, kind: .avatar)
-        }
+        fetchImageInBackground(
+            cacheKey: key, kind: .avatar, url: url,
+            account: summary.key.account, maxBytes: 2 * 1024 * 1024)
         return nil
+    }
+
+    /// Thumbnail media đến theo đúng nick/Page, cùng cổng proxy và trần
+    /// cache như avatar. Không cấp provider thì UI hiện placeholder,
+    /// không tự tải thẳng CDN bằng session hệ thống.
+    public func cachedMediaThumbnail(
+        summary: SGConversationSummary, url: URL
+    ) -> Data? {
+        guard url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil else { return nil }
+        let key = "thumbnail|\(summary.key.account)|\(url.absoluteString)"
+        if let data = mediaCache.data(key: key, kind: .media) {
+            return data
+        }
+        fetchImageInBackground(
+            cacheKey: key, kind: .media, url: url,
+            account: summary.key.account, maxBytes: 5 * 1024 * 1024)
+        return nil
+    }
+
+    private func fetchImageInBackground(
+        cacheKey: String, kind: SGMediaCacheKind, url: URL,
+        account: SGAccountKey, maxBytes: Int
+    ) {
+        let fetchKey = "\(kind.rawValue)|\(account)|\(cacheKey)"
+        avatarFetchLock.lock()
+        let alreadyFetching = avatarFetchInFlight.contains(fetchKey)
+        if !alreadyFetching { avatarFetchInFlight.insert(fetchKey) }
+        avatarFetchLock.unlock()
+        guard !alreadyFetching else { return }
+        let cache = mediaCache
+        let proxyManager = self.proxyManager
+        let store = coordinator.store
+        Task.detached(priority: .utility) { [weak self] in
+            defer { self?.finishAvatarFetch(key: fetchKey) }
+            let configuration: URLSessionConfiguration
+            if account.platform == .zalo {
+                guard let zaloConfiguration = try? Self.zaloURLSessionConfiguration(
+                    accountKey: account, proxyManager: proxyManager, store: store)
+                else { return }
+                configuration = zaloConfiguration
+            } else {
+                configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieStorage = nil
+                configuration.httpShouldSetCookies = false
+                configuration.urlCache = nil
+                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+                configuration.timeoutIntervalForRequest = 30
+                configuration.timeoutIntervalForResource = 60
+            }
+            let session = URLSession(
+                configuration: configuration,
+                delegate: SGHTTPSRedirectDelegate(),
+                delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            guard let (fileURL, response) = try? await session.download(from: url),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else { return }
+            if let contentType = http.value(forHTTPHeaderField: "Content-Type")?
+                .lowercased(),
+               !contentType.hasPrefix("image/") {
+                return
+            }
+            let size = (try? FileManager.default.attributesOfItem(
+                atPath: fileURL.path)[.size] as? NSNumber)?.intValue ?? 0
+            guard size > 0, size <= maxBytes,
+                  let data = try? Data(contentsOf: fileURL),
+                  !data.isEmpty, data.count <= maxBytes else { return }
+            cache.store(data, key: cacheKey, kind: kind)
+        }
     }
 
     /// Gỡ khoá avatar khỏi tập đang tải dưới lock, ngữ cảnh đồng bộ

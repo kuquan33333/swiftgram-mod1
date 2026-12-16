@@ -32,12 +32,14 @@ with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as zout:
     for i in zin.infolist():
         zout.writestr(i,new if i.filename==info else zin.read(i.filename))
 zin.close(); shutil.move(tmp,path)
-# Verify read-back
+# Verify read-back cả hai khoá: iOS đọc CFBundleIcons~iphone trên iPhone,
+# chỉ verify CFBundleIcons thì khoá ~iphone hỏng vẫn lặng lẽ qua.
 z=zipfile.ZipFile(path); p=plistlib.loads(z.read(info))
-alt=p.get('CFBundleIcons',{}).get('CFBundleAlternateIcons',{})
-missing=[n for n in ICONS if n not in alt]
-print('Alternate icons sau chèn:',sorted(alt.keys()))
-if missing: sys.exit(f'LỖI: còn thiếu khai báo {missing}')
+for key in ('CFBundleIcons','CFBundleIcons~iphone'):
+    alt=p.get(key,{}).get('CFBundleAlternateIcons',{})
+    missing=[n for n in ICONS if n not in alt]
+    print(f'Alternate icons sau chèn ({key}):',sorted(alt.keys()))
+    if missing: sys.exit(f'LỖI: {key} còn thiếu khai báo {missing}')
 face_id_after=p.get(FACE_ID_KEY)
 print(FACE_ID_KEY+':',repr(face_id_after),'(giữ nguyên của app gốc)' if face_id_before==face_id_after and face_id_before else '(đã bổ sung vì Info.plist gốc thiếu/rỗng)')
 if not isinstance(face_id_after,str) or not face_id_after.strip():

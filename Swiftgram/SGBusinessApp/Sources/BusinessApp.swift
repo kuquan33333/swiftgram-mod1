@@ -69,11 +69,13 @@ public final class SGBusinessApp: @unchecked Sendable {
         }
         func drainer(
             jobStore: any SGJobStore,
-            gate: @escaping @Sendable (SGAccountKey) -> Bool
+            gate: @escaping @Sendable (SGAccountKey) -> Bool,
+            jobGate: @escaping @Sendable (SGJob) -> Bool
         ) -> SGTelegramJobDrainer {
             lock.lock(); defer { lock.unlock() }
             if let _drainer { return _drainer }
-            let created = SGTelegramJobDrainer(jobStore: jobStore, gate: gate)
+            let created = SGTelegramJobDrainer(
+                jobStore: jobStore, gate: gate, jobGate: jobGate)
             _drainer = created
             return created
         }
@@ -172,6 +174,19 @@ public final class SGBusinessApp: @unchecked Sendable {
         // Coordinator tự nhận sqliteStore làm safety store; client tạo qua
         // factory dưới đây cũng vậy, không còn trạng thái an toàn chỉ ở RAM.
         self.coordinator = SGBusinessCoordinator(flags: flags, store: sqliteStore)
+        // Bản cũ có thể đã kết nối Zalo/Fanpage trong khi cờ module vẫn
+        // mặc định tắt và không có công tắc UI để bật: automation và
+        // campaign khi đó không bao giờ chạy. Nick/Page còn tồn tại và
+        // chưa đăng xuất là bằng chứng người dùng đã kết nối rõ ràng.
+        var repairedFlags = coordinator.flags
+        for account in coordinator.store.allAccounts()
+        where account.state != .loggedOut {
+            repairedFlags.enableConnectedPlatform(account.key.platform)
+        }
+        if repairedFlags != coordinator.flags {
+            coordinator.flags = repairedFlags
+            saveFlags()
+        }
         // Snapshot plaintext cũ trong UserDefaults bị xoá hẳn: SQLite là
         // nguồn dữ liệu duy nhất, bản chụp cũ có thể làm sống lại khách
         // đã opt-out/xoá và lộ dữ liệu khách ngoài vùng bảo vệ của DB.
@@ -230,10 +245,11 @@ public final class SGBusinessApp: @unchecked Sendable {
         SGZaloWebClient(accountKey: accountKey, safetyStore: sqliteStore, jobStore: sqliteStore)
     }
 
-    /// Factory transport Zalo duy nhất ở tầng app: proxyGate BẮT BUỘC,
-    /// fail-closed. Nick Zalo phải có proxy HTTP/SOCKS5 đang gắn, healthy
-    /// còn hạn mới qua cổng; chưa gắn/proxy lỗi/hết hạn/gắn MTProto/session
-    /// khác nick đều bị chặn trước mọi thao tác mạng, không fallback IP thật.
+    /// Factory transport Zalo duy nhất ở tầng app, fail-closed theo lựa
+    /// chọn của từng nick: hoặc người dùng chọn rõ Không dùng proxy, hoặc
+    /// proxy HTTP/SOCKS5 đã gắn phải healthy còn hạn. Chưa chọn, proxy
+    /// lỗi/hết hạn, MTProto hoặc assignment lệch hồ sơ đều bị chặn trước
+    /// mọi thao tác mạng; tuyệt đối không fallback IP thật khi đã gắn proxy.
     /// Cổng kiểm tra lại ở mỗi lần gọi transport, không chỉ lúc tạo.
     /// Phiên Web mặc định cho một nick: imei gắn userAgent, cookie/secret
     /// chỉ giữ tham chiếu Keychain. userAgent cố định theo nick sau lần đầu.
@@ -256,31 +272,8 @@ public final class SGBusinessApp: @unchecked Sendable {
         // lại mỗi request để đổi proxy/mật khẩu có hiệu lực ngay và
         // không có đường nào chạy bằng IP thật.
         let urlSessionClient = SGZaloURLSessionClient(configurationProvider: {
-            let record = store.account(for: accountKey)
-            if record?.proxyID == nil, record?.allowsNoProxy == true,
-               proxyManager.profile(for: accountKey) == nil {
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.timeoutIntervalForRequest = 65
-                configuration.timeoutIntervalForResource = 120
-                configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-                return configuration
-            }
-            guard let profile = proxyManager.profile(for: accountKey),
-                  profile.kind == .http || profile.kind == .socks5 else {
-                throw SGProxyError.proxyRequired(account: accountKey)
-            }
-            try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
-            let password = profile.secretRef.flatMap { ref in
-                (try? SGBusinessKeychain().get(account: ref))
-                    .flatMap { String(data: $0, encoding: .utf8) }
-            }
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.connectionProxyDictionary =
-                try SGProxyProbeBuilder.proxyDictionary(profile: profile, password: password)
-            configuration.timeoutIntervalForRequest = 65
-            configuration.timeoutIntervalForResource = 120
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            return configuration
+            try Self.zaloURLSessionConfiguration(
+                accountKey: accountKey, proxyManager: proxyManager, store: store)
         })
         return SGZaloWebTransport(
             session: session,
@@ -312,6 +305,45 @@ public final class SGBusinessApp: @unchecked Sendable {
             secretStore: SGZaloKeychainSecretStore())
     }
 
+    /// Cấu hình mạng duy nhất cho mọi request thuộc nick Zalo, gồm cả
+    /// avatar/thumbnail CDN. Không có đường tải phụ bằng IP thật khi
+    /// nick đã gắn proxy hoặc chưa chọn rõ Không dùng proxy.
+    static func zaloURLSessionConfiguration(
+        accountKey: SGAccountKey,
+        proxyManager: SGProxyManager,
+        store: any SGBusinessStore
+    ) throws -> URLSessionConfiguration {
+        let record = store.account(for: accountKey)
+        let assigned = proxyManager.profile(for: accountKey)
+        if let recordedProxyID = record?.proxyID,
+           assigned?.id != recordedProxyID {
+            throw SGProxyError.proxyRequired(account: accountKey)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 65
+        configuration.timeoutIntervalForResource = 120
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if record?.proxyID == nil, record?.allowsNoProxy == true,
+           assigned == nil {
+            return configuration
+        }
+        guard let profile = assigned,
+              profile.kind == .http || profile.kind == .socks5 else {
+            throw SGProxyError.proxyRequired(account: accountKey)
+        }
+        try proxyManager.assertCanRun(account: accountKey, requiresProxy: true)
+        let password = profile.secretRef.flatMap { ref in
+            (try? SGBusinessKeychain().get(account: ref))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }
+        configuration.connectionProxyDictionary =
+            try SGProxyProbeBuilder.proxyDictionary(profile: profile, password: password)
+        return configuration
+    }
+
     public func makeFacebookPageClient(page: SGFacebookPage) -> SGFacebookPageClient {
         SGFacebookPageClient(page: page, safetyStore: sqliteStore, jobStore: sqliteStore)
     }
@@ -329,6 +361,13 @@ public final class SGBusinessApp: @unchecked Sendable {
         // báo được cấp sau lúc tạo lịch. Cùng mã nhắc nên không trùng.
         rescheduleAppointmentReminders()
         let aiConfig = loadAIConfig()
+        let aiHasKey = aiConfig?.apiKeyRef.flatMap { ref in
+            (try? SGBusinessKeychain().get(account: ref))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let todayLog = automationExecutor.automationLog(limit: 500).filter {
+            Calendar.current.isDateInToday($0.at)
+        }
         return SGBusinessHomeData(
             flags: coordinator.flags,
             accounts: coordinator.store.allAccounts(),
@@ -339,7 +378,9 @@ public final class SGBusinessApp: @unchecked Sendable {
             ai: SGAiSummary(
                 providerName: aiConfig.map { Self.providerTitle($0.provider) } ?? "Chưa kết nối",
                 modelName: aiConfig?.model ?? "",
-                isConnected: aiConfig != nil
+                isConnected: aiConfig != nil && aiHasKey,
+                repliedToday: todayLog.filter { $0.action == "enqueued" }.count,
+                handedOffToday: todayLog.filter { $0.action == "handoff" }.count
             ),
             aiConfig: aiConfig,
             revenueTodayVND: revenueTodayVND(),
@@ -421,16 +462,48 @@ public final class SGBusinessApp: @unchecked Sendable {
         let jobsByCampaign = Dictionary(grouping: allJobs) {
             $0.payload?.metadata["campaignID"] ?? ""
         }
+        let conversations = coordinator.store.conversations(platform: nil)
+        let orders = sqliteStore.allOrders().filter { $0.state != .cancelled }
         return ids.compactMap { id in
             guard let campaign = loadCampaign(id: id) else { return nil }
             let jobs = jobsByCampaign[id] ?? []
+            let succeeded = jobs.filter { $0.state == .succeeded }
+            var firstSentByCustomer: [UUID: Date] = [:]
+            for job in succeeded {
+                guard let text = job.payload?.metadata["customerID"],
+                      let customerID = UUID(uuidString: text) else { continue }
+                if let existing = firstSentByCustomer[customerID] {
+                    firstSentByCustomer[customerID] = min(existing, job.updatedAt)
+                } else {
+                    firstSentByCustomer[customerID] = job.updatedAt
+                }
+            }
+            // Chỉ tính dấu hiệu quan sát được sau khi gửi: hội thoại đúng
+            // nick/khách còn cần trả lời hoặc chưa đọc và có hoạt động mới
+            // hơn job; đơn của đúng khách tạo trong 30 ngày sau job đầu.
+            // Đây là attribution vận hành, không khẳng định nhân quả tuyệt đối.
+            let replies = firstSentByCustomer.filter { customerID, sentAt in
+                conversations.contains {
+                    $0.key.account == campaign.account
+                        && $0.customerID == customerID
+                        && $0.lastMessageAt > sentAt
+                        && ($0.needsReply || $0.unreadCount > 0)
+                }
+            }.count
+            let attributedOrders = orders.filter { order in
+                guard let sentAt = firstSentByCustomer[order.customerID] else {
+                    return false
+                }
+                return order.createdAt > sentAt
+                    && order.createdAt <= sentAt.addingTimeInterval(30 * 24 * 60 * 60)
+            }.count
             let accountName = coordinator.store.account(for: campaign.account)?.displayName
                 ?? campaign.account.localAccountID
             return SGCampaignSummary(
                 id: id, name: campaign.name, accountName: accountName,
-                sent: jobs.filter { $0.state == .succeeded }.count,
+                sent: succeeded.count,
                 total: jobs.count,
-                replies: 0, orders: 0,
+                replies: replies, orders: attributedOrders,
                 failures: jobs.filter { $0.state == .failed || $0.state == .deadLetter }.count,
                 isRunning: !campaign.paused && jobs.contains { $0.state == .queued || $0.state == .running }
             )
@@ -501,11 +574,6 @@ public final class SGBusinessApp: @unchecked Sendable {
         var secretRef = existing?.secretRef
         if !form.password.isEmpty {
             secretRef = "proxy.\(id).password"
-            do {
-                try SGBusinessKeychain().set(Data(form.password.utf8), account: secretRef!)
-            } catch {
-                return (nil, "Không cất được mật khẩu proxy vào Keychain.")
-            }
         }
         let profile = SGProxyProfile(
             id: id, name: form.name, kind: kind, host: form.host, port: form.port,
@@ -513,10 +581,44 @@ public final class SGBusinessApp: @unchecked Sendable {
             secretRef: secretRef,
             countryCode: form.countryCode.isEmpty ? nil : form.countryCode,
             pinnedExitIP: existing?.pinnedExitIP)
+        // Validate trước khi chạm Keychain: hồ sơ sai không được ghi đè
+        // mật khẩu của proxy đang chạy.
+        guard profile.isValid else {
+            return (nil, "Hồ sơ proxy không hợp lệ. Kiểm tra máy chủ và cổng.")
+        }
+        let oldPassword = existing?.secretRef.flatMap { ref in
+            (try? SGBusinessKeychain().get(account: ref))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let credentialChanged = !form.password.isEmpty && form.password != oldPassword
+        if credentialChanged, let secretRef {
+            do {
+                try SGBusinessKeychain().set(Data(form.password.utf8), account: secretRef)
+                let readBack = try SGBusinessKeychain().get(account: secretRef)
+                guard readBack == Data(form.password.utf8) else {
+                    throw SGBusinessStorageError.keychainFailed(-1)
+                }
+            } catch {
+                return (nil, "Không cất được mật khẩu proxy vào Keychain.")
+            }
+        }
         do {
             try proxyManager.upsert(profile)
         } catch {
+            // Khôi phục mật khẩu cũ nếu manager từ chối sau khi đã ghi.
+            if credentialChanged, let secretRef {
+                if let oldPassword {
+                    try? SGBusinessKeychain().set(Data(oldPassword.utf8), account: secretRef)
+                } else {
+                    SGBusinessKeychain().delete(account: secretRef)
+                }
+            }
             return (nil, "Hồ sơ proxy không hợp lệ. Kiểm tra máy chủ và cổng.")
+        }
+        if credentialChanged {
+            // Cùng host/port/secretRef nhưng mật khẩu khác có thể là tài
+            // khoản proxy/IP thoát khác: health cũ không còn bằng chứng.
+            proxyManager.invalidateHealth(profileID: id)
         }
         guard let saved = proxyManager.profile(id: id) else {
             return (nil, "Không lưu được proxy.")
@@ -614,6 +716,10 @@ public final class SGBusinessApp: @unchecked Sendable {
         }
         records.append(record)
         sqliteStore.setSafetyValue(records, forKey: Self.consentRecordsKey)
+        guard sqliteStore.safetyValue(
+            [SGConsentRecord].self, forKey: Self.consentRecordsKey) == records else {
+            return "Chưa lưu được đồng ý/thu hồi vào cơ sở dữ liệu. Chưa coi thay đổi này là đã có hiệu lực; thử lại trước khi gửi chiến dịch."
+        }
         return nil
     }
 
@@ -623,10 +729,94 @@ public final class SGBusinessApp: @unchecked Sendable {
     private func campaignProxyGate(account: SGAccountKey) -> Bool {
         let record = coordinator.store.account(for: account)
         let assigned = proxyManager.profile(for: account)
-        if record?.proxyID != nil && assigned == nil { return false }
-        if record?.proxyID == nil, record?.allowsNoProxy == true, assigned == nil { return true }
-        if assigned == nil { return true }
-        return proxyManager.canRun(account: account, requiresProxy: true)
+        if let recordedProxyID = record?.proxyID {
+            guard assigned?.id == recordedProxyID else { return false }
+            return proxyManager.canRun(account: account, requiresProxy: true)
+        }
+        if assigned != nil {
+            // Manager có assignment nhưng hồ sơ nick không ghi: trạng thái
+            // lệch, không tự suy diễn chạy không proxy hay dùng proxy đó.
+            return false
+        }
+        if account.platform == .zalo {
+            // Zalo chưa chọn proxy và chưa chọn rõ Không dùng proxy thì
+            // đóng cổng ngay từ enqueue, không xếp job chờ lỗi lúc gửi.
+            return record?.allowsNoProxy == true
+        }
+        return true
+    }
+
+    /// Cổng cuối ngay trước khi chạm mạng cho mọi kênh. Job campaign và
+    /// automation có thể nằm hàng đợi lâu; consent/opt-out/kill switch/
+    /// cờ module/tài khoản/proxy phải còn đúng tại thời điểm gửi.
+    /// Tin người thật gửi tay không bị chặn bởi consent campaign, nhưng
+    /// vẫn phải qua tài khoản/cờ nền tảng/proxy và kill switch tổng.
+    func jobSendGate(_ job: SGJob) -> Bool {
+        let flags = coordinator.flags
+        guard !flags.killSwitch,
+              flags.platformEnabled(job.account.platform),
+              coordinator.store.account(for: job.account)?.canSend == true,
+              campaignProxyGate(account: job.account) else {
+            return false
+        }
+        let metadata = job.payload?.metadata ?? [:]
+        if metadata["campaignID"] != nil {
+            guard flags.campaigns,
+                  let customerText = metadata["customerID"],
+                  let customerID = UUID(uuidString: customerText),
+                  let customer = coordinator.store.allCustomers().first(where: {
+                      $0.id == customerID
+                  }),
+                  let recipientID = job.payload?.recipientID,
+                  customer.identities.contains(where: {
+                      $0.account == job.account && $0.remoteUserID == recipientID
+                  }) else {
+                return false
+            }
+            return SGConsentPolicy().canContact(
+                customer: customer, purpose: .campaign,
+                records: loadConsentRecords(), account: job.account)
+        }
+        if let source = metadata["automationSource"] {
+            guard flags.automation else { return false }
+            if source == "ai" && !flags.aiAutoReply { return false }
+            if source.hasPrefix("rule-") {
+                let ruleID = String(source.dropFirst("rule-".count))
+                guard loadRules().contains(where: {
+                    $0.id.uuidString == ruleID && $0.enabled
+                }) else { return false }
+            }
+            if let customerText = metadata["customerID"],
+               let customerID = UUID(uuidString: customerText),
+               !customerText.isEmpty,
+               let customer = coordinator.store.allCustomers().first(where: {
+                   $0.id == customerID
+               }) {
+                return SGConsentPolicy().canContact(
+                    customer: customer, purpose: .reply,
+                    records: loadConsentRecords(), account: job.account)
+            }
+        }
+        return true
+    }
+
+    func drainCampaignAccount(_ account: SGAccountKey) {
+        switch account.platform {
+        case .telegram:
+            drainTelegramJobs(account: account)
+        case .zalo:
+            drainZaloJobs(key: account)
+        case .facebookPage:
+            let page = SGFacebookPage(
+                id: account.localAccountID,
+                name: coordinator.store.account(for: account)?.displayName
+                    ?? account.localAccountID,
+                accountKey: account,
+                tokenRef: SGFBOAuth.tokenRef(pageID: account.localAccountID))
+            drainFacebookJobs(page: page)
+        case .facebookPersonal:
+            break
+        }
     }
 
     /// Tạo campaign = lập kế hoạch + xếp job thật ngay, qua đủ kiểm tra
@@ -642,19 +832,17 @@ public final class SGBusinessApp: @unchecked Sendable {
         }
         // Tạo campaign là hành động rõ ràng của người dùng: bật cờ campaign.
         // Kill switch vẫn chặn tuyệt đối ở coordinator.
-        if !coordinator.flags.campaigns {
-            var flags = coordinator.flags
-            flags.campaigns = true
+        var flags = coordinator.flags
+        flags.campaigns = true
+        flags.enableConnectedPlatform(account.key.platform)
+        if flags != coordinator.flags {
             self.flags = flags
         }
         var campaign = SGCampaign(name: name, template: template, account: account.key)
         let enqueued = planAndEnqueue(campaign: campaign)
-        // Campaign Telegram trước đây xếp job rồi không ai drain: job
-        // nằm queued vĩnh viễn. Drain ngay (job giãn cách tương lai
-        // vẫn chờ tới giờ hẹn ở lượt drain sau/đăng ký sender).
-        if account.key.platform == .telegram {
-            drainTelegramJobs(account: account.key)
-        }
+        // Drain ngay mọi kênh; job giãn cách tương lai vẫn chờ tới giờ
+        // hẹn ở lượt drain sau/đăng ký sender/listener.
+        drainCampaignAccount(account.key)
         campaign.paused = enqueued == 0
         saveCampaign(campaign)
         return SGCampaignSummary(
@@ -707,9 +895,7 @@ public final class SGBusinessApp: @unchecked Sendable {
                 spacingSeconds: campaign.spacingSeconds,
                 now: Date())
             _ = planAndEnqueue(campaign: campaign)
-            if campaign.account.platform == .telegram {
-                drainTelegramJobs(account: campaign.account)
-            }
+            drainCampaignAccount(campaign.account)
         } else {
             campaign.paused = true
             saveCampaign(campaign)
@@ -791,12 +977,19 @@ public final class SGBusinessApp: @unchecked Sendable {
                 if stored.apiKeyRef == nil || stored.apiKeyRef?.isEmpty == true {
                     stored.apiKeyRef = "ai.\(config.provider.rawValue).api-key"
                 }
-                if let data = try? JSONEncoder().encode(stored) {
-                    self.defaults.set(data, forKey: "sg.business.ai-config.v1")
-                }
+                // Ghi và đọc lại key trước: Keychain lỗi thì không lưu cấu
+                // hình mới rồi báo như đã kết nối.
                 if !apiKey.isEmpty, let ref = stored.apiKeyRef {
-                    try? SGBusinessKeychain().set(Data(apiKey.utf8), account: ref)
+                    do {
+                        try SGBusinessKeychain().set(Data(apiKey.utf8), account: ref)
+                        guard try SGBusinessKeychain().get(account: ref)
+                            == Data(apiKey.utf8) else { return }
+                    } catch {
+                        return
+                    }
                 }
+                guard let data = try? JSONEncoder().encode(stored) else { return }
+                self.defaults.set(data, forKey: "sg.business.ai-config.v1")
             },
             onUpsertCustomer: { [weak self] customer in
                 self?.coordinator.store.upsertCustomer(customer); self?.persist()
@@ -1107,8 +1300,11 @@ public final class SGBusinessApp: @unchecked Sendable {
                 self?.wipeAllBusinessData(confirmation: confirmation)
                     ?? "Ứng dụng chưa sẵn sàng."
             },
-            avatarImageDataProvider: { [weak self] key in
-                self?.cachedAvatarImage(key: key)
+            avatarImageDataProvider: { [weak self] summary in
+                self?.cachedAvatarImage(summary: summary)
+            },
+            mediaThumbnailDataProvider: { [weak self] summary, url in
+                self?.cachedMediaThumbnail(summary: summary, url: url)
             }
         )
     }
@@ -1222,6 +1418,9 @@ public final class SGBusinessApp: @unchecked Sendable {
             setFanpageState(.connected, detail: nil)
             coordinator.store.upsertAccount(SGBusinessAccount(
                 key: page.accountKey, displayName: option.name, state: .active))
+            var flags = coordinator.flags
+            flags.enableConnectedPlatform(.facebookPage)
+            if flags != coordinator.flags { self.flags = flags }
             makeFacebookPageClient(page: page).markReconnected()
             persist()
             Task { [weak self] in _ = await self?.syncPushRegistration() }
@@ -1359,7 +1558,24 @@ public final class SGBusinessApp: @unchecked Sendable {
     }
 
     private static func httpData(_ request: URLRequest) async throws -> (Data, Int) {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        // Relay/OAuth mang API key/token: không dùng shared session,
+        // không cookie/cache, không redirect sang host khác hoặc http.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 60
+        let delegate = SGSameHostHTTPSRedirectDelegate(
+            allowedHost: request.url?.host)
+        let session = URLSession(
+            configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= 5 * 1024 * 1024 else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -1454,6 +1670,43 @@ public final class SGBusinessApp: @unchecked Sendable {
 
 }
 
+
+/// Chặn redirect đổi host hoặc hạ https xuống http cho request mang
+/// API key/token. Delegate chỉ dùng trong một session ephemeral ngắn.
+final class SGSameHostHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private let allowedHost: String?
+    init(allowedHost: String?) { self.allowedHost = allowedHost }
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url,
+              url.scheme == "https",
+              let allowedHost,
+              url.host == allowedHost else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
+/// Avatar/thumbnail CDN có thể redirect sang host CDN khác nhưng
+/// tuyệt đối không hạ https xuống http. Session vẫn giữ proxy của nick.
+final class SGHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(request.url?.scheme == "https" ? request : nil)
+    }
+}
 
 /// Adapter Keychain cho cookie/secretKey/session metadata của nick Zalo.
 public struct SGZaloKeychainSecretStore: SGZaloSecretStore {

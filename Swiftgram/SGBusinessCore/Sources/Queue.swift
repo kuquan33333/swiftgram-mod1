@@ -29,6 +29,10 @@ public enum SGJobState: String, Codable, Sendable {
              (.validated, .queued), (.validated, .cancelled),
              (.queued, .running), (.queued, .paused), (.queued, .cancelled),
              (.running, .succeeded), (.running, .failed), (.running, .unknown), (.running, .cancelRequested),
+             // Chỉ dùng khi cổng an toàn đóng SAU claim nhưng TRƯỚC mọi
+             // thao tác mạng (opt-out/kill switch/proxy): job chắc chắn
+             // chưa gửi nên tạm dừng để kiểm tra lại khi chạy tiếp.
+             (.running, .paused),
              (.running, .queued), (.running, .deadLetter), (.queued, .deadLetter),
              (.paused, .queued), (.paused, .cancelled),
              (.cancelRequested, .cancelled), (.cancelRequested, .unknown),

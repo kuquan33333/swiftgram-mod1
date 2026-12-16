@@ -109,12 +109,25 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 throw SGBusinessStorageError.unsupportedSchemaVersion(version)
             }
             if version > 0, version < SGBusinessSchema.currentVersion {
-                // Sao lưu file DB trước khi nâng cấp (best-effort: checkpoint
-                // WAL rồi chép file; lỗi sao lưu không chặn migration).
-                try? executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
+                // Sao lưu là điều kiện tiên quyết của migration: backup
+                // lỗi thì dừng, không nâng cấp mù trên dữ liệu khách thật.
+                try executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
                 let backupPath = path + ".pre-v\(SGBusinessSchema.currentVersion).bak"
-                if !FileManager.default.fileExists(atPath: backupPath) {
-                    try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
+                if FileManager.default.fileExists(atPath: backupPath) {
+                    let size = (try? FileManager.default.attributesOfItem(
+                        atPath: backupPath)[.size] as? NSNumber)?.int64Value ?? 0
+                    guard size > 0 else {
+                        throw SGBusinessStorageError.statementFailed(
+                            "migration-backup-empty")
+                    }
+                } else {
+                    try FileManager.default.copyItem(atPath: path, toPath: backupPath)
+                    let size = (try? FileManager.default.attributesOfItem(
+                        atPath: backupPath)[.size] as? NSNumber)?.int64Value ?? 0
+                    guard size > 0 else {
+                        throw SGBusinessStorageError.statementFailed(
+                            "migration-backup-empty")
+                    }
                 }
             }
             if version < SGBusinessSchema.currentVersion {
@@ -182,17 +195,28 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    private func migrationBackupPaths() -> [String] {
+        let directory = (path as NSString).deletingLastPathComponent
+        let base = (path as NSString).lastPathComponent
+        let names = (try? FileManager.default.contentsOfDirectory(
+            atPath: directory.isEmpty ? "." : directory)) ?? []
+        return names.filter {
+            $0.hasPrefix(base + ".pre-v") && $0.hasSuffix(".bak")
+        }.map {
+            directory.isEmpty ? $0 : (directory as NSString).appendingPathComponent($0)
+        }
+    }
+
     private func applyFileProtection() {
         #if canImport(Darwin)
         // completeUntilFirstUserAuthentication: đọc được sau lần mở khoá đầu
         // tiên (automation nền), vẫn mã hoá khi máy chưa mở khoá sau khởi động.
-        for suffix in ["", "-wal", "-shm", ".pre-v\(SGBusinessSchema.currentVersion).bak"] {
-            let file = path + suffix
-            if FileManager.default.fileExists(atPath: file) {
-                try? FileManager.default.setAttributes(
-                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                    ofItemAtPath: file)
-            }
+        var files = ["", "-wal", "-shm"].map { path + $0 }
+        files.append(contentsOf: migrationBackupPaths())
+        for file in files where FileManager.default.fileExists(atPath: file) {
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: file)
         }
         #endif
     }
@@ -260,6 +284,9 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 // Snapshot coordinator cũng chứa mục theo nick: lọc bỏ để
                 // restart không khôi phục rate-limit/dedupe/takeover đã xoá.
                 try scrubCoordinatorSnapshotsLocked(account: key)
+                try scrubAutomationBlobsLocked(
+                    account: key, customerID: nil,
+                    conversationDescriptions: [])
                 try scrubConsentRecordsLocked { $0.filter { $0.account != key } }
                 for prefix in Self.safetyPrefixes(for: key) {
                     try runLocked(
@@ -323,6 +350,89 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         }
     }
 
+    private static func chatHistoryKey(_ conversation: SGConversationKey) -> String {
+        let encoded = Data(conversation.remoteConversationID.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "chat-history.v1.\(conversation.account.platform.rawValue)"
+            + ".\(conversation.account.localAccountID).\(encoded)"
+    }
+
+    /// Automation state/tasks/log là blob JSON dùng chung nhiều nick/khách.
+    /// Lọc đúng phần của nick/khách bị xoá, giữ phần còn lại; blob hỏng
+    /// thì xoá hẳn thay vì giữ preview tin của người đã yêu cầu xoá.
+    private func scrubAutomationBlobsLocked(
+        account: SGAccountKey?, customerID: UUID?,
+        conversationDescriptions: Set<String>
+    ) throws {
+        func loadObject(_ key: String) -> Any? {
+            guard let raw = try? payloadsLocked(
+                "SELECT value FROM safety_state WHERE key=?", [.text(key)]),
+                  let encoded = raw.first.flatMap({ $0 }),
+                  let data = Data(base64Encoded: encoded) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+        func saveObject(_ object: Any, _ key: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            try runLocked(
+                "UPDATE safety_state SET value=? WHERE key=?",
+                [.text(data.base64EncodedString()), .text(key)])
+        }
+        func matchesConversation(_ value: Any?) -> Bool {
+            guard let dict = value as? [String: Any],
+                  let accountDict = dict["account"] as? [String: Any],
+                  let platform = accountDict["platform"] as? String,
+                  let localID = accountDict["localAccountID"] as? String,
+                  let remoteID = dict["remoteConversationID"] as? String else {
+                return false
+            }
+            if let account,
+               platform == account.platform.rawValue,
+               localID == account.localAccountID {
+                return true
+            }
+            let description = "\(platform):\(localID)/\(remoteID)"
+            return conversationDescriptions.contains(description)
+        }
+
+        let stateKey = "automation.executor.state.v1"
+        if let object = loadObject(stateKey) {
+            if var dict = object as? [String: Any],
+               var conversations = dict["conversations"] as? [String: Any] {
+                conversations = conversations.filter { key, _ in
+                    if let account, key.hasPrefix("\(account)/") { return false }
+                    return !conversationDescriptions.contains(key)
+                }
+                dict["conversations"] = conversations
+                try saveObject(dict, stateKey)
+            } else {
+                try runLocked(
+                    "DELETE FROM safety_state WHERE key=?", [.text(stateKey)])
+            }
+        }
+        for key in ["automation.handoff.tasks.v1", "automation.log.v1"] {
+            guard let object = loadObject(key) else { continue }
+            guard let rows = object as? [[String: Any]] else {
+                try runLocked(
+                    "DELETE FROM safety_state WHERE key=?", [.text(key)])
+                continue
+            }
+            let kept = rows.filter { row in
+                if matchesConversation(row["conversation"]) { return false }
+                if let customerID,
+                   (row["customerID"] as? String) == customerID.uuidString {
+                    return false
+                }
+                return true
+            }
+            if kept.count != rows.count {
+                try saveObject(kept, key)
+            }
+        }
+    }
+
     private static func safetyPrefixes(for key: SGAccountKey) -> [String] {
         let account = key.description
         return [
@@ -333,6 +443,11 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             "dedupe.zalo.\(account)/",
             "rateLimit.coordinator.\(account).",
             "rateLimit.zalo.\(account).",
+            "rateLimit.facebook-automation.\(account).",
+            "rateLimit.telegram-automation.\(account).",
+            "chat-history.v1.\(key.platform.rawValue).\(key.localAccountID).",
+            "group-invited.\(key.platform.rawValue).\(key.localAccountID).",
+            "group-invite-log.v1.\(key.platform.rawValue).\(key.localAccountID)",
         ]
     }
 
@@ -491,7 +606,15 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                             "DELETE FROM safety_state WHERE key LIKE ? ESCAPE '\\'",
                             [.text(Self.escapedLikePrefix(prefix) + "%")])
                     }
+                    try runLocked(
+                        "DELETE FROM safety_state WHERE key=?",
+                        [.text(Self.chatHistoryKey(summary.key))])
                 }
+                try scrubAutomationBlobsLocked(
+                    account: nil, customerID: id,
+                    conversationDescriptions: Set(conversationRows.compactMap {
+                        decode(SGConversationSummary.self, $0)?.key.description
+                    }))
                 // Cửa sổ Facebook theo PSID của identity khách.
                 let identityRows = try rowsLocked(
                     "SELECT platform, remote_user_id, local_account_id FROM customer_identities WHERE customer_id=?",
@@ -843,8 +966,10 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
 
     public func catalogProducts() -> [SGCRMProductRecord] {
         perform([]) {
+            // SQLite ORDER BY name dùng collation nhị phân nên "Áo" xếp
+            // sau "Quần"; sắp theo locale tiếng Việt ở tầng Swift.
             try rowsLocked(
-                "SELECT id, name, price_vnd, stock, active FROM products ORDER BY name",
+                "SELECT id, name, price_vnd, stock, active FROM products",
                 []).compactMap { row in
                     guard row.count == 5, let id = row[0], let name = row[1]
                     else { return nil }
@@ -853,6 +978,9 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                         priceVND: row[2].flatMap(Int.init) ?? 0,
                         stock: row[3].flatMap(Int.init),
                         isActive: (row[4].flatMap(Int.init) ?? 1) != 0)
+                }.sorted {
+                    let order = $0.name.localizedStandardCompare($1.name)
+                    return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
                 }
         }
     }
@@ -1615,6 +1743,18 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                         "UPDATE jobs SET payload=?, last_error=NULL WHERE idempotency_key=?",
                         [.text(try encode(job)), .text(job.idempotencyKey)])
                 }
+                // Lịch sử chat đầy đủ và nhật ký mời nhóm cũng là lịch sử:
+                // khoá không cập nhật từ trước cutoff thì xoá. Hội thoại
+                // còn hoạt động gần đây giữ nguyên theo lựa chọn retention.
+                _ = try runLockedReturningChanges(
+                    """
+                    DELETE FROM safety_state
+                    WHERE updated_at<? AND (
+                        key LIKE 'chat-history.v1.%'
+                        OR key LIKE 'group-invite-log.v1.%'
+                        OR key LIKE 'group-invited.%')
+                    """,
+                    [.double(epoch)])
                 // audit_log chỉ có ở schema v1 đầy đủ; DB dev thiếu bảng
                 // thì bỏ qua thay vì làm hỏng cả lượt dọn.
                 var audit = 0
@@ -1664,10 +1804,15 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             try executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
             try executeLocked("VACUUM")
             try executeLocked("PRAGMA wal_checkpoint(TRUNCATE)")
-            // Bản sao lưu trước migration cũng chứa toàn bộ dữ liệu cũ:
-            // giữ lại là xoá toàn bộ thành giả.
-            try? FileManager.default.removeItem(
-                atPath: path + ".pre-v\(SGBusinessSchema.currentVersion).bak")
+            // Mọi bản sao lưu trước migration đều chứa dữ liệu cũ: giữ
+            // lại bất kỳ bản nào cũng làm xoá toàn bộ thành giả.
+            for backup in migrationBackupPaths() {
+                try FileManager.default.removeItem(atPath: backup)
+                guard !FileManager.default.fileExists(atPath: backup) else {
+                    throw SGBusinessStorageError.statementFailed(
+                        "migration-backup-delete-failed")
+                }
+            }
             applyFileProtection()
             return true
             #else

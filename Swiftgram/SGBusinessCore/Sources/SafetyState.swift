@@ -60,7 +60,11 @@ public extension SGSafetyStateStore {
             setSafetyData(nil, forKey: key)
             return
         }
-        setSafetyData(try? JSONEncoder().encode(value), forKey: key)
+        // Encode lỗi tuyệt đối không được biến thành xoá dữ liệu cũ:
+        // consent/proxy snapshot/rate-limit cũ vẫn an toàn hơn trạng
+        // thái rỗng khiến hệ thống tưởng chưa từng có giới hạn.
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        setSafetyData(data, forKey: key)
     }
 
     // MARK: - Bản mặc định (một tiến trình; SQLite/bộ nhớ ghi đè nguyên tử)

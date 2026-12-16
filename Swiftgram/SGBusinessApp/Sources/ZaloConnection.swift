@@ -91,6 +91,9 @@ extension SGBusinessApp {
                 if let name = transport.displayName, !name.isEmpty { account.displayName = name }
                 coordinator.store.upsertAccount(account)
             }
+            var flags = coordinator.flags
+            flags.enableConnectedPlatform(.zalo)
+            if flags != coordinator.flags { self.flags = flags }
             startZaloListener(key: key, client: client, transport: transport)
             // Job text/media đang xếp từ trước khi đăng nhập lại
             // được drain tiếp, không nằm chờ tới lần gửi kế tiếp.
@@ -261,6 +264,9 @@ extension SGBusinessApp {
                         try await mediaTransport.sendMedia(
                             conversationID: conversationID, isGroup: isGroup,
                             caption: caption, attachments: attachments)
+                    },
+                    sendGate: { [weak self] job in
+                        self?.jobSendGate(job) ?? false
                     })
                 if processed != nil {
                     continue

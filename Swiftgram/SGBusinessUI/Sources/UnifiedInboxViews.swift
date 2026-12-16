@@ -21,7 +21,8 @@ public struct SGUnifiedInboxView: View {
     /// Kéo để làm mới: tầng app nạp lại tóm tắt rồi trả container mới.
     /// Trả nil nghĩa là giữ nguyên dữ liệu hiện tại (ví dụ lỗi mạng đã báo riêng).
     private let onRefresh: (() async -> SGUnifiedInboxContainer?)?
-    private let avatarImageProvider: ((String) -> UIImage?)?
+    private let avatarImageProvider: ((SGConversationSummary) -> UIImage?)?
+    private let mediaThumbnailProvider: ((SGConversationSummary, URL) -> UIImage?)?
     /// Có action chat thì bấm hội thoại Zalo/Facebook mở màn chat trong
     /// module (sheet, Đóng lùi đúng một cấp) và không gọi `onSelect` cho
     /// hội thoại đó. Để nil giữ nguyên hành vi cũ: mọi lựa chọn đều qua
@@ -38,7 +39,8 @@ public struct SGUnifiedInboxView: View {
         onSelect: @escaping (SGUnifiedInboxRoute) -> Void,
         onFilterChanged: ((SGInboxPlatformFilter) -> Void)? = nil,
         onRefresh: (() async -> SGUnifiedInboxContainer?)? = nil,
-        avatarImageProvider: ((String) -> UIImage?)? = nil,
+        avatarImageProvider: ((SGConversationSummary) -> UIImage?)? = nil,
+        mediaThumbnailProvider: ((SGConversationSummary, URL) -> UIImage?)? = nil,
         chatActions: SGChatActions? = nil,
         chatQuickReplies: [SGChatQuickReply] = [],
         chatAccountNameProvider: ((SGAccountKey) -> String?)? = nil,
@@ -51,6 +53,7 @@ public struct SGUnifiedInboxView: View {
         self.onFilterChanged = onFilterChanged
         self.onRefresh = onRefresh
         self.avatarImageProvider = avatarImageProvider
+        self.mediaThumbnailProvider = mediaThumbnailProvider
         self.chatActions = chatActions
         self.chatQuickReplies = chatQuickReplies
         self.chatAccountNameProvider = chatAccountNameProvider
@@ -89,6 +92,7 @@ public struct SGUnifiedInboxView: View {
                         quickReplies: chatQuickReplies,
                         sendBlockedReason: chatSendBlockedReasonProvider?(chatSummary),
                         avatarImageProvider: avatarImageProvider,
+                        mediaThumbnailProvider: mediaThumbnailProvider,
                         onCancel: { self.chatSummary = nil }
                     )
                 }
@@ -207,16 +211,16 @@ public struct SGInboxFilterBar: View {
 /// giờ bên phải, pill chưa đọc, biểu tượng ghim/tắt thông báo/cần trả lời.
 public struct SGConversationRow: View {
     public let item: SGConversationSummary
-    public var avatarImageProvider: ((String) -> UIImage?)?
+    public var avatarImageProvider: ((SGConversationSummary) -> UIImage?)?
 
-    public init(item: SGConversationSummary, avatarImageProvider: ((String) -> UIImage?)? = nil) {
+    public init(item: SGConversationSummary, avatarImageProvider: ((SGConversationSummary) -> UIImage?)? = nil) {
         self.item = item
         self.avatarImageProvider = avatarImageProvider
     }
 
     public var body: some View {
         HStack(spacing: 12) {
-            SGConversationAvatar(title: item.title, platform: item.key.account.platform, avatarCacheKey: item.avatarCacheKey, imageProvider: avatarImageProvider)
+            SGConversationAvatar(title: item.title, platform: item.key.account.platform, avatarCacheKey: item.avatarCacheKey, imageProvider: avatarImageProvider.map { provider in { _ in provider(item) } })
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(item.title.isEmpty ? item.key.remoteConversationID : item.title)
@@ -306,7 +310,7 @@ public struct SGConversationRow: View {
 }
 
 /// Avatar chữ cái đầu với màu ổn định theo tên + huy hiệu nền tảng ở góc.
-/// Ảnh thật qua provider của tầng tích hợp, URL https hoặc file local; thiếu ảnh thì chữ cái.
+/// Ảnh thật qua provider theo đúng nick của tầng tích hợp hoặc file local; thiếu provider/cache thì chữ cái, không tự tải URL.
 public struct SGConversationAvatar: View {
     public let title: String
     public let platform: SGPlatform
@@ -328,29 +332,11 @@ public struct SGConversationAvatar: View {
         if key.hasPrefix("/") { return UIImage(contentsOfFile: key) }
         return nil
     }
-    private var remoteURL: URL? {
-        // Tầng app đã cấp provider cache có trần dung lượng thì không
-        // tải thẳng bằng AsyncImage/URLCache không trần nữa: ảnh trượt
-        // cache hiện chữ cái đầu, provider tải nền và cất vào cache.
-        guard imageProvider == nil,
-              let key = avatarCacheKey, let url = URL(string: key), url.scheme == "https" else { return nil }
-        return url
-    }
-
     public var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
                 if let image = resolvedImage {
                     Image(uiImage: image).resizable().scaledToFill()
-                } else if let url = remoteURL {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Circle().fill(Self.color(for: title))
-                                .overlay(Text(Self.initials(title)).font(.system(size: size * 0.36, weight: .semibold)).foregroundColor(.white))
-                        }
-                    }
                 } else {
                     Circle().fill(Self.color(for: title))
                         .overlay(Text(Self.initials(title)).font(.system(size: size * 0.36, weight: .semibold)).foregroundColor(.white))

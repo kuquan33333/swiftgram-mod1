@@ -212,7 +212,8 @@ public struct SGExternalChatView: View {
     /// nhập lại, ngoài cửa sổ 24 giờ của Fanpage...). Khác nil thì nút
     /// gửi bị khoá và lý do hiện rõ trên ô nhập.
     public var sendBlockedReason: String?
-    public var avatarImageProvider: ((String) -> UIImage?)?
+    public var avatarImageProvider: ((SGConversationSummary) -> UIImage?)?
+    public var mediaThumbnailProvider: ((SGConversationSummary, URL) -> UIImage?)?
     /// Chỉ truyền khi màn hình là gốc của sheet. Đẩy trong ngăn xếp thì
     /// để nil để dùng nút quay lại hệ thống (lùi một cấp).
     public var onCancel: (() -> Void)?
@@ -254,7 +255,8 @@ public struct SGExternalChatView: View {
         actions: SGChatActions = SGChatActions(),
         quickReplies: [SGChatQuickReply] = [],
         sendBlockedReason: String? = nil,
-        avatarImageProvider: ((String) -> UIImage?)? = nil,
+        avatarImageProvider: ((SGConversationSummary) -> UIImage?)? = nil,
+        mediaThumbnailProvider: ((SGConversationSummary, URL) -> UIImage?)? = nil,
         initialMessages: [SGChatMessage] = [],
         onCancel: (() -> Void)? = nil
     ) {
@@ -264,6 +266,7 @@ public struct SGExternalChatView: View {
         self.quickReplies = quickReplies
         self.sendBlockedReason = sendBlockedReason
         self.avatarImageProvider = avatarImageProvider
+        self.mediaThumbnailProvider = mediaThumbnailProvider
         self.onCancel = onCancel
         _messages = State(initialValue: initialMessages)
         _loadState = State(initialValue: actions.onLoadMessages == nil ? .notConnected : .loading)
@@ -431,7 +434,7 @@ public struct SGExternalChatView: View {
                 platform: platform,
                 size: 36,
                 avatarCacheKey: summary.avatarCacheKey,
-                imageProvider: avatarImageProvider
+                imageProvider: avatarImageProvider.map { provider in { _ in provider(summary) } }
             )
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
@@ -541,6 +544,9 @@ public struct SGExternalChatView: View {
                             message: message,
                             platformName: SGPlatformBadge.name(platform),
                             showSenderName: summary.kind == .group && !message.isOutgoing,
+                            thumbnailImageProvider: mediaThumbnailProvider.map { provider in
+                                { url in provider(summary, url) }
+                            },
                             onRetry: { retry(message) }
                         )
                         .id(message.id)
@@ -1300,6 +1306,7 @@ struct SGChatBubbleView: View {
     let message: SGChatMessage
     let platformName: String
     var showSenderName: Bool = false
+    var thumbnailImageProvider: ((URL) -> UIImage?)?
     var onRetry: (() -> Void)?
 
     @Environment(\.openURL) private var openURL
@@ -1440,18 +1447,12 @@ struct SGChatBubbleView: View {
             if attachment.kind.showsThumbnail,
                let thumbnailURL = attachment.thumbnailURL {
                 ZStack {
-                    AsyncImage(url: thumbnailURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            incomingThumbnailPlaceholder(attachment)
-                        default:
-                            ZStack {
-                                Color.secondary.opacity(0.2)
-                                ProgressView()
-                            }
-                        }
+                    if let image = thumbnailImageProvider?(thumbnailURL) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        // Chưa có provider theo nick hoặc cache trượt:
+                        // placeholder, không tải thẳng CDN bằng IP thật.
+                        incomingThumbnailPlaceholder(attachment)
                     }
                     .frame(width: 220, height: 160)
                     .clipped()

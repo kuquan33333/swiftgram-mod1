@@ -3,10 +3,9 @@ import SGBusinessCore
 
 /// Máy trạng thái đăng nhập Zalo Web bằng QR.
 ///
-/// LƯU Ý ĐIỂM CHƯA NỐI THẬT: module này KHÔNG chứa endpoint/giao thức Zalo thật.
-/// Giao thức thật (lấy mã QR, poll xác nhận, cookie phiên, WebSocket nghe tin,
-/// gửi tin/media) phải được nối qua `SGZaloTransport` sau khi kiểm chứng giao
-/// thức Zalo Web trên thiết bị thật. Không bịa endpoint ở đây.
+/// Giao thức Zalo Web thật nằm ở các transport trong module này và vẫn
+/// phải được kiểm chứng bằng nick thật trên iPhone; client này giữ máy
+/// trạng thái QR, chuẩn hoá tin và hàng đợi gửi fail-closed.
 public enum SGZaloQRState: Equatable, Sendable {
     case idle
     /// Đang chờ quét; `qrPayload` là nội dung để vẽ mã QR, `expiresAt` là hạn mã.
@@ -527,6 +526,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
     public func processNext(
         transport: any SGZaloTransport,
         mediaSender: SGZaloMediaSender? = nil,
+        sendGate: @Sendable (SGJob) -> Bool = { _ in true },
         now: Date = Date(),
         jitterUnit: Double = Double.random(in: 0...1)
     ) async -> SGJob? {
@@ -594,7 +594,25 @@ public final class SGZaloWebClient: @unchecked Sendable {
         guard var claimedJob = jobStore.claimNextJob(
             account: accountKey, channels: channels,
             owner: workerID, now: now,
-            leaseDuration: leaseDuration) else { return nil }
+            leaseDuration: leaseDuration) else {
+            // Worker khác thắng claim: chắc chắn chưa gửi, nhả suất.
+            safetyStore?.releaseRateLimitSlot(
+                scope: "zalo", account: accountKey, at: now)
+            return nil
+        }
+        // Kiểm tra lại consent/opt-out/kill switch/proxy ngay trước gửi.
+        // Cổng đóng thì job chắc chắn chưa chạm mạng: tạm dừng, nhả suất.
+        guard sendGate(claimedJob) else {
+            safetyStore?.releaseRateLimitSlot(
+                scope: "zalo", account: accountKey, at: now)
+            _ = claimedJob.transition(to: .paused)
+            claimedJob.lastError = "send-gate-closed"
+            claimedJob.updatedAt = now
+            claimedJob.leaseOwner = nil
+            claimedJob.leaseExpiresAt = nil
+            jobStore.updateJob(claimedJob)
+            return claimedJob
+        }
         guard let payload = claimedJob.payload,
               channels.contains(payload.channel),
               !payload.recipientID.isEmpty else {

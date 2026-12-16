@@ -1093,15 +1093,18 @@ struct SGOrderFormView: View {
                                 .onChange(of: item.wrappedValue.productID) { productID in
                                     guard let product = products.first(where: { $0.id == productID })
                                     else { return }
-                                    item.name = product.name
-                                    item.priceText = String(product.priceVND)
+                                    // $item là Binding: item.name là
+                                    // Binding<String> (chỉ get), gán qua
+                                    // wrappedValue mới biên dịch được.
+                                    item.wrappedValue.name = product.name
+                                    item.wrappedValue.priceText = String(product.priceVND)
                                 }
                             }
                             TextField("Tên sản phẩm", text: $item.name)
                             HStack {
                                 TextField("Giá (đ)", text: $item.priceText)
                                     .keyboardType(.numberPad)
-                                Stepper("Số lượng: \(item.quantity)", value: $item.quantity, in: 1...999)
+                                Stepper("Số lượng: \(item.wrappedValue.quantity)", value: $item.quantity, in: 1...999)
                             }
                             if items.count > 1 {
                                 Button(role: .destructive) {

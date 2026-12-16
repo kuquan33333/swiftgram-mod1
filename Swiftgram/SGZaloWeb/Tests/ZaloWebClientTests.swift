@@ -363,3 +363,31 @@ final class ZaloAuditFixTests: XCTestCase {
         XCTAssertEqual(client.consecutiveSendFailures, 0)
     }
 }
+
+private final class CountingZaloTransport: SGZaloTransport, @unchecked Sendable {
+    private(set) var sendCount = 0
+    func requestQR() async throws -> (payload: String, expiresAt: Date) {
+        ("qr", Date().addingTimeInterval(120))
+    }
+    func pollQR() async throws -> SGZaloQREvent { .scanned }
+    func sendText(conversationID: String, isGroup: Bool, text: String) async throws -> String {
+        sendCount += 1
+        return "m1"
+    }
+}
+
+extension ZaloWebClientTests {
+    func testSendGatePausesBeforeTransport() async {
+        let client = authorizedClient()
+        let now = Date()
+        _ = client.enqueueSend(
+            conversationID: "c1", text: "Campaign", idempotencyKey: "gate1",
+            metadata: ["campaignID": "c1"], now: now)
+        let transport = CountingZaloTransport()
+        let processed = await client.processNext(
+            transport: transport, sendGate: { _ in false }, now: now)
+        XCTAssertEqual(processed?.state, .paused)
+        XCTAssertEqual(processed?.lastError, "send-gate-closed")
+        XCTAssertEqual(transport.sendCount, 0)
+    }
+}

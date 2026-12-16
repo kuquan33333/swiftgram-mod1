@@ -323,7 +323,9 @@ public struct SGBusinessUIActions {
     /// Xoá toàn bộ dữ liệu Business; tham số là cụm từ xác nhận đã gõ.
     public var onWipeAllBusinessData: (@Sendable (String) -> String?)?
     /// Dữ liệu ảnh avatar từ cache có trần dung lượng của tầng app.
-    public var avatarImageDataProvider: ((String) -> Data?)?
+    public var avatarImageDataProvider: ((SGConversationSummary) -> Data?)?
+    /// Thumbnail media đến theo đúng nick/Page; nil thì UI hiện placeholder, không tải thẳng CDN.
+    public var mediaThumbnailDataProvider: ((SGConversationSummary, URL) -> Data?)?
 
     public init(
         onRefreshData: (() async -> SGBusinessHomeData?)? = nil,
@@ -382,7 +384,8 @@ public struct SGBusinessUIActions {
         onClearMediaCache: (() -> SGPrivacySummary?)? = nil,
         onApplyHistoryRetention: (() -> SGHistoryPruneResult?)? = nil,
         onWipeAllBusinessData: (@Sendable (String) -> String?)? = nil,
-        avatarImageDataProvider: ((String) -> Data?)? = nil
+        avatarImageDataProvider: ((SGConversationSummary) -> Data?)? = nil,
+        mediaThumbnailDataProvider: ((SGConversationSummary, URL) -> Data?)? = nil
     ) {
         self.onRefreshData = onRefreshData
         self.onFlagsChanged = onFlagsChanged
@@ -441,6 +444,7 @@ public struct SGBusinessUIActions {
         self.onApplyHistoryRetention = onApplyHistoryRetention
         self.onWipeAllBusinessData = onWipeAllBusinessData
         self.avatarImageDataProvider = avatarImageDataProvider
+        self.mediaThumbnailDataProvider = mediaThumbnailDataProvider
     }
 }
 
@@ -525,7 +529,10 @@ public struct SGBusinessSuiteHomeView: View {
                                 store: SGUnifiedInboxStore(items: updated.conversations))
                         },
                         avatarImageProvider: actions.avatarImageDataProvider.map { provider in
-                            { key in provider(key).flatMap { UIImage(data: $0) } }
+                            { summary in provider(summary).flatMap { UIImage(data: $0) } }
+                        },
+                        mediaThumbnailProvider: actions.mediaThumbnailDataProvider.map { provider in
+                            { summary, url in provider(summary, url).flatMap { UIImage(data: $0) } }
                         },
                         chatActions: actions.chatActions,
                         // Mẫu nhanh lấy từ rules hiện tại của dữ liệu,
@@ -778,7 +785,10 @@ public struct SGExternalChatRootView: View {
                             quickReplies: SGChatQuickReply.from(rules: data.rules),
                             sendBlockedReason: actions.chatSendBlockedReason?(summary),
                             avatarImageProvider: actions.avatarImageDataProvider.map { provider in
-                                { key in provider(key).flatMap { UIImage(data: $0) } }
+                                { summary in provider(summary).flatMap { UIImage(data: $0) } }
+                            },
+                            mediaThumbnailProvider: actions.mediaThumbnailDataProvider.map { provider in
+                                { summary, url in provider(summary, url).flatMap { UIImage(data: $0) } }
                             },
                             // Push thẳng từ tab Chat: không nút Đóng của
                             // sheet, quay lại bằng nút của wrapper.
