@@ -177,3 +177,18 @@ commit đã push, không thay nghiệm thu iPhone hay kiểm chứng staging sau
 - **Zalo media/danh bạ/kết bạn/typing-seen:** doc 20 — transport theo zca-js 2.4.0 local + accessor tầng app theo nick active; chưa gọi mạng thật/iPhone.
 - **Khoá app/cache/retention/xoá dữ liệu:** doc 22 — Face ID/mật mã, che đa nhiệm, trần cache, retention tuỳ chọn, xoá toàn bộ; cần `NSFaceIDUsageDescription` ở Info.plist app gốc + test iPhone.
 - **Fanpage:** relay chưa deploy; chưa khai Meta App/Redirect URI/App Review, chưa test OAuth/webhook/APNs thật.
+
+## Connector ngân hàng/vận chuyển generic (staging, chưa push/build)
+
+- Chi tiết doc 27: connector cấu hình được (REST poll + hộp thư webhook
+  qua relay có kiểm HMAC), endpoint/xác thực/ánh xạ trường/trạng thái do
+  người dùng cấu hình, khoá cất Keychain; chưa nối ngân hàng/hãng cụ
+  thể nào, không bịa API hãng.
+- Nối vào đối soát/vận chuyển hiện có: tiền kéo về vào hộp chờ đối soát
+  (không tự gán đơn, chống trùng mã giao dịch), trạng thái vận đơn áp
+  theo luật chuyển trạng thái sẵn có; UI cấu hình trong Đơn hàng, đối
+  soát & vận chuyển.
+- Kiểm chứng Linux Swift 6.2.1: test connector 15/15, harness app+SQLite
+  mock transport 13/13, parse UI/app OK, preflight OK. Chưa typecheck
+  SwiftUI/Xcode/Codemagic/iPhone, chưa gọi máy chủ thật; cần anh cấp
+  tài khoản/API key/quyền từng hãng + relay nếu dùng webhook (doc 27).

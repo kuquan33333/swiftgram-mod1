@@ -34,31 +34,40 @@ poll/ack trả 503 `relay-not-configured` (Meta sẽ gửi lại webhook), khôn
 báo `queued`/thành công giả. `/health` vẫn trả 200 kèm `ready:false` và
 từng mục `configured` để chẩn đoán mà không lộ secret.
 
-## Triển khai
+## Triển khai một chạm
+
+Checklist đầy đủ từng bước (tài khoản/quyền cần chuẩn bị, Cloudflare, Meta
+App, Webhook, OAuth, App Review, APNs, nghiệm thu, sự cố):
+**[DEPLOY-CHECKLIST.vi.md](DEPLOY-CHECKLIST.vi.md)**.
 
 ```bash
 cd relay
-npm test
-npx wrangler kv namespace create EVENTS
-npx wrangler kv namespace create DEVICES
-# Điền 2 id vào wrangler.toml
-npx wrangler secret put FB_APP_ID
-npx wrangler secret put FB_APP_SECRET
-npx wrangler secret put FB_VERIFY_TOKEN   # tự đặt chuỗi ngẫu nhiên dài
-npx wrangler secret put APNS_TEAM_ID
-npx wrangler secret put APNS_KEY_ID
-npx wrangler secret put APNS_KEY_P8       # dán nội dung file .p8
-npx wrangler secret put RELAY_API_KEY     # BẮT BUỘC >=32 ký tự; thiếu/ngắn relay fail-closed 503
-npx wrangler deploy
+npm test                  # test relay + script deploy (mock, không deploy thật)
+npm run deploy:dry-run    # xem kế hoạch, không chạm Cloudflare
+npm run deploy:one-touch  # chạy thật: KV -> deploy -> secret ẩn -> health-check
 ```
 
-Sau deploy, trong Meta App dashboard:
+`scripts/deploy.mjs` tự: kiểm tra đăng nhập Cloudflare (mở `wrangler login`
+nếu chưa), đảm bảo 2 KV `EVENTS`/`DEVICES` (dùng lại namespace/id cũ, không
+tạo trùng khi chạy lại; điền id vào `wrangler.toml` kèm sao lưu `.bak`),
+deploy Worker, đặt secret qua prompt ẩn (`FB_APP_ID`, `FB_APP_SECRET`,
+`FB_VERIFY_TOKEN`, `RELAY_API_KEY` >= 32 ký tự, tuỳ chọn APNs từ file `.p8`;
+verify token/khoá relay để trống sẽ tự sinh và hiện một lần để chép sang
+Meta/app), rồi health-check `/health` tới khi `ready=true`. Secret không ghi
+vào file/log, không truyền qua argv. Bước nào lỗi là dừng và báo rõ bước đó;
+sửa xong chạy lại script (idempotent). Tuỳ chọn: `--keep-existing-secrets`,
+`--skip-apns`, `--require-apns`, `--url <relay>` (custom domain),
+`npm run health -- --url https://<relay>` chỉ kiểm tra sức khoẻ.
+Xem `node scripts/deploy.mjs --help`.
+
+Sau deploy, trong Meta App dashboard (chi tiết trong checklist):
 
 1. Thêm sản phẩm Messenger/Webhooks, callback URL
    `https://<worker>/facebook/webhook`, verify token đúng `FB_VERIFY_TOKEN`.
 2. Subscribe fields: `messages`, `messaging_postbacks`, `feed`.
-3. App Review quyền `pages_messaging` nếu dùng Page ngoài vai trò
-   dev/tester của Meta App.
+3. App Review các quyền app xin (`pages_messaging`,
+   `pages_manage_metadata`, `pages_read_engagement`, `pages_show_list`) nếu
+   dùng Page ngoài vai trò dev/tester của Meta App, rồi mới chuyển Live.
 4. Redirect URI của Facebook Login khai đúng `https://<worker>/facebook/oauth/callback` (app tự dựng từ địa chỉ relay đã lưu). Relay chỉ đổi code khi `redirect_uri` khớp chính xác callback suy ra từ URL exchange của relay; nếu callback công khai khác host request (custom domain đứng trước workers.dev), khai thêm biến `OAUTH_REDIRECT_URIS` (danh sách chính xác, cách nhau dấu phẩy) trong `wrangler.toml` `[vars]`.
 
 APNs cần Apple Developer: key `.p8` đúng Team ID, bundle ID đúng bản ký

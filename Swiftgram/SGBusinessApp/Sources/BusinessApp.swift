@@ -352,6 +352,7 @@ public final class SGBusinessApp: @unchecked Sendable {
             appointments: sqliteStore.allAppointments(),
             catalog: loadShopCatalog(),
             bankAccount: loadBankAccountConfig(),
+            connectors: connectorSummaries(),
             // Hộp thư trong Business Suite chỉ Zalo/Fanpage: Telegram mở
             // ở tab Chat gốc, đưa vào đây bấm sẽ không đi đâu.
             conversations: coordinator.store.conversations(platform: nil)
@@ -1023,6 +1024,40 @@ public final class SGBusinessApp: @unchecked Sendable {
             },
             onSaveBankAccount: { [weak self] config in
                 self?.saveBankAccountConfig(config) ?? "Ứng dụng chưa sẵn sàng."
+            },
+            onSaveConnector: { [weak self] config, secret, webhookSecret in
+                guard let self else { return ("Ứng dụng chưa sẵn sàng.", []) }
+                let error = self.saveConnector(
+                    config, secret: secret, webhookSecret: webhookSecret)
+                return (error, self.connectorSummaries())
+            },
+            onDeleteConnector: { [weak self] id in
+                guard let self else { return ("Ứng dụng chưa sẵn sàng.", []) }
+                let error = self.deleteConnector(id: id)
+                return (error, self.connectorSummaries())
+            },
+            onSyncConnector: { [weak self] id in
+                guard let self else {
+                    var summary = SGConnectorSyncSummary()
+                    summary.isError = true
+                    summary.message = "Ứng dụng chưa sẵn sàng."
+                    return (summary, [], [], [])
+                }
+                let summary = await self.syncConnector(id: id)
+                return (
+                    summary, self.sqliteStore.allPayments(),
+                    self.sqliteStore.allShipments(),
+                    self.connectorSummaries())
+            },
+            onTestConnector: { [weak self] id, sampleTrackingCode in
+                guard let self else {
+                    var summary = SGConnectorSyncSummary()
+                    summary.isError = true
+                    summary.message = "Ứng dụng chưa sẵn sàng."
+                    return summary
+                }
+                return await self.testConnector(
+                    id: id, sampleTrackingCode: sampleTrackingCode)
             },
             onMergeCustomers: { [weak self] primaryID, secondaryID in
                 self?.mergeCustomers(primaryID: primaryID, secondaryID: secondaryID)

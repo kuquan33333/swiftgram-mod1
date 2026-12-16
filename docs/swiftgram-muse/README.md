@@ -62,6 +62,8 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 23. [Transport nhóm Telegram qua engine gốc](23-telegram-group-transport.md)
 24. [Listener tin Telegram đến cho automation](24-telegram-inbound-listener.md)
 25. [Nối Zalo media transport vào composer/UI chat](25-zalo-media-composer.md)
+26. [Media đến trong chat Zalo/Fanpage + composer Fanpage/Telegram](26-incoming-media-fanpage-composer.md)
+27. [Connector API ngân hàng & vận chuyển cấu hình được (generic)](27-external-connectors.md)
 
 ## Ảnh demo giao diện
 

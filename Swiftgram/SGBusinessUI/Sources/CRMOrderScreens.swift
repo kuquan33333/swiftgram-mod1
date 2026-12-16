@@ -56,6 +56,11 @@ public struct SGOrdersView: View {
     var onDeletePayment: ((UUID) -> SGCRMActionResult)?
     var onSaveShipment: ((SGShipment) -> SGCRMActionResult)?
     var onDeleteShipment: ((UUID) -> SGCRMActionResult)?
+    @Binding var connectors: [SGConnectorSummary]
+    var onSaveConnector: ((SGExternalConnectorConfig, String, String) -> (String?, [SGConnectorSummary]))?
+    var onDeleteConnector: ((UUID) -> (String?, [SGConnectorSummary]))?
+    var onSyncConnector: ((UUID) async -> (SGConnectorSyncSummary, [SGPaymentRecord], [SGShipment], [SGConnectorSummary]))?
+    var onTestConnector: ((UUID, String) async -> SGConnectorSyncSummary)?
 
     @State private var filter = "open"
     @State private var showingAdd = false
@@ -75,7 +80,12 @@ public struct SGOrdersView: View {
         onSavePayment: ((SGPaymentRecord) -> SGCRMActionResult)? = nil,
         onDeletePayment: ((UUID) -> SGCRMActionResult)? = nil,
         onSaveShipment: ((SGShipment) -> SGCRMActionResult)? = nil,
-        onDeleteShipment: ((UUID) -> SGCRMActionResult)? = nil
+        onDeleteShipment: ((UUID) -> SGCRMActionResult)? = nil,
+        connectors: Binding<[SGConnectorSummary]> = .constant([]),
+        onSaveConnector: ((SGExternalConnectorConfig, String, String) -> (String?, [SGConnectorSummary]))? = nil,
+        onDeleteConnector: ((UUID) -> (String?, [SGConnectorSummary]))? = nil,
+        onSyncConnector: ((UUID) async -> (SGConnectorSyncSummary, [SGPaymentRecord], [SGShipment], [SGConnectorSummary]))? = nil,
+        onTestConnector: ((UUID, String) async -> SGConnectorSyncSummary)? = nil
     ) {
         _orders = orders
         self.customers = customers
@@ -90,6 +100,11 @@ public struct SGOrdersView: View {
         self.onDeletePayment = onDeletePayment
         self.onSaveShipment = onSaveShipment
         self.onDeleteShipment = onDeleteShipment
+        _connectors = connectors
+        self.onSaveConnector = onSaveConnector
+        self.onDeleteConnector = onDeleteConnector
+        self.onSyncConnector = onSyncConnector
+        self.onTestConnector = onTestConnector
     }
 
     private var filtered: [SGOrder] {
@@ -174,6 +189,22 @@ public struct SGOrdersView: View {
                         title: "Vận chuyển & mã vận đơn",
                         value: report.activeShipmentCount > 0
                             ? "\(report.activeShipmentCount) kiện đang giao" : nil)
+                }
+                NavigationLink {
+                    SGConnectorsView(
+                        connectors: $connectors, payments: $payments,
+                        shipments: $shipments,
+                        onSaveConnector: onSaveConnector,
+                        onDeleteConnector: onDeleteConnector,
+                        onSyncConnector: onSyncConnector,
+                        onTestConnector: onTestConnector)
+                } label: {
+                    SGMenuRow(
+                        systemImage: "link.circle.fill", color: .purple,
+                        title: "Kết nối ngân hàng & vận chuyển",
+                        value: connectors.isEmpty
+                            ? "Chưa cấu hình"
+                            : "\(connectors.count) kết nối")
                 }
             }
             Section {

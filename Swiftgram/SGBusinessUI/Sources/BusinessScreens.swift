@@ -171,6 +171,8 @@ public struct SGBusinessHomeData: Sendable {
     public var appointments: [SGAppointment]
     public var catalog: SGShopCatalog
     public var bankAccount: SGBankAccountConfig
+    /// Kết nối API ngân hàng/vận chuyển cấu hình được (không chứa khoá).
+    public var connectors: [SGConnectorSummary]
     public var conversations: [SGConversationSummary]
     /// Khoá Face ID/che đa nhiệm/trần cache/retention (Privacy.swift).
     public var privacy: SGPrivacySummary
@@ -195,6 +197,7 @@ public struct SGBusinessHomeData: Sendable {
         appointments: [SGAppointment] = [],
         catalog: SGShopCatalog = SGShopCatalog(),
         bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
+        connectors: [SGConnectorSummary] = [],
         conversations: [SGConversationSummary] = [],
         privacy: SGPrivacySummary = SGPrivacySummary()
     ) {
@@ -217,6 +220,7 @@ public struct SGBusinessHomeData: Sendable {
         self.appointments = appointments
         self.catalog = catalog
         self.bankAccount = bankAccount
+        self.connectors = connectors
         self.conversations = conversations
         self.privacy = privacy
     }
@@ -288,6 +292,15 @@ public struct SGBusinessUIActions {
     public var onDeleteAppointment: ((UUID) -> SGCRMActionResult)?
     public var onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)?
     public var onSaveBankAccount: ((SGBankAccountConfig) -> String?)?
+    /// Lưu kết nối ngân hàng/vận chuyển; khoá đi thẳng vào Keychain ở
+    /// tầng app, trả lỗi (nếu có) + danh sách kết nối mới nhất.
+    public var onSaveConnector: ((SGExternalConnectorConfig, String, String) -> (String?, [SGConnectorSummary]))?
+    public var onDeleteConnector: ((UUID) -> (String?, [SGConnectorSummary]))?
+    /// Đồng bộ ngay; trả tổng kết + tiền/vận đơn/kết nối mới nhất để
+    /// giao diện cập nhật đúng dữ liệu vừa ghi.
+    public var onSyncConnector: ((UUID) async -> (SGConnectorSyncSummary, [SGPaymentRecord], [SGShipment], [SGConnectorSummary]))?
+    /// Kiểm tra kết nối không ghi dữ liệu (mã vận đơn mẫu cho hãng).
+    public var onTestConnector: ((UUID, String) async -> SGConnectorSyncSummary)?
     public var onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)?
     public var onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)?
     /// Provider chat Zalo/Fanpage do tầng app cấp (lịch sử/gửi/AI/đã đọc).
@@ -350,6 +363,10 @@ public struct SGBusinessUIActions {
         onDeleteAppointment: ((UUID) -> SGCRMActionResult)? = nil,
         onSaveCatalog: ((SGShopCatalog) -> SGCRMActionResult)? = nil,
         onSaveBankAccount: ((SGBankAccountConfig) -> String?)? = nil,
+        onSaveConnector: ((SGExternalConnectorConfig, String, String) -> (String?, [SGConnectorSummary]))? = nil,
+        onDeleteConnector: ((UUID) -> (String?, [SGConnectorSummary]))? = nil,
+        onSyncConnector: ((UUID) async -> (SGConnectorSyncSummary, [SGPaymentRecord], [SGShipment], [SGConnectorSummary]))? = nil,
+        onTestConnector: ((UUID, String) async -> SGConnectorSyncSummary)? = nil,
         onMergeCustomers: ((UUID, UUID) -> SGCRMActionResult)? = nil,
         onImportCustomers: ((SGImportExport.ImportResult) -> SGCRMImportSummary)? = nil,
         chatActions: SGChatActions? = nil,
@@ -404,6 +421,10 @@ public struct SGBusinessUIActions {
         self.onDeleteAppointment = onDeleteAppointment
         self.onSaveCatalog = onSaveCatalog
         self.onSaveBankAccount = onSaveBankAccount
+        self.onSaveConnector = onSaveConnector
+        self.onDeleteConnector = onDeleteConnector
+        self.onSyncConnector = onSyncConnector
+        self.onTestConnector = onTestConnector
         self.onMergeCustomers = onMergeCustomers
         self.onImportCustomers = onImportCustomers
         self.chatActions = chatActions
@@ -526,7 +547,7 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
-                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, payments: data.payments, shipments: data.shipments, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
+                    SGCRMView(customers: data.customers, revenueTodayVND: data.revenueTodayVND, accounts: data.accounts, consentRecords: data.consentRecords, orders: data.orders, payments: data.payments, shipments: data.shipments, appointments: data.appointments, catalog: data.catalog, bankAccount: data.bankAccount, connectors: data.connectors, onUpsertCustomer: actions.onUpsertCustomer, onConsentChanged: actions.onConsentChanged, actions: actions)
                 } label: {
                     SGMenuRow(
                         systemImage: "person.2.fill",
@@ -958,6 +979,7 @@ public struct SGCRMView: View {
     @State private var appointments: [SGAppointment]
     @State private var catalog: SGShopCatalog
     @State private var bankAccount: SGBankAccountConfig
+    @State private var connectors: [SGConnectorSummary]
     public var onUpsertCustomer: ((SGCustomer) -> Void)?
     public var onConsentChanged: ((SGConsentRecord) -> String?)?
     public var actions: SGBusinessUIActions
@@ -973,6 +995,7 @@ public struct SGCRMView: View {
         shipments: [SGShipment] = [], appointments: [SGAppointment] = [],
         catalog: SGShopCatalog = SGShopCatalog(),
         bankAccount: SGBankAccountConfig = SGBankAccountConfig(),
+        connectors: [SGConnectorSummary] = [],
         onUpsertCustomer: ((SGCustomer) -> Void)? = nil,
         onConsentChanged: ((SGConsentRecord) -> String?)? = nil,
         actions: SGBusinessUIActions = SGBusinessUIActions()
@@ -987,6 +1010,7 @@ public struct SGCRMView: View {
         _appointments = State(initialValue: appointments)
         _catalog = State(initialValue: catalog)
         _bankAccount = State(initialValue: bankAccount)
+        _connectors = State(initialValue: connectors)
         self.onUpsertCustomer = onUpsertCustomer
         self.onConsentChanged = onConsentChanged
         self.actions = actions
@@ -1029,7 +1053,12 @@ public struct SGCRMView: View {
                         onSavePayment: actions.onSavePayment,
                         onDeletePayment: actions.onDeletePayment,
                         onSaveShipment: actions.onSaveShipment,
-                        onDeleteShipment: actions.onDeleteShipment)
+                        onDeleteShipment: actions.onDeleteShipment,
+                        connectors: $connectors,
+                        onSaveConnector: actions.onSaveConnector,
+                        onDeleteConnector: actions.onDeleteConnector,
+                        onSyncConnector: actions.onSyncConnector,
+                        onTestConnector: actions.onTestConnector)
                 } label: {
                     SGMenuRow(
                         systemImage: "cart.fill", color: .orange, title: "Đơn hàng, đối soát & vận chuyển",
