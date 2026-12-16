@@ -15,7 +15,6 @@ import UIKit
 import SwiftUI
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import AccountContext
 import SGBusinessCore
@@ -77,7 +76,7 @@ final class SGTelegramNativeSender: SGTelegramMessageSender, @unchecked Sendable
         }
         let signal = enqueueMessages(
             account: account,
-            peerId: PeerId(peerID),
+            peerId: type(of: account.peerId).init(peerID),
             messages: [EnqueueMessage.message(
                 text: text,
                 attributes: [],
@@ -214,7 +213,7 @@ final class SGTelegramNativeGroupEngine: SGTelegramGroupEngine, @unchecked Senda
         context: AccountContext, peerID: Int64
     ) async throws -> EnginePeer? {
         try await self.awaitFirst(self.noError(context.engine.data.get(
-            TelegramEngine.EngineData.Item.Peer.Peer(id: PeerId(peerID)))))
+            TelegramEngine.EngineData.Item.Peer.Peer(id: type(of: context.account.peerId).init(peerID)))))
     }
 
     // MARK: - Phân loại peer
@@ -231,7 +230,7 @@ final class SGTelegramNativeGroupEngine: SGTelegramGroupEngine, @unchecked Senda
         }
     }
 
-    private static func isJoinedGroupPeer(_ peer: Peer) -> Bool {
+    private static func isJoinedGroupPeer(_ peer: Any) -> Bool {
         if let group = peer as? TelegramGroup {
             return group.membership == .Member
         }
@@ -480,7 +479,7 @@ final class SGTelegramNativeGroupEngine: SGTelegramGroupEngine, @unchecked Senda
         case .legacyGroup:
             _ = try await self.awaitFirst(
                 context.engine.peers.addGroupMember(
-                    peerId: target.id, memberId: PeerId(memberPeerID))
+                    peerId: target.id, memberId: type(of: target.id).init(memberPeerID))
                     |> mapError { (error: AddGroupMemberError)
                         -> SGGroupTransportError in
                         switch error {
@@ -501,7 +500,7 @@ final class SGTelegramNativeGroupEngine: SGTelegramGroupEngine, @unchecked Senda
             }
             _ = try await self.awaitFirst(
                 context.engine.peers.addChannelMember(
-                    peerId: target.id, memberId: PeerId(memberPeerID))
+                    peerId: target.id, memberId: type(of: target.id).init(memberPeerID))
                     |> map { _ in () }
                     |> mapError { (error: AddChannelMemberError)
                         -> SGGroupTransportError in
@@ -699,7 +698,7 @@ final class SGTelegramInboundListener {
                     Self.messageSnapshots(
                         from: item,
                         accountID: accountID,
-                        accountPeerId: accountContext.account.peerId)
+                        accountPeerId: accountContext.account.peerId.toInt64())
                 }
                 let candidates = subscription.gate.process(
                     source: source,
@@ -718,7 +717,7 @@ final class SGTelegramInboundListener {
     private static func messageSnapshots(
         from item: EngineChatList.Item,
         accountID: String,
-        accountPeerId: PeerId
+        accountPeerId: Int64
     ) -> [SGTelegramMessageSnapshot] {
         guard case let .chatList(peerId) = item.id else { return [] }
         let peer = item.renderedPeer.chatMainPeer
@@ -772,7 +771,7 @@ final class SGTelegramInboundListener {
                 authorIsBot: authorIsBot,
                 authorIsService: (author?.isService ?? false)
                     || (peer?.isService ?? false),
-                authorIsSelf: author?.id == accountPeerId,
+                authorIsSelf: author?.id.toInt64() == accountPeerId,
                 hasServiceMedia: message.media.contains {
                     $0 as? TelegramMediaAction != nil
                 },
@@ -786,7 +785,7 @@ final class SGTelegramInboundListener {
                 // trả lời không gắn chủ đề khách sẽ rơi sai chỗ.
                 threadID: message.threadId ?? (isMonoforum ? -1 : nil),
                 isSecretChat: isSecretChat,
-                isSavedMessages: peerId == accountPeerId)
+                isSavedMessages: peerId.toInt64() == accountPeerId)
         }
     }
 
@@ -978,7 +977,7 @@ final class SGBusinessIntegration {
             // nick khi cần (cùng đường OpenUrl localpeer của gốc).
             self.context.sharedContext.navigateToChat(
                 accountId: AccountRecordId(rawValue: rawAccountID),
-                peerId: PeerId(peerID),
+                peerId: type(of: account.peerId).init(peerID),
                 messageId: nil)
         case .zalo, .facebookPage, .facebookPersonal:
             // Hội thoại ngoài Telegram mở thẳng màn chat của đúng hội

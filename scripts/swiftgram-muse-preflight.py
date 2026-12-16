@@ -152,6 +152,12 @@ def check(root):
         if name in MUSE_MODULES and not files:
             errors.append(f"Module {name} không có file Swift nào trong staging/repo")
 
+    # PostboxImportCheck: code moi khong duoc import Postbox (dung TelegramEngine wrappers)
+    for swift_path in sorted(root.rglob("*.swift")):
+        rel_path = swift_path.relative_to(root).as_posix()
+        if rel_path.startswith("Swiftgram/") or "SGBusiness" in rel_path:
+            if re.search(r"^import Postbox\b", swift_path.read_text(errors="ignore"), re.M):
+                errors.append(f"{rel_path} import Postbox (PostboxImportCheck) - dung EnginePeer/TelegramEngine wrappers")
     min_ios = min(min_os_values) if min_os_values else 15.0
     if not min_os_values:
         errors.append("Không module nào khai minimum_os_version — deployment target không rõ")
