@@ -11,9 +11,12 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
+    linkopts = [
+        "-framework",
         "AuthenticationServices",
+        "-framework",
         "LocalAuthentication",
+        "-framework",
         "UserNotifications",
     ],
     deps = [

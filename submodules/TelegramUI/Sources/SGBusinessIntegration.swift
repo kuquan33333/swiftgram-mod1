@@ -977,7 +977,7 @@ final class SGBusinessIntegration {
             // nick khi cần (cùng đường OpenUrl localpeer của gốc).
             self.context.sharedContext.navigateToChat(
                 accountId: AccountRecordId(rawValue: rawAccountID),
-                peerId: type(of: account.peerId).init(peerID),
+                peerId: type(of: self.context.account.peerId).init(peerID),
                 messageId: nil)
         case .zalo, .facebookPage, .facebookPersonal:
             // Hội thoại ngoài Telegram mở thẳng màn chat của đúng hội

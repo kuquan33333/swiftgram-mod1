@@ -9,9 +9,12 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
+    linkopts = [
+        "-framework",
         "CoreImage",
+        "-framework",
         "PhotosUI",
+        "-framework",
         "UniformTypeIdentifiers",
     ],
     deps = [

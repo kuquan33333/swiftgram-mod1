@@ -157,6 +157,12 @@ def check(root):
         if name in MUSE_MODULES and not files:
             errors.append(f"Module {name} không có file Swift nào trong staging/repo")
 
+    # swift_library khong co attr sdk_frameworks (loi Codemagic 2026-12-16):
+    # framework SDK phai dung linkopts -framework.
+    for build_file in sorted(root.rglob("BUILD")):
+        if "sdk_frameworks" in build_file.read_text(errors="ignore"):
+            errors.append(f"{build_file.relative_to(root)} dung sdk_frameworks - swift_library khong co attr nay, dung linkopts -framework")
+
     # PostboxImportCheck: chỉ code Business mới không được import Postbox
     # (dùng TelegramEngine wrappers). Upstream Swiftgram/TelegramUI import
     # Postbox hợp lệ; file đã khai trong submodules/Postbox/AllowedImporters.txt
