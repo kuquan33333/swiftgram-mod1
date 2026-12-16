@@ -1021,6 +1021,58 @@ struct SGOrderItemDraft: Identifiable {
     var quantity = 1
 }
 
+/// Một dòng sản phẩm trong form đơn. Tách thành View riêng (Codemagic
+/// 16/12/2026: type-check timeout tại `products.first(where:)` khi
+/// Picker + onChange + ForEach($items) lồng trong body form lớn):
+/// biểu thức của dòng được type-check độc lập, closure tra catalog
+/// ghi rõ kiểu thay vì để trình biên dịch suy luận trong ViewBuilder.
+private struct SGOrderItemDraftRowView: View {
+    @Binding var item: SGOrderItemDraft
+    let products: [SGProduct]
+    let canRemove: Bool
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !products.isEmpty {
+                Picker("Chọn từ catalog", selection: $item.productID) {
+                    Text("Nhập tay").tag("")
+                    ForEach(products) { product in
+                        Text("\(product.name) · \(SGMoneyFormat.vnd(product.priceVND))")
+                            .tag(product.id)
+                    }
+                }
+                .onChange(of: item.productID) { productID in
+                    applyCatalogProduct(id: productID)
+                }
+            }
+            TextField("Tên sản phẩm", text: $item.name)
+            HStack {
+                TextField("Giá (đ)", text: $item.priceText)
+                    .keyboardType(.numberPad)
+                Stepper("Số lượng: \(item.quantity)", value: $item.quantity, in: 1...999)
+            }
+            if canRemove {
+                Button(role: .destructive) {
+                    onRemove()
+                } label: {
+                    Label("Bỏ sản phẩm này", systemImage: "minus.circle")
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func applyCatalogProduct(id productID: String) {
+        let product: SGProduct? = products.first {
+            (candidate: SGProduct) -> Bool in candidate.id == productID
+        }
+        guard let product else { return }
+        item.name = product.name
+        item.priceText = String(product.priceVND)
+    }
+}
+
 struct SGOrderFormView: View {
     let order: SGOrder?
     let customers: [SGCustomer]
@@ -1049,9 +1101,11 @@ struct SGOrderFormView: View {
         _customerID = State(initialValue: order?.customerID.uuidString
             ?? customers.first?.id.uuidString ?? "")
         _items = State(initialValue: order?.items.map {
+            (orderItem: SGOrderItem) -> SGOrderItemDraft in
             SGOrderItemDraft(
-                productID: $0.productID, name: $0.name,
-                priceText: SGCRMMoneyInput.text($0.unitPriceVND), quantity: max(1, $0.quantity))
+                productID: orderItem.productID, name: orderItem.name,
+                priceText: SGCRMMoneyInput.text(orderItem.unitPriceVND),
+                quantity: max(1, orderItem.quantity))
         } ?? [SGOrderItemDraft()])
         _shippingText = State(initialValue: SGCRMMoneyInput.text(order?.shippingVND ?? 0))
         _discountText = State(initialValue: SGCRMMoneyInput.text(order?.discountVND ?? 0))
@@ -1061,7 +1115,8 @@ struct SGOrderFormView: View {
 
     private var totalVND: Int {
         let itemsTotal = items.reduce(0) {
-            $0 + (SGCRMMoneyInput.parse($1.priceText) ?? 0) * $1.quantity
+            (sum: Int, draft: SGOrderItemDraft) -> Int in
+            sum + (SGCRMMoneyInput.parse(draft.priceText) ?? 0) * draft.quantity
         }
         let shipping = SGCRMMoneyInput.parse(shippingText) ?? 0
         let discount = SGCRMMoneyInput.parse(discountText) ?? 0
@@ -1080,42 +1135,14 @@ struct SGOrderFormView: View {
                     }
                 }
                 Section("Sản phẩm") {
-                    ForEach($items) { $item in
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !products.isEmpty {
-                                Picker("Chọn từ catalog", selection: $item.productID) {
-                                    Text("Nhập tay").tag("")
-                                    ForEach(products) { product in
-                                        Text("\(product.name) · \(SGMoneyFormat.vnd(product.priceVND))")
-                                            .tag(product.id)
-                                    }
-                                }
-                                .onChange(of: item.wrappedValue.productID) { productID in
-                                    guard let product = products.first(where: { $0.id == productID })
-                                    else { return }
-                                    // $item là Binding: item.name là
-                                    // Binding<String> (chỉ get), gán qua
-                                    // wrappedValue mới biên dịch được.
-                                    item.wrappedValue.name = product.name
-                                    item.wrappedValue.priceText = String(product.priceVND)
-                                }
-                            }
-                            TextField("Tên sản phẩm", text: $item.name)
-                            HStack {
-                                TextField("Giá (đ)", text: $item.priceText)
-                                    .keyboardType(.numberPad)
-                                Stepper("Số lượng: \(item.wrappedValue.quantity)", value: $item.quantity, in: 1...999)
-                            }
-                            if items.count > 1 {
-                                Button(role: .destructive) {
-                                    let draftID = item.wrappedValue.id
-                                    items.removeAll { $0.id == draftID }
-                                } label: {
-                                    Label("Bỏ sản phẩm này", systemImage: "minus.circle")
-                                }
-                            }
+                    ForEach($items) { itemBinding in
+                        SGOrderItemDraftRowView(
+                            item: itemBinding,
+                            products: products,
+                            canRemove: items.count > 1
+                        ) {
+                            removeItem(id: itemBinding.wrappedValue.id)
                         }
-                        .padding(.vertical, 4)
                     }
                     Button {
                         items.append(SGOrderItemDraft())
@@ -1163,6 +1190,10 @@ struct SGOrderFormView: View {
         let all: [SGOrderState] = [.draft, .awaitingPayment, .paid, .shipped, .delivered, .cancelled]
         guard let order else { return [.draft, .awaitingPayment, .paid] }
         return all.filter { order.state.canTransition(to: $0) }
+    }
+
+    private func removeItem(id draftID: UUID) {
+        items.removeAll { (draft: SGOrderItemDraft) -> Bool in draft.id == draftID }
     }
 
     private func close() {

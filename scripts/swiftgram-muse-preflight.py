@@ -700,6 +700,91 @@ def check(root):
                         f"('{stmt}') — chạm property trong thân closure sẽ lỗi "
                         f"explicit-self; dùng `{{ [self] in ... }}`")
 
+    # 6d) Ba lớp lỗi Codemagic SGBusinessUI 16/12/2026 (target iOS 15):
+    # - `if` trực tiếp trong .toolbar { }: ToolbarContentBuilder chưa có
+    #   buildOptional/buildEither ở iOS 15 (chỉ từ iOS 16) — điều kiện
+    #   phải nằm TRONG nội dung ToolbarItem (ViewBuilder).
+    # - Modifier gắn thẳng sau khối if/else/switch trong ViewBuilder
+    #   (`} .frame(...)`): trình biên dịch không suy ra kiểu cơ sở của
+    #   modifier — bọc Group { if/else } rồi mới gắn modifier.
+    # - onChange chứa tra cứu/guard lồng trong ForEach($binding):
+    #   type-check timeout trong body form lớn — tách dòng thành View
+    #   riêng, onChange chỉ gọi helper ghi rõ kiểu.
+    for name in MUSE_MODULES:
+        if name not in modules:
+            continue
+        for rel, text in modules[name]["files"].items():
+            if rel.startswith("Tests/"):
+                continue
+            raw_lines = text.splitlines()
+            lines = [strip_comments_and_strings(ln) for ln in raw_lines]
+
+            def _block_end(start):
+                depth, started = 0, False
+                for k in range(start, len(lines)):
+                    depth += lines[k].count("{") - lines[k].count("}")
+                    if "{" in lines[k]:
+                        started = True
+                    if started and depth <= 0:
+                        return k
+                return len(lines) - 1
+
+            for idx, line in enumerate(lines):
+                if re.search(r"\.toolbar\s*\{", line):
+                    depth = line.count("{") - line.count("}")
+                    for k in range(idx + 1, len(lines)):
+                        if depth <= 0:
+                            break
+                        stmt = lines[k].strip()
+                        if depth == 1 and re.match(r"(?:if|switch|for)\b", stmt):
+                            errors.append(
+                                f"Điều kiện trực tiếp trong .toolbar ở {name}/{rel}:{k + 1} "
+                                f"('{raw_lines[k].strip()}') — ToolbarContentBuilder iOS 15 "
+                                f"chưa có buildOptional (iOS 16); đưa điều kiện vào trong "
+                                f"nội dung ToolbarItem")
+                        depth += lines[k].count("{") - lines[k].count("}")
+                if re.search(r"ForEach\(\$", line):
+                    end = _block_end(idx)
+                    block = "\n".join(lines[idx:end + 1])
+                    if ".onChange(" in block and re.search(
+                            r"first\(where:|firstIndex\(where:|\bguard let\b|wrappedValue\.\w+ =",
+                            block):
+                        errors.append(
+                            f"onChange phức tạp lồng ForEach($binding) ở {name}/{rel}:{idx + 1} "
+                            f"— nguy cơ type-check timeout trong body lớn; tách dòng thành "
+                            f"View riêng, onChange chỉ gọi helper ghi rõ kiểu")
+                if re.search(r"\.onChange\(of:", line):
+                    window = "\n".join(lines[idx:idx + 7])
+                    if re.search(r"first\(where:|firstIndex\(where:", window):
+                        errors.append(
+                            f"Tra cứu first(where:) trong onChange ở {name}/{rel}:{idx + 1} "
+                            f"— tách helper ghi rõ kiểu, đừng để suy luận trong ViewBuilder "
+                            f"(type-check timeout Codemagic 16/12/2026)")
+                stmt = line.strip()
+                nxt = ""
+                if stmt == "}" or re.match(r"\}\s*\.[A-Za-z]", stmt):
+                    if re.match(r"\}\s*\.[A-Za-z]", stmt):
+                        nxt = stmt[1:].strip()
+                    else:
+                        for k in range(idx + 1, len(lines)):
+                            if lines[k].strip():
+                                nxt = lines[k].strip()
+                                break
+                    if nxt.startswith("."):
+                        depth, start = 0, None
+                        for k in range(idx, -1, -1):
+                            depth += lines[k].count("}") - lines[k].count("{")
+                            if depth <= 0 and "{" in lines[k]:
+                                start = k
+                                break
+                        opener = lines[start].strip() if start is not None else ""
+                        if re.match(r"(?:if|else|switch)\b", opener) or "} else" in opener:
+                            errors.append(
+                                f"Modifier gắn sau khối if/else/switch ở {name}/{rel}:{idx + 1} "
+                                f"(khối mở '{raw_lines[start].strip()}' -> '{nxt}') — trình biên "
+                                f"dịch không suy ra kiểu cơ sở của modifier; bọc Group {{ if/else }} "
+                                f"rồi mới gắn modifier")
+
     # 7) Cảnh báo heuristic: private top-level bị file khác cùng module nhắc tới
     for name in MUSE_MODULES:
         if name not in modules:
@@ -1221,6 +1306,53 @@ def self_test(root):
             "    }\n"
             "}\n"))
 
+    def mutate_toolbar_if(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\nstruct SGToolbarIfProbe: View {\n"
+            "    var body: some View {\n"
+            "        Text(\"\")\n"
+            "            .toolbar {\n"
+            "                if true {\n"
+            "                    ToolbarItem(placement: .navigationBarLeading) { Text(\"\") }\n"
+            "                }\n"
+            "            }\n"
+            "    }\n"
+            "}\n"))
+
+    def mutate_modifier_after_else(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\nstruct SGModifierAfterElseProbe: View {\n"
+            "    var body: some View {\n"
+            "        ZStack {\n"
+            "            if true {\n"
+            "                Text(\"\")\n"
+            "            } else {\n"
+            "                Text(\"\")\n"
+            "            }\n"
+            "            .frame(width: 220, height: 160)\n"
+            "        }\n"
+            "    }\n"
+            "}\n"))
+
+    def mutate_onchange_first_where(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\nstruct SGOnChangeFirstWhereProbe: View {\n"
+            "    @State private var items: [String] = []\n"
+            "    var body: some View {\n"
+            "        ForEach($items, id: \\.self) { item in\n"
+            "            Text(item.wrappedValue)\n"
+            "                .onChange(of: item.wrappedValue) { value in\n"
+            "                    guard let found = items.first(where: { $0 == value })\n"
+            "                    else { return }\n"
+            "                    _ = found\n"
+            "                }\n"
+            "        }\n"
+            "    }\n"
+            "}\n"))
+
     def mutate_postbox_business_module(dst):
         p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
         p.write_text("import Postbox\n" + p.read_text())
@@ -1412,6 +1544,9 @@ def self_test(root):
         ("NSLock trực tiếp trong async func phải FAIL", mutate_nslock_async, 1, "NSLock trực tiếp trong async func"),
         ("addObserver bỏ kết quả phải FAIL", mutate_add_observer_unused, 1, "addObserver bỏ kết quả"),
         ("closure gán biến thiếu capture self phải FAIL", mutate_closure_no_capture, 1, "Closure gán biến thiếu capture self"),
+        ("if trực tiếp trong .toolbar (iOS 15) phải FAIL", mutate_toolbar_if, 1, "Điều kiện trực tiếp trong .toolbar"),
+        ("modifier gắn sau if/else phải FAIL", mutate_modifier_after_else, 1, "Modifier gắn sau khối if/else/switch"),
+        ("onChange tra first(where:) lồng ForEach($binding) phải FAIL", mutate_onchange_first_where, 1, "Tra cứu first(where:) trong onChange"),
         ("comment // trong BUILD phải FAIL", mutate_build_slash_comment, 1, "comment //"),
         ("import Postbox trong module Business phải FAIL", mutate_postbox_business_module, 1, "import Postbox (PostboxImportCheck)"),
         ("import Postbox trong SGBusinessIntegration phải FAIL", mutate_postbox_integration, 1, "SGBusinessIntegration.swift import Postbox"),

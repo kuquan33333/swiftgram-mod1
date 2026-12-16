@@ -334,8 +334,13 @@ public struct SGExternalChatView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let onCancel {
-                ToolbarItem(placement: .navigationBarLeading) {
+            // Deployment target iOS 15: ToolbarContentBuilder chưa có
+            // buildOptional (chỉ từ iOS 16) nên KHÔNG đặt `if` trực tiếp
+            // trong .toolbar — điều kiện nằm trong nội dung ToolbarItem
+            // (ViewBuilder, buildOptional có từ iOS 14). onCancel nil thì
+            // item rỗng, nút quay lại hệ thống vẫn hiện khi push.
+            ToolbarItem(placement: .navigationBarLeading) {
+                if let onCancel {
                     Button("Đóng") {
                         if !hasComposerContent {
                             onCancel()
@@ -1323,7 +1328,7 @@ struct SGChatBubbleView: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
             if message.isOutgoing { Spacer(minLength: 48) }
-            VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
+            VStack(alignment: message.isOutgoing ? HorizontalAlignment.trailing : HorizontalAlignment.leading, spacing: 3) {
                 bubble
                 stateLine
             }
@@ -1331,7 +1336,7 @@ struct SGChatBubbleView: View {
         }
         // Tin lỗi/media chạm mở được giữ nút riêng cho VoiceOver,
         // không gộp mất nút.
-        .accessibilityElement(children: (message.isOutgoing && message.state == .failed) || hasTappableMedia ? .contain : .combine)
+        .accessibilityElement(children: (message.isOutgoing && message.state == .failed) || hasTappableMedia ? AccessibilityChildBehavior.contain : AccessibilityChildBehavior.combine)
         .accessibilityLabel(accessibilityText)
         .confirmationDialog(
             "Mở liên kết khách gửi?",
@@ -1362,7 +1367,7 @@ struct SGChatBubbleView: View {
             case .text:
                 Text(message.text)
                     .font(.body)
-                    .foregroundColor(message.isOutgoing ? .white : .primary)
+                    .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
             case .media(let label, let fileNames):
                 Label(
                     fileNames.count > 1
@@ -1371,19 +1376,19 @@ struct SGChatBubbleView: View {
                     systemImage: Self.mediaIcon(label: label)
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundColor(message.isOutgoing ? .white : .primary)
+                .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
                 .lineLimit(2)
                 if fileNames.count > 1 {
                     Text(fileNames.joined(separator: ", "))
                         .font(.caption)
                         .foregroundColor(
-                            message.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+                            message.isOutgoing ? Color.white.opacity(0.85) : Color.secondary)
                         .lineLimit(3)
                 }
                 if !message.text.isEmpty {
                     Text(message.text)
                         .font(.body)
-                        .foregroundColor(message.isOutgoing ? .white : .primary)
+                        .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
                 }
             case .incomingMedia(let attachments):
                 ForEach(attachments) { attachment in
@@ -1392,7 +1397,7 @@ struct SGChatBubbleView: View {
                 if !message.text.isEmpty {
                     Text(message.text)
                         .font(.body)
-                        .foregroundColor(message.isOutgoing ? .white : .primary)
+                        .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
                 }
             case .unsupported(let label):
                 Label(
@@ -1400,18 +1405,18 @@ struct SGChatBubbleView: View {
                     systemImage: "paperclip"
                 )
                 .font(.subheadline)
-                .foregroundColor(message.isOutgoing ? .white : .secondary)
+                .foregroundColor(message.isOutgoing ? Color.white : Color.secondary)
                 if !message.text.isEmpty {
                     Text(message.text)
                         .font(.body)
-                        .foregroundColor(message.isOutgoing ? .white : .primary)
+                        .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
                 }
             }
             HStack(spacing: 3) {
                 Spacer(minLength: 12)
                 Text(Self.timeText(message.sentAt))
                     .font(.caption2)
-                    .foregroundColor(message.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+                    .foregroundColor(message.isOutgoing ? Color.white.opacity(0.85) : Color.secondary)
                 if message.isOutgoing {
                     Image(systemName: stateIcon)
                         .font(.caption2)
@@ -1446,25 +1451,7 @@ struct SGChatBubbleView: View {
         let content = VStack(alignment: .leading, spacing: 4) {
             if attachment.kind.showsThumbnail,
                let thumbnailURL = attachment.thumbnailURL {
-                ZStack {
-                    if let image = thumbnailImageProvider?(thumbnailURL) {
-                        Image(uiImage: image).resizable().scaledToFill()
-                    } else {
-                        // Chưa có provider theo nick hoặc cache trượt:
-                        // placeholder, không tải thẳng CDN bằng IP thật.
-                        incomingThumbnailPlaceholder(attachment)
-                    }
-                    .frame(width: 220, height: 160)
-                    .clipped()
-                    .cornerRadius(12)
-                    if attachment.kind == .video {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 44))
-                            .foregroundColor(.white)
-                            .shadow(radius: 4)
-                    }
-                }
-                .accessibilityHidden(true)
+                incomingThumbnailView(attachment, thumbnailURL: thumbnailURL)
             }
             HStack(spacing: 6) {
                 Image(systemName: attachment.kind.systemImage)
@@ -1477,7 +1464,7 @@ struct SGChatBubbleView: View {
                             .font(.caption)
                             .foregroundColor(
                                 message.isOutgoing
-                                    ? Color.white.opacity(0.85) : .secondary)
+                                    ? Color.white.opacity(0.85) : Color.secondary)
                             .lineLimit(2)
                     }
                     if attachment.url != nil,
@@ -1487,7 +1474,7 @@ struct SGChatBubbleView: View {
                             .font(.caption2)
                             .foregroundColor(
                                 message.isOutgoing
-                                    ? Color.white.opacity(0.85) : .secondary)
+                                    ? Color.white.opacity(0.85) : Color.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -1497,7 +1484,7 @@ struct SGChatBubbleView: View {
                         .accessibilityHidden(true)
                 }
             }
-            .foregroundColor(message.isOutgoing ? .white : .primary)
+            .foregroundColor(message.isOutgoing ? Color.white : Color.primary)
         }
         if let url = attachment.url {
             Button {
@@ -1512,11 +1499,50 @@ struct SGChatBubbleView: View {
                 content.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(
-                "Mở \(attachment.kind.label)\(attachment.detailText.map { ", \($0)" } ?? "")")
+            .accessibilityLabel(attachmentOpenLabel(attachment))
         } else {
             content
         }
+    }
+
+    private func attachmentOpenLabel(
+        _ attachment: SGIncomingMediaAttachment
+    ) -> String {
+        if let detail = attachment.detailText {
+            return "Mở \(attachment.kind.label), \(detail)"
+        }
+        return "Mở \(attachment.kind.label)"
+    }
+
+    /// Thumbnail đính kèm đến. Tách khỏi incomingAttachmentView và bọc
+    /// if/else trong Group trước khi gắn .frame/.clipped: gắn modifier
+    /// thẳng sau khối if/else trong ViewBuilder khiến trình biên dịch
+    /// không suy ra được kiểu cơ sở của `.frame` (Codemagic 16/12/2026).
+    private func incomingThumbnailView(
+        _ attachment: SGIncomingMediaAttachment,
+        thumbnailURL: URL
+    ) -> some View {
+        ZStack {
+            Group {
+                if let image = thumbnailImageProvider?(thumbnailURL) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    // Chưa có provider theo nick hoặc cache trượt:
+                    // placeholder, không tải thẳng CDN bằng IP thật.
+                    incomingThumbnailPlaceholder(attachment)
+                }
+            }
+            .frame(width: 220, height: 160)
+            .clipped()
+            .cornerRadius(12)
+            if attachment.kind == .video {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 44))
+                    .foregroundColor(.white)
+                    .shadow(radius: 4)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func incomingThumbnailPlaceholder(
