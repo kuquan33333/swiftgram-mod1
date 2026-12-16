@@ -273,6 +273,12 @@ extension SGBusinessApp {
         telegramRuntime.setGroupEngine(engine)
     }
 
+    public func unregisterTelegramGroupEngine(
+        ifCurrent engine: any SGTelegramGroupEngine
+    ) {
+        telegramRuntime.clearGroupEngine(ifIdenticalTo: engine)
+    }
+
     public var hasTelegramGroupEngine: Bool {
         telegramRuntime.groupEngine != nil
     }

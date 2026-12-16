@@ -96,6 +96,29 @@ minh preflight fail đúng; chạy lại mỗi khi sửa preflight.
     lại extension + Face ID + biểu tượng trên artifact cuối và in dung
     lượng gốc → slim. `|| true` nuốt lỗi ở các bước trọng yếu đều bị
     preflight cấm; mọi script block phải qua `bash -n` trong preflight.
+    Tên appex thật có hậu tố Extension (`WatchExtension`,
+    `BroadcastUploadExtension`, `WidgetExtension`): slim phải so
+    `drop_ext` bằng chuỗi con sau khi keep-marker Share/Notification
+    thắng, so exact/endswith sẽ giữ lại extension định bỏ; locale ngoài
+    vi/en/Base trong appex được giữ (vd `Share.appex/ru.lproj`) cũng phải
+    bị lọc, không return sớm ở `PlugIns/`. Entry icon có sẵn thiếu
+    `CFBundleIconFiles` phải được inject bổ sung từng khoá và verify
+    read-back cả khoá đó, không chỉ kiểm tên icon tồn tại.
+19. **`sdk_frameworks` chỉ chặn BUILD Business mới** (screenshot Codemagic
+    16/12/2026): `swift_library` không có attr `sdk_frameworks` (framework
+    SDK đi qua `linkopts = ["-framework", "Tên"]`), nhưng
+    `objc_library`/`objc_import` upstream như `submodules/MonotonicTime`
+    dùng `sdk_frameworks` hợp lệ. Cổng quét toàn repo flag oan upstream
+    và chết preflight trước build — cùng lớp PostboxImportCheck quét quá
+    rộng. Preflight nay chỉ quét BUILD module Muse +
+    `Swiftgram/SGBusiness*/**`, xét attr theo từng rule (whitelist
+    `BUILD_RULE_ATTRS`: Business `swift_library` + `sdk_frameworks` FAIL,
+    Business `objc_library` + `sdk_frameworks` PASS, upstream
+    MonotonicTime PASS), kèm trùng tên target/dep, `module_name` khớp tên
+    module, `linkopts -framework` thành cặp, import xét theo từng target
+    (dep TestsLib không che Sources và ngược lại) và cycle dep giữa module
+    Muse/SGSettingsUI. Self-test có ca mô phỏng cả ba chiều
+    sdk_frameworks + import-che-target + cycle + module_name.
 
 ## Giới hạn của preflight (không hứa quá)
 

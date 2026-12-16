@@ -20,10 +20,26 @@ cands.sort(key=lambda n:(n.count('/'),len(n)))
 if not cands: sys.exit('LỖI: không thấy Info.plist app chính')
 info=cands[0]; plist=plistlib.loads(zin.read(info))
 for key in ('CFBundleIcons','CFBundleIcons~iphone'):
-    icons=plist.setdefault(key,{})
-    alt=icons.setdefault('CFBundleAlternateIcons',{})
+    icons=plist.get(key)
+    if not isinstance(icons, dict):
+        icons={}
+        plist[key]=icons
+    alt=icons.get('CFBundleAlternateIcons')
+    if not isinstance(alt, dict):
+        alt={}
+        icons['CFBundleAlternateIcons']=alt
     for name in ICONS:
-        alt.setdefault(name,{'CFBundleIconName':name,'CFBundleIconFiles':[name],'UIPrerenderedIcon':False})
+        # Entry có sẵn nhưng thiếu khoá (vd chỉ CFBundleIconName) phải bổ
+        # sung từng khoá: setdefault cả entry sẽ giữ entry hỏng, verify
+        # chỉ thấy tên tồn tại mà iOS vẫn từ chối đổi biểu tượng.
+        entry=alt.get(name)
+        if not isinstance(entry, dict):
+            entry={}
+            alt[name]=entry
+        entry.setdefault('CFBundleIconName',name)
+        if not entry.get('CFBundleIconFiles'):
+            entry['CFBundleIconFiles']=[name]
+        entry.setdefault('UIPrerenderedIcon',False)
 face_id_before=plist.get(FACE_ID_KEY)
 if not isinstance(face_id_before,str) or not face_id_before.strip():
     plist[FACE_ID_KEY]=FACE_ID_TEXT
@@ -37,7 +53,10 @@ zin.close(); shutil.move(tmp,path)
 z=zipfile.ZipFile(path); p=plistlib.loads(z.read(info))
 for key in ('CFBundleIcons','CFBundleIcons~iphone'):
     alt=p.get(key,{}).get('CFBundleAlternateIcons',{})
-    missing=[n for n in ICONS if n not in alt]
+    missing=[n for n in ICONS if n not in alt
+             or not isinstance(alt.get(n),dict)
+             or not alt[n].get('CFBundleIconName')
+             or not alt[n].get('CFBundleIconFiles')]
     print(f'Alternate icons sau chèn ({key}):',sorted(alt.keys()))
     if missing: sys.exit(f'LỖI: {key} còn thiếu khai báo {missing}')
 face_id_after=p.get(FACE_ID_KEY)

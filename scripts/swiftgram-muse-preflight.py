@@ -46,6 +46,7 @@ SYSTEM_MODULES = {
     "UniformTypeIdentifiers", "QuickLook", "SafariServices", "Intents",
     "LocalAuthentication",
     "WidgetKit", "ActivityKit", "SwiftData", "CoreData", "BackgroundTasks",
+    "PushKit", "CoreSpotlight", "DeviceCheck",
 }
 
 # API SwiftUI/Foundation theo bản iOS giới thiệu. Chỉ pattern chắc chắn, ít false-positive.
@@ -127,6 +128,186 @@ def strip_build_strings_and_comments(text):
     return text
 
 
+# Attr hợp lệ theo rule, CHỈ áp cho BUILD Business mới (module Muse +
+# Swiftgram/SGBusiness*/**). BUILD upstream (vd submodules/MonotonicTime)
+# dùng objc_library/sdk_frameworks hợp lệ — quét toàn repo sẽ flag oan và
+# chết preflight trên Codemagic (screenshot 16/12/2026), cùng lớp lỗi
+# PostboxImportCheck quét quá rộng trước đó. swift_library KHÔNG có
+# sdk_frameworks/sdk_dylibs/hdrs (framework SDK đi qua linkopts -framework);
+# objc_library/objc_import thì có. Whitelist rộng tay để attr hợp lệ ít dùng
+# không báo oan; rule lạ trong BUILD Business mới phải bổ sung whitelist sau
+# khi đối chiếu schema rules_swift/rules_apple, không lặng lẽ cho qua.
+BUILD_RULE_ATTRS = {
+    "swift_library": {
+        "name", "srcs", "deps", "private_deps", "data", "resources", "copts",
+        "defines", "features", "linkopts", "linkshared", "linkstatic",
+        "module_name", "package_name", "plugins", "swiftc_inputs", "tags",
+        "testonly", "visibility", "alwayslink", "generated_header_name",
+        "generates_header", "includes", "module_interfaces", "runtime_deps",
+        "toolchains", "exec_compatible_with", "target_compatible_with",
+        "deprecation", "restricted_to", "compatible_with",
+    },
+    "swift_binary": {
+        "name", "srcs", "deps", "data", "copts", "defines", "features",
+        "linkopts", "linkshared", "linkstatic", "module_name", "plugins",
+        "swiftc_inputs", "tags", "testonly", "visibility", "alwayslink",
+        "includes", "runtime_deps", "toolchains", "target_compatible_with",
+    },
+    "objc_library": {
+        "name", "srcs", "non_arc_srcs", "hdrs", "textual_hdrs", "deps",
+        "implementation_deps", "private_deps", "data", "resources", "copts",
+        "defines", "features", "includes", "linkopts", "link_inputs",
+        "linkshared", "linkstatic", "module_name", "module_map", "pch",
+        "sdk_dylibs", "sdk_frameworks", "weak_sdk_frameworks", "sdk_includes",
+        "strip_include_prefix", "include_prefix", "tags", "testonly",
+        "visibility", "alwayslink", "enable_modules", "family",
+        "generate_dsym", "runtime_deps", "toolchains",
+        "target_compatible_with", "deprecation",
+    },
+    "objc_import": {
+        "name", "archives", "hdrs", "deps", "sdk_dylibs", "sdk_frameworks",
+        "weak_sdk_frameworks", "sdk_includes", "includes", "linkopts",
+        "module_map", "tags", "testonly", "visibility", "alwayslink",
+        "target_compatible_with",
+    },
+    "ios_unit_test": {
+        "name", "deps", "minimum_os_version", "runner", "env", "args", "data",
+        "frameworks", "launch_images", "provisioning_profile", "resources",
+        "strings", "test_filter", "test_host", "visibility", "tags",
+        "testonly", "target_compatible_with", "exec_properties",
+    },
+    "ios_test_runner": {
+        "name", "device_type", "os_version", "random", "visibility", "tags",
+        "testonly", "target_compatible_with",
+    },
+    "filegroup": {
+        "name", "srcs", "data", "output_group", "path", "visibility", "tags",
+        "testonly", "target_compatible_with",
+    },
+    "alias": {"name", "actual", "visibility", "tags", "testonly"},
+    "exports_files": {"srcs", "visibility", "licenses"},
+    "genrule": {
+        "name", "srcs", "outs", "cmd", "cmd_bash", "cmd_bat", "cmd_ps",
+        "tools", "toolchains", "message", "output_to_bindir", "tags",
+        "testonly", "visibility", "exec_compatible_with",
+        "target_compatible_with",
+    },
+}
+
+
+def _scan_build_block(text, start):
+    """Từ vị trí '(' của rule, trả index của ')' đóng khớp, bỏ qua chuỗi
+    (kể cả triple-quote) và comment #. -1 nếu không đóng."""
+    depth, i, n = 0, start, len(text)
+    while i < n:
+        if text.startswith('"""', i) or text.startswith("'''", i):
+            quote = text[i:i + 3]
+            end = text.find(quote, i + 3)
+            i = n if end == -1 else end + 3
+            continue
+        char = text[i]
+        if char in "\"'":
+            i += 1
+            while i < n and text[i] != char:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if char == "#":
+            end = text.find("\n", i)
+            i = n if end == -1 else end + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _top_level_attrs(block):
+    """Tên attr gán ở depth 1 trong thân rule (bỏ kwarg lồng nhau như
+    glob(..., exclude=...) và select({...})), bỏ chuỗi/comment."""
+    attrs, depth, i, n = [], 0, 0, len(block)
+    while i < n:
+        if block.startswith('"""', i) or block.startswith("'''", i):
+            quote = block[i:i + 3]
+            end = block.find(quote, i + 3)
+            i = n if end == -1 else end + 3
+            continue
+        char = block[i]
+        if char in "\"'":
+            i += 1
+            while i < n and block[i] != char:
+                i += 2 if block[i] == "\\" else 1
+            i += 1
+            continue
+        if char == "#":
+            end = block.find("\n", i)
+            i = n if end == -1 else end + 1
+            continue
+        if char in "([{":
+            depth += 1
+            i += 1
+            continue
+        if char in ")]}":
+            depth -= 1
+            i += 1
+            continue
+        if depth == 1 and (char.isalpha() or char == "_"):
+            j = i
+            while j < n and (block[j].isalnum() or block[j] == "_"):
+                j += 1
+            ident, k = block[i:j], j
+            while k < n and block[k] in " \t":
+                k += 1
+            if k < n and block[k] == "=" and not block.startswith("==", k):
+                attrs.append(ident)
+            i = j
+            continue
+        i += 1
+    return attrs
+
+
+def parse_build_rules(text):
+    """[(rule, name, attrs, raw_block)] cho rule gọi ở đầu dòng trong BUILD.
+    Bỏ load(...) và biến gán (sgdeps = [...]) — chỉ rule tạo target."""
+    rules = []
+    for match in re.finditer(r"(?m)^([A-Za-z_]\w*)\s*\(", text):
+        rule = match.group(1)
+        if rule == "load":
+            continue
+        open_at = text.index("(", match.start())
+        close_at = _scan_build_block(text, open_at)
+        if close_at == -1:
+            continue
+        block = text[match.start():close_at + 1]
+        name_match = re.search(r'\bname\s*=\s*"([^"]+)"', block)
+        rules.append((rule, name_match.group(1) if name_match else "",
+                      _top_level_attrs(block), block))
+    return rules
+
+
+def business_build_files(root):
+    """BUILD Business MỚI duy nhất được cổng attr/sdk_frameworks quét:
+    module Muse + mọi Swiftgram/SGBusiness*/**/BUILD. Không quét upstream
+    (submodules/**, SGSettingsUI/SGProUI/TelegramUI overlay) — ở đó
+    objc_library/sdk_frameworks và attr upstream khác là hợp lệ."""
+    found = {}
+    swiftgram = root / "Swiftgram"
+    for name in MUSE_MODULES:
+        build = swiftgram / name / "BUILD"
+        if build.exists():
+            found[build] = True
+    if swiftgram.exists():
+        for mod_dir in sorted(swiftgram.glob("SGBusiness*")):
+            if mod_dir.is_dir():
+                for build in sorted(mod_dir.rglob("BUILD")):
+                    found[build] = True
+    return sorted(found)
+
+
 def parse_string_tuple(text, var_name):
     """Đọc tuple/list chuỗi gán cho var_name trong script Python (slim/inject)."""
     m = re.search(var_name + r"\s*=\s*[\(\[]([^\)\]]*)[\)\]]", text)
@@ -157,11 +338,89 @@ def check(root):
         if name in MUSE_MODULES and not files:
             errors.append(f"Module {name} không có file Swift nào trong staging/repo")
 
-    # swift_library khong co attr sdk_frameworks (loi Codemagic 2026-12-16):
-    # framework SDK phai dung linkopts -framework.
-    for build_file in sorted(root.rglob("BUILD")):
-        if "sdk_frameworks" in build_file.read_text(errors="ignore"):
-            errors.append(f"{build_file.relative_to(root)} dung sdk_frameworks - swift_library khong co attr nay, dung linkopts -framework")
+    # Attr BUILD Business mới: swift_library không có sdk_frameworks
+    # (lỗi Codemagic 16/12/2026) — framework SDK phải dùng linkopts
+    # -framework. CHỈ quét BUILD Business mới (module Muse + SGBusiness*):
+    # upstream như submodules/MonotonicTime dùng objc_library +
+    # sdk_frameworks hợp lệ, quét toàn repo flag oan chết preflight
+    # (screenshot Codemagic 16/12/2026). Trong phạm vi Business, attr vẫn
+    # xét theo rule: objc_library/sdk_frameworks hợp lệ, swift_library thì
+    # FAIL. Kèm: trùng tên target, trùng dep trong một target, module_name
+    # lệch tên module Muse, linkopts -framework không thành cặp.
+    for build_file in business_build_files(root):
+        rel_build = build_file.relative_to(root).as_posix()
+        rules = parse_build_rules(build_file.read_text(errors="ignore"))
+        seen_targets = {}
+        for rule, target_name, attrs, block in rules:
+            if target_name:
+                if target_name in seen_targets:
+                    errors.append(
+                        f"{rel_build}: trùng tên target '{target_name}' "
+                        f"({seen_targets[target_name]} và {rule}) — Bazel chết ở analysis")
+                seen_targets[target_name] = rule
+            allowed = BUILD_RULE_ATTRS.get(rule)
+            if allowed is None:
+                errors.append(
+                    f"{rel_build}: rule '{rule}' chưa có trong whitelist attr của preflight — "
+                    f"đối chiếu schema rules_swift/rules_apple rồi bổ sung BUILD_RULE_ATTRS, "
+                    f"không lặng lẽ cho qua BUILD Business mới")
+            else:
+                for attr in attrs:
+                    if attr not in allowed:
+                        hint = (" — swift_library không có attr này, framework SDK dùng "
+                                "linkopts = [\"-framework\", \"Tên\"]"
+                                if attr in ("sdk_frameworks", "sdk_dylibs",
+                                            "weak_sdk_frameworks") else "")
+                        errors.append(
+                            f"{rel_build}: {rule}(name = \"{target_name}\") dùng attr "
+                            f"'{attr}' không hợp lệ với {rule}{hint}")
+            deps_match = re.search(r"\bdeps\s*=\s*\[([^\]]*)\]", block, re.S)
+            if deps_match:
+                dep_labels = re.findall(
+                    r'"((?://|:)[^"]+)"',
+                    "\n".join(ln for ln in deps_match.group(1).splitlines()
+                              if not ln.strip().startswith("#")))
+                for label in sorted({d for d in dep_labels
+                                     if dep_labels.count(d) > 1}):
+                    errors.append(
+                        f"{rel_build}: {rule}(name = \"{target_name}\") khai trùng dep "
+                        f"'{label}' — gỡ bản trùng, dep thừa che lỗi link/cycle")
+            linkopts_match = re.search(r"\blinkopts\s*=\s*\[([^\]]*)\]", block, re.S)
+            if linkopts_match:
+                opts = re.findall(r'"([^"]+)"', linkopts_match.group(1))
+                idx = 0
+                while idx < len(opts):
+                    if opts[idx] == "-framework":
+                        if idx + 1 >= len(opts) or opts[idx + 1].startswith("-") \
+                                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", opts[idx + 1]):
+                            errors.append(
+                                f"{rel_build}: linkopts '-framework' không có tên framework "
+                                f"hợp lệ ngay sau ({opts}) — linker sẽ chết ở bước link cuối")
+                            break
+                        idx += 2
+                    elif opts[idx].startswith("-framework"):
+                        errors.append(
+                            f"{rel_build}: linkopts '{opts[idx]}' viết dính — phải tách "
+                            f"\"-framework\", \"Tên\" thành hai phần tử")
+                        idx += 1
+                    else:
+                        idx += 1
+    # module_name của target chính module Muse phải khớp tên module/thư mục:
+    # lệch là import <Module> trong code khác không tìm thấy module đã link.
+    for name in MUSE_MODULES:
+        build = swiftgram / name / "BUILD"
+        if not build.exists():
+            continue
+        for rule, target_name, _attrs, block in parse_build_rules(
+                build.read_text(errors="ignore")):
+            if rule == "swift_library" and target_name == name:
+                module_match = re.search(r'\bmodule_name\s*=\s*"([^"]+)"', block)
+                if not module_match or module_match.group(1) != name:
+                    errors.append(
+                        f"Swiftgram/{name}/BUILD: swift_library(name = \"{name}\") phải khai "
+                        f"module_name = \"{name}\" (hiện tại: "
+                        f"{module_match.group(1) if module_match else 'thiếu'}) — "
+                        f"import {name} sẽ không khớp module Bazel tạo ra")
 
     # PostboxImportCheck: chỉ code Business mới không được import Postbox
     # (dùng TelegramEngine wrappers). Upstream Swiftgram/TelegramUI import
@@ -236,6 +495,90 @@ def check(root):
                     errors.append(
                         f"{name}/{rel} import {imp} nhưng {name}/BUILD không khai dep {imp} "
                         f"(module chưa link — build Bazel sẽ chết ở link/typecheck)")
+
+    # 3b) Import xét theo TỪNG target, không gộp cả BUILD: dep của
+    # TestsLib không cứu được Sources import thiếu dep và ngược lại
+    # (gộp chung là lỗ hổng che lỗi link tới tận Bazel). Chỉ module Muse:
+    # SGSettingsUI upstream giữ kiểm gộp ở mục 3 như cũ.
+    for name in MUSE_MODULES:
+        if name not in modules:
+            continue
+        build_text = (swiftgram / name / "BUILD").read_text(errors="ignore")
+        target_deps = {}
+        for rule, target_name, _attrs, block in parse_build_rules(build_text):
+            if rule != "swift_library":
+                continue
+            deps_match = re.search(r"\bdeps\s*=\s*\[([^\]]*)\]", block, re.S)
+            labels = []
+            if deps_match:
+                labels = re.findall(
+                    r'"((?://|:)[^"]+)"',
+                    "\n".join(ln for ln in deps_match.group(1).splitlines()
+                              if not ln.strip().startswith("#")))
+            target_deps[target_name] = {
+                label.rsplit(":", 1)[-1].rsplit("/", 1)[-1] for label in labels}
+        for scope, target_name in (("Sources", name),
+                                   ("Tests", name + "TestsLib")):
+            scope_files = {rel: text for rel, text in modules[name]["files"].items()
+                           if rel.startswith(scope + "/")}
+            if not scope_files:
+                continue
+            if target_name not in target_deps:
+                errors.append(
+                    f"{name}/{scope} có file Swift nhưng {name}/BUILD thiếu "
+                    f"swift_library(name = \"{target_name}\") — file sẽ không vào target")
+                continue
+            for rel, text in scope_files.items():
+                for imp in sorted(set(import_re.findall(text))):
+                    if imp in SYSTEM_MODULES or imp == name:
+                        continue
+                    if imp not in target_deps[target_name]:
+                        errors.append(
+                            f"{name}/{rel} import {imp} nhưng target {target_name} trong "
+                            f"{name}/BUILD không khai dep {imp} (dep ở target khác trong "
+                            f"cùng BUILD không tính — Bazel xét dep theo từng target)")
+
+    # 3c) Cycle dep giữa module Muse + SGSettingsUI: Bazel chết ở analysis
+    # sau khi đã tốn thời gian khởi động; bắt rẻ ở preflight. Chỉ cạnh
+    # //Swiftgram/<module đã biết> của target chính — cạnh upstream/transitive
+    # ngoài staging không kết luận được ở đây.
+    known_modules = set(MUSE_MODULES) | set(LINK_ONLY_MODULES)
+    dep_graph = {}
+    for name in sorted(known_modules):
+        build = swiftgram / name / "BUILD"
+        edges = set()
+        if build.exists():
+            for rule, target_name, _attrs, block in parse_build_rules(
+                    build.read_text(errors="ignore")):
+                if rule != "swift_library" or target_name != name:
+                    continue
+                deps_match = re.search(r"\bdeps\s*=\s*\[([^\]]*)\]", block, re.S)
+                if deps_match:
+                    for label in re.findall(r'"(//Swiftgram/[^"]+)"',
+                                            deps_match.group(1)):
+                        dep_module = label.split("/")[3].split(":")[0]
+                        if dep_module in known_modules and dep_module != name:
+                            edges.add(dep_module)
+        dep_graph[name] = sorted(edges)
+    visit_state, visit_stack = {}, []
+
+    def _visit_module(node):
+        visit_state[node] = 1
+        visit_stack.append(node)
+        for nxt in dep_graph.get(node, []):
+            if visit_state.get(nxt) == 1:
+                cycle = visit_stack[visit_stack.index(nxt):] + [nxt]
+                errors.append(
+                    "Cycle dep module Business: " + " -> ".join(cycle) +
+                    " — Bazel cấm cycle, gỡ cạnh ngược hoặc tách module dùng chung")
+            elif not visit_state.get(nxt):
+                _visit_module(nxt)
+        visit_stack.pop()
+        visit_state[node] = 2
+
+    for node in sorted(dep_graph):
+        if not visit_state.get(node):
+            _visit_module(node)
 
     # 4) Adapter SGBusinessApp phải link đủ module Muse; SGSettingsUI link adapter+UI
     if "SGBusinessApp" in modules:
@@ -329,6 +672,34 @@ def check(root):
                     if started and depth <= 0:
                         break
 
+    # 6c) Hai lớp lỗi typecheck bắt ở audit 16/12/2026 (SGBusinessApp
+    # chưa từng typecheck trọn trên Linux nên lọt tới staging):
+    # - addObserver(forName:...) bỏ kết quả: warning 'result unused'
+    #   thành lỗi với -warnings-as-errors. Phải gán/lưu token hoặc `_ =`.
+    # - Closure đồng bộ gán vào biến có kiểu `() -> Void` mà không có
+    #   capture list: chạm property của self trong thân closure là lỗi
+    #   'requires explicit use of self'. Phải `{ [self] in ... }`.
+    for name in MUSE_MODULES:
+        if name not in modules:
+            continue
+        for rel, text in modules[name]["files"].items():
+            if rel.startswith("Tests/"):
+                continue
+            for idx, line in enumerate(text.splitlines()):
+                stmt = line.strip()
+                if stmt.startswith("//"):
+                    continue
+                if re.match(r"(?:[A-Za-z_]\w*\.)+addObserver\(", stmt):
+                    errors.append(
+                        f"addObserver bỏ kết quả ở {name}/{rel}:{idx + 1} "
+                        f"('{stmt}') — warning unused-result thành lỗi "
+                        f"warnings-as-errors; lưu token hoặc `_ = ...addObserver(...)`")
+                if re.search(r"\b(?:let|var) \w+: \(\) -> Void = \{(?!\s*\[)", stmt):
+                    errors.append(
+                        f"Closure gán biến thiếu capture self ở {name}/{rel}:{idx + 1} "
+                        f"('{stmt}') — chạm property trong thân closure sẽ lỗi "
+                        f"explicit-self; dùng `{{ [self] in ... }}`")
+
     # 7) Cảnh báo heuristic: private top-level bị file khác cùng module nhắc tới
     for name in MUSE_MODULES:
         if name not in modules:
@@ -412,6 +783,18 @@ def check(root):
                 errors.append(f"scripts/slim-ipa.py thiếu locale giữ '{locale}' — slim sẽ bỏ ngôn ngữ cần thiết")
         if not re.search(r"slim\s*>\s*80", slim_text):
             errors.append("scripts/slim-ipa.py thiếu cảnh báo dung lượng slim >80 MB (mục tiêu IPA <=80 MB)")
+        # Tên appex thật có hậu tố Extension (WatchExtension,
+        # BroadcastUploadExtension, WidgetExtension): so endswith/exact sẽ
+        # giữ lại extension định bỏ. Phải so chuỗi con, sau khi keep-marker
+        # Share/Notification đã thắng. Locale trong appex được giữ cũng
+        # phải bị lọc (return sớm ở PlugIns sẽ giữ ru.lproj trong Share).
+        if "any(marker in appex for marker in drop_ext)" not in slim_text:
+            errors.append("scripts/slim-ipa.py phải so drop_ext bằng chuỗi con "
+                          "'any(marker in appex for marker in drop_ext)' — so exact/endswith "
+                          "sẽ giữ WatchExtension/BroadcastUploadExtension/WidgetExtension")
+        if "out == path" not in slim_text:
+            errors.append("scripts/slim-ipa.py thiếu chặn out == path — đường dẫn không có "
+                          "'.ipa' sẽ ghi đè chính IPA gốc đang đọc")
 
     # Mọi script Python codemagic.yaml gọi phải tồn tại (thiếu là chết sau build dài).
     for script_rel in sorted(set(re.findall(r"scripts/[\w.-]+\.py", yaml_text))):
@@ -453,6 +836,14 @@ def check(root):
         if "FACE_ID_KEY" not in inject_text or "sys.exit" not in inject_text:
             errors.append("scripts/inject-alternate-icons.py thiếu verify read-back + sys.exit cho "
                           "NSFaceIDUsageDescription — chèn hỏng sẽ lặng lẽ giao IPA thiếu khoá Face ID")
+        # Entry icon có sẵn nhưng thiếu CFBundleIconFiles/CFBundleIconName
+        # phải được bổ sung từng khoá, không setdefault cả entry rồi verify
+        # chỉ kiểm tên tồn tại. Plist lạ (CFBundleIcons không phải dict)
+        # cũng không được crash hậu xử lý sau build dài.
+        if "CFBundleIconFiles" not in inject_text or "isinstance(icons, dict)" not in inject_text:
+            errors.append("scripts/inject-alternate-icons.py thiếu bổ sung CFBundleIconFiles "
+                          "từng khoá / guard isinstance(icons, dict) — entry icon thiếu khoá "
+                          "sẽ qua verify mà iOS vẫn từ chối đổi biểu tượng")
 
     # 9) Path thuộc repo gốc: có thì kiểm, không có (staging) thì ghi rõ
     for rel in ("versions.json", "build_number_offset",
@@ -471,10 +862,18 @@ def check(root):
         except Exception as exc:
             errors.append(f"versions.json không parse được JSON: {exc}")
 
-    # 9b) Overlay TelegramUI/PeerInfoScreen (docs 20): file Muse gắn vào
-    # module gốc phải có dep Business tương ứng trong BUILD overlay,
-    # nếu không build Bazel chết ở import. Chỉ kiểm khi overlay có mặt.
+    # 9b) Overlay TelegramUI/PeerInfoScreen (docs 20): mọi import non-system
+    # của file overlay trong staging phải có dep TRỰC TIẾP trong BUILD
+    # overlay, không dựa transitive (Bazel Swift cho import transitive nên
+    # thiếu dep trực tiếp không chết ngay, nhưng upstream tỉa dep là gãy —
+    # vd AppDelegate import SGAPI/SGAPIToken/MediaEditor từng chỉ có qua
+    # SGProUI/MediaEditorScreen). Chỉ 4 file overlay này, không quét toàn
+    # bộ Sources upstream. Dep external repo dạng @appcenter_sdk//:AppCenter
+    # (import trong #if canImport, gắn qua select()) cũng tính là dep trực
+    # tiếp — parse_build chỉ bắt label // và : nên phải bổ sung ở đây.
     overlay_pairs = [
+        ("submodules/TelegramUI/Sources/AppDelegate.swift",
+         "submodules/TelegramUI/BUILD"),
         ("submodules/TelegramUI/Sources/SGBusinessIntegration.swift",
          "submodules/TelegramUI/BUILD"),
         ("submodules/TelegramUI/Sources/TelegramRootController.swift",
@@ -490,10 +889,16 @@ def check(root):
             errors.append(f"{src_rel} có trong staging nhưng thiếu overlay {build_rel} "
                           f"để khai dep Business (build sẽ chết ở import)")
             continue
-        build_deps, _, _ = parse_build(build.read_text(errors="ignore"))
+        build_text = build.read_text(errors="ignore")
+        build_deps, _, _ = parse_build(build_text)
+        build_deps |= set(re.findall(r'"@[^"]+//:([^"]+)"', build_text))
         for imp in sorted(set(import_re.findall(src.read_text(errors="ignore")))):
-            if imp.startswith("SG") and imp not in build_deps:
-                errors.append(f"{src_rel} import {imp} nhưng {build_rel} không khai dep {imp}")
+            if imp in SYSTEM_MODULES:
+                continue
+            if imp not in build_deps:
+                errors.append(
+                    f"{src_rel} import {imp} nhưng {build_rel} không khai dep trực tiếp "
+                    f"{imp} (dựa transitive qua module khác là mong manh, upstream tỉa dep sẽ gãy)")
 
     total_files = sum(len(m["files"]) for m in modules.values())
     return errors, warnings, infos, total_files, min_ios
@@ -672,6 +1077,7 @@ def check_codemagic(yaml_text, warnings, root=None):
         ("CFBundleIcons~iphone", "cổng biểu tượng gộp cả khoá CFBundleIcons~iphone, không chỉ CFBundleIcons"),
         ("/usr/sbin/sysctl", "shim sysctl chuyển khoá khác hw.ncpu cho sysctl thật, không echo 4 cho mọi khoá"),
         ("ccache shim", "shim ccache phân loại --version/-s, không exec thành lệnh"),
+        ("hw.ncpu: 4", "shim sysctl không -n phải in 'hw.ncpu: 4' đúng dạng sysctl thật, không chỉ echo 4"),
         ("chmod +x /usr/local/bin/ccache /usr/local/bin/sysctl", "shim ccache/sysctl phải executable"),
         ("umask 077", "file cấu hình chứa secret tạo với quyền chặt"),
         ("chmod 600 build-system/ci-configuration.json", "ci-configuration.json chứa api_hash phải chmod 600"),
@@ -793,6 +1199,28 @@ def self_test(root):
             "    }\n"
             "}\n"))
 
+    def mutate_add_observer_unused(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\npublic func sgAddObserverProbe() {\n"
+            "    let center = NotificationCenter.default\n"
+            "    center.addObserver(forName: Notification.Name(\"sg.probe\"), object: nil, queue: nil) { _ in }\n"
+            "}\n"))
+
+    def mutate_closure_no_capture(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\npublic final class SGClosureCaptureProbe: @unchecked Sendable {\n"
+            "    private let lock = NSLock()\n"
+            "    public func probe() async {\n"
+            "        let apply: () -> Void = {\n"
+            "            lock.lock()\n"
+            "            defer { lock.unlock() }\n"
+            "        }\n"
+            "        apply()\n"
+            "    }\n"
+            "}\n"))
+
     def mutate_postbox_business_module(dst):
         p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
         p.write_text("import Postbox\n" + p.read_text())
@@ -900,8 +1328,78 @@ def self_test(root):
         text = text.replace("scripts/TAM-INJECT.py", "scripts/slim-ipa.py")
         p.write_text(text)
 
+    def mutate_sdk_frameworks_upstream(dst):
+        # Upstream objc_library + sdk_frameworks là hợp lệ (MonotonicTime):
+        # cổng chỉ quét BUILD Business mới, flag chỗ này là chết oan.
+        p = dst / "submodules/MonotonicTime/BUILD"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            'objc_library(\n    name = "MonotonicTime",\n'
+            '    srcs = glob(["Sources/**/*.m"]),\n'
+            '    sdk_frameworks = ["Foundation"],\n'
+            '    visibility = ["//visibility:public"],\n)\n')
+
+    def mutate_sdk_frameworks_business_swift(dst):
+        p = dst / "Swiftgram/SGBusinessCore/BUILD"
+        p.write_text(p.read_text().replace(
+            'module_name = "SGBusinessCore",',
+            'module_name = "SGBusinessCore",\n    sdk_frameworks = ["Foundation"],', 1))
+
+    def mutate_sdk_frameworks_new_business_module(dst):
+        # Module SGBusiness* mới chưa có trong MUSE_MODULES vẫn phải bị quét.
+        p = dst / "Swiftgram/SGBusinessProbe/BUILD"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            'load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")\n\n'
+            'swift_library(\n    name = "SGBusinessProbe",\n'
+            '    module_name = "SGBusinessProbe",\n'
+            '    srcs = glob(["Sources/**/*.swift"]),\n'
+            '    sdk_frameworks = ["Foundation"],\n'
+            '    visibility = ["//visibility:public"],\n)\n')
+
+    def mutate_sdk_frameworks_business_objc(dst):
+        # Trong BUILD Business, objc_library/sdk_frameworks vẫn hợp lệ:
+        # chỉ swift_library mới không có attr này.
+        p = dst / "Swiftgram/SGBusinessCore/BUILD"
+        p.write_text(p.read_text() + (
+            '\nobjc_library(\n    name = "SGBusinessCoreObjCProbe",\n'
+            '    sdk_frameworks = ["Foundation"],\n'
+            '    visibility = ["//visibility:public"],\n)\n'))
+
+    def mutate_import_masked_by_other_target(dst):
+        # SGBusinessApp (Sources) có dep SGZaloWeb nhưng TestsLib thì không:
+        # kiểm gộp cả BUILD sẽ cho qua, kiểm theo target phải FAIL.
+        p = dst / "Swiftgram/SGBusinessApp/Tests/AutomationExecutorTests.swift"
+        p.write_text("import SGZaloWeb\n" + p.read_text())
+
+    def mutate_dep_cycle(dst):
+        p = dst / "Swiftgram/SGBusinessCore/BUILD"
+        p.write_text(p.read_text().replace(
+            "    visibility = [",
+            '    deps = ["//Swiftgram/SGBusinessApp:SGBusinessApp"],\n'
+            "    visibility = [", 1))
+
+    def mutate_module_name_mismatch(dst):
+        p = dst / "Swiftgram/SGBusinessCore/BUILD"
+        p.write_text(p.read_text().replace(
+            'module_name = "SGBusinessCore",',
+            'module_name = "SGBusinessCoreKhac",', 1))
+
+    def mutate_overlay_missing_dep(dst):
+        p = dst / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD"
+        p.write_text(p.read_text().replace(
+            '"//submodules/CountrySelectionUI:CountrySelectionUI",', "# da go dep de test", 1))
+
     cases = [
         ("bản sạch phải PASS", mutate_clean, 0, "PREFLIGHT OK"),
+        ("sdk_frameworks upstream MonotonicTime phải PASS", mutate_sdk_frameworks_upstream, 0, "PREFLIGHT OK"),
+        ("sdk_frameworks trong swift_library Business phải FAIL", mutate_sdk_frameworks_business_swift, 1, "sdk_frameworks"),
+        ("sdk_frameworks module SGBusiness* mới phải FAIL", mutate_sdk_frameworks_new_business_module, 1, "SGBusinessProbe"),
+        ("sdk_frameworks trong objc_library Business phải PASS", mutate_sdk_frameworks_business_objc, 0, "PREFLIGHT OK"),
+        ("import Tests thiếu dep TestsLib (dep Sources che) phải FAIL", mutate_import_masked_by_other_target, 1, "SGBusinessAppTestsLib"),
+        ("cycle dep BusinessCore<->BusinessApp phải FAIL", mutate_dep_cycle, 1, "Cycle dep"),
+        ("module_name lệch tên module phải FAIL", mutate_module_name_mismatch, 1, "module_name"),
+        ("overlay thiếu dep trực tiếp CountrySelectionUI phải FAIL", mutate_overlay_missing_dep, 1, "CountrySelectionUI"),
         ("trùng khai báo cùng module phải FAIL", mutate_dup, 1, "Trùng khai báo SGPlatform"),
         ("module chưa link phải FAIL", mutate_unlinked, 1, "SGZaloWeb"),
         ("YAML sai phải FAIL", mutate_bad_yaml, 1, "không parse được"),
@@ -912,6 +1410,8 @@ def self_test(root):
         ("mất NSFaceIDUsageDescription trong inject phải FAIL", mutate_no_face_id, 1, "NSFaceIDUsageDescription"),
         ("codemagic bỏ bước inject Face ID/biểu tượng phải FAIL", mutate_no_inject_step, 1, "inject-alternate-icons.py"),
         ("NSLock trực tiếp trong async func phải FAIL", mutate_nslock_async, 1, "NSLock trực tiếp trong async func"),
+        ("addObserver bỏ kết quả phải FAIL", mutate_add_observer_unused, 1, "addObserver bỏ kết quả"),
+        ("closure gán biến thiếu capture self phải FAIL", mutate_closure_no_capture, 1, "Closure gán biến thiếu capture self"),
         ("comment // trong BUILD phải FAIL", mutate_build_slash_comment, 1, "comment //"),
         ("import Postbox trong module Business phải FAIL", mutate_postbox_business_module, 1, "import Postbox (PostboxImportCheck)"),
         ("import Postbox trong SGBusinessIntegration phải FAIL", mutate_postbox_integration, 1, "SGBusinessIntegration.swift import Postbox"),

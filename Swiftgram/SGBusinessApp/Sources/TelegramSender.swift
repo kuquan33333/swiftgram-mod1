@@ -184,6 +184,14 @@ extension SGBusinessApp {
         }
     }
 
+    /// Huỷ đăng ký sender của đúng root đang huỷ; sender của root
+    /// nick mới (đăng ký trước khi root cũ deinit) được giữ nguyên.
+    public func unregisterTelegramSender(
+        ifCurrent sender: any SGTelegramMessageSender
+    ) {
+        telegramRuntime.clearSender(ifIdenticalTo: sender)
+    }
+
     public var hasTelegramSender: Bool { telegramRuntime.sender != nil }
 
     /// Xếp một bong bóng automation Telegram vào hàng đợi bền vững rồi

@@ -568,7 +568,7 @@ private struct SGChatTabOverlayView: View {
                     Spacer()
                 } else {
                     List {
-                        ForEach(model.items, id: \.key.description) { item in
+                        ForEach(model.items, id: \.key) { item in
                             Button {
                                 model.onSelectItem?(item)
                             } label: {
@@ -875,8 +875,10 @@ final class SGBusinessIntegration {
             SGBusinessApp.shared.pushNotifications
                 .removeOnOpenConversation(token: notificationHandlerToken)
         }
-        SGBusinessApp.shared.registerTelegramSender(nil)
-        SGBusinessApp.shared.registerTelegramGroupEngine(nil)
+        // Chỉ huỷ đăng ký của chính root này: khi chuyển nick, root
+        // mới có thể đã đăng ký sender/engine trước khi root cũ deinit.
+        SGBusinessApp.shared.unregisterTelegramSender(ifCurrent: self.sender)
+        SGBusinessApp.shared.unregisterTelegramGroupEngine(ifCurrent: self.groupEngine)
     }
 
     // MARK: - Route thông báo đẩy/local

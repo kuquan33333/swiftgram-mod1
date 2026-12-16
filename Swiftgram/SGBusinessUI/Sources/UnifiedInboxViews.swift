@@ -112,7 +112,7 @@ public struct SGUnifiedInboxView: View {
             .refreshable { await refresh() }
         } else {
             List {
-                ForEach(page.items, id: \.key.description) { item in
+                ForEach(page.items, id: \.key) { item in
                     Button {
                         if chatActions != nil, item.key.account.platform != .telegram {
                             chatSummary = item

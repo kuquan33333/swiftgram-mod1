@@ -8,11 +8,18 @@ Share/Notification của IPA gốc phải còn trong IPA slim, mất là exit 1
 import os, sys, zipfile, collections
 
 path = sys.argv[1] if len(sys.argv) > 1 else "build/artifacts/Swiftgram.ipa"
-out = path.replace(".ipa", "-slim.ipa")
+# Chỉ thay hậu tố .ipa ở cuối: replace() toàn chuỗi sẽ mangle đường dẫn có
+# ".ipa" ở thư mục cha, và path không có ".ipa" cho out == path (ghi đè
+# chính file đang đọc).
+out = path[:-len(".ipa")] + "-slim.ipa" if path.endswith(".ipa") else path + "-slim.ipa"
+if out == path:
+    sys.exit(f"LỖI đóng gói: đường dẫn IPA slim trùng IPA gốc ({path})")
 # GIỮ Share + NotificationService/Content — kiểm tra giữ chạy TRƯỚC danh
 # sách bỏ, nên appex tên chứa Share/Notification không bao giờ bị bỏ kể cả
-# khi tên cũng khớp mẫu bỏ (vd ...Widget). Chỉ bỏ extension không liên
-# quan chat/file/thông báo.
+# khi tên cũng khớp mẫu bỏ (vd NotificationWidget). Chỉ bỏ extension không
+# liên quan chat/file/thông báo. So chuỗi con: tên appex thật có hậu tố
+# Extension (WatchExtension, BroadcastUploadExtension, WidgetExtension),
+# so exact/endswith sẽ giữ lại đúng extension định bỏ.
 keep_ext_markers = ("Share", "Notification")
 drop_ext = ("Watch", "Widget", "BroadcastUpload", "SiriIntents", "IntentsExtension")
 keep_locale = ("vi.lproj", "en.lproj", "Base.lproj")
@@ -21,9 +28,8 @@ def keep(name):
     parts = name.split("/")
     if "/PlugIns/" in name:
         appex = next((part[:-6] for part in parts if part.endswith(".appex")), "")
-        if any(marker in appex for marker in keep_ext_markers):
-            return True
-        if any(appex == e or appex.endswith(e) for e in drop_ext):
+        if not any(marker in appex for marker in keep_ext_markers) \
+                and any(marker in appex for marker in drop_ext):
             return False
     # Watch app nằm ở Payload/<App>.app/Watch/... (không phải PlugIns):
     # phải bỏ cả bundle này, không chỉ extension trong PlugIns.
@@ -31,9 +37,11 @@ def keep(name):
         return False
     # Locale so theo thành phần path nguyên vẹn, không so chuỗi con
     # (chuỗi con "en.lproj" khớp oan thư mục tên ...en.lproj khác).
+    # Kiểm locale SAU quyết định giữ appex nhưng không return sớm ở trên:
+    # ru.lproj trong Share.appex được giữ vẫn phải bị bỏ.
     if any(part.endswith(".lproj") for part in parts) and not any(part in keep_locale for part in parts):
         return False
-    if name.endswith(".dSYM") or "/dSYMs/" in name:
+    if name.endswith(".dSYM") or "/dSYMs/" in name or ".dSYM/" in name:
         return False
     return True
 
@@ -61,6 +69,7 @@ print(f"IPA gốc {orig:.1f} MB -> slim {slim:.1f} MB")
 # Verify read-back artifact cuối: extension gửi file/thông báo không được mất.
 must_keep = {a for a in appex_set(zin.namelist())
              if any(marker in a for marker in keep_ext_markers)}
+zin.close()
 with zipfile.ZipFile(out) as zslim:
     missing = sorted(must_keep - appex_set(zslim.namelist()))
 if missing:

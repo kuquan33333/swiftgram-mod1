@@ -59,6 +59,16 @@ public final class SGBusinessApp: @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             _sender = sender
         }
+        /// Chỉ huỷ khi sender đang đăng ký đúng là instance này:
+        /// root nick mới có thể đăng ký trước khi root nick cũ deinit,
+        /// huỷ vô điều kiện sẽ xoá sender của nick mới.
+        func clearSender(ifIdenticalTo sender: any SGTelegramMessageSender) {
+            lock.lock(); defer { lock.unlock() }
+            if let current = _sender,
+               (current as AnyObject) === (sender as AnyObject) {
+                _sender = nil
+            }
+        }
         var groupEngine: (any SGTelegramGroupEngine)? {
             lock.lock(); defer { lock.unlock() }
             return _groupEngine
@@ -66,6 +76,13 @@ public final class SGBusinessApp: @unchecked Sendable {
         func setGroupEngine(_ engine: (any SGTelegramGroupEngine)?) {
             lock.lock(); defer { lock.unlock() }
             _groupEngine = engine
+        }
+        func clearGroupEngine(ifIdenticalTo engine: any SGTelegramGroupEngine) {
+            lock.lock(); defer { lock.unlock() }
+            if let current = _groupEngine,
+               (current as AnyObject) === (engine as AnyObject) {
+                _groupEngine = nil
+            }
         }
         func drainer(
             jobStore: any SGJobStore,
@@ -216,14 +233,14 @@ public final class SGBusinessApp: @unchecked Sendable {
     /// lỗi/response; tầng Business nhận và đăng ký relay/mở hội thoại.
     private func installAPNSBridge() {
         let center = NotificationCenter.default
-        center.addObserver(
+        _ = center.addObserver(
             forName: Notification.Name("sg.business.apns.device-token"),
             object: nil, queue: nil
         ) { [weak self] note in
             guard let token = note.object as? Data else { return }
             Task { [weak self] in _ = await self?.handleAPNSDeviceToken(token) }
         }
-        center.addObserver(
+        _ = center.addObserver(
             forName: Notification.Name("sg.business.apns.registration-failure"),
             object: nil, queue: nil
         ) { [weak self] note in
@@ -232,7 +249,7 @@ public final class SGBusinessApp: @unchecked Sendable {
                 NSError(domain: "SGAPNS", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: message]))
         }
-        center.addObserver(
+        _ = center.addObserver(
             forName: Notification.Name("sg.business.apns.notification-response"),
             object: nil, queue: nil
         ) { [weak self] note in
@@ -378,9 +395,9 @@ public final class SGBusinessApp: @unchecked Sendable {
             ai: SGAiSummary(
                 providerName: aiConfig.map { Self.providerTitle($0.provider) } ?? "Chưa kết nối",
                 modelName: aiConfig?.model ?? "",
-                isConnected: aiConfig != nil && aiHasKey,
                 repliedToday: todayLog.filter { $0.action == "enqueued" }.count,
-                handedOffToday: todayLog.filter { $0.action == "handoff" }.count
+                handedOffToday: todayLog.filter { $0.action == "handoff" }.count,
+                isConnected: aiConfig != nil && aiHasKey
             ),
             aiConfig: aiConfig,
             revenueTodayVND: revenueTodayVND(),
@@ -783,7 +800,7 @@ public final class SGBusinessApp: @unchecked Sendable {
             if source.hasPrefix("rule-") {
                 let ruleID = String(source.dropFirst("rule-".count))
                 guard loadRules().contains(where: {
-                    $0.id.uuidString == ruleID && $0.enabled
+                    $0.id == ruleID && $0.enabled
                 }) else { return false }
             }
             if let customerText = metadata["customerID"],

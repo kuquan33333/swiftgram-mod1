@@ -106,15 +106,23 @@ workflows:
           #!/bin/sh
           case "${1:-}" in
             ""|--version|-V|--help|-h) echo "ccache shim (passthrough, không cache)"; exit 0 ;;
-            -s|--show-stats|--print-stats|-z|--zero-stats|-C|--clear) exit 0 ;;
+            -s|--show-stats|--print-stats|-z|--zero-stats|-C|--clear|-c|--cleanup) exit 0 ;;
+            -p|--print-config|--show-config|-o|--set-config|-F|--config-path) exit 0 ;;
+            -M|--max-size|--max-files) exit 0 ;;
             *) exec "$@" ;;
           esac
           EOS
           sudo tee /usr/local/bin/sysctl >/dev/null <<'EOS'
           #!/bin/sh
+          # sysctl không -n in "hw.ncpu: 4", có -n in "4": shim phải khớp
+          # cả hai dạng, caller parse tiền tố khoá sẽ hỏng nếu chỉ echo 4.
+          nflag=0
           for arg in "$@"; do
             case "$arg" in
-              hw.ncpu|hw.logicalcpu|hw.physicalcpu|machdep.cpu.core_count) echo 4; exit 0 ;;
+              -n) nflag=1 ;;
+              hw.ncpu|hw.logicalcpu|hw.physicalcpu|machdep.cpu.core_count)
+                if [ "$nflag" = "1" ]; then echo 4; else echo "$arg: 4"; fi
+                exit 0 ;;
             esac
           done
           exec /usr/sbin/sysctl "$@"
@@ -123,6 +131,7 @@ workflows:
           /usr/local/bin/ccache --version
           /usr/local/bin/ccache /usr/bin/true
           test "$(/usr/local/bin/sysctl -n hw.ncpu)" = "4"
+          test "$(/usr/local/bin/sysctl hw.ncpu)" = "hw.ncpu: 4"
           /usr/local/bin/sysctl -n hw.memsize >/dev/null
       - name: Chuẩn bị thư mục nguồn chuẩn
         script: |

@@ -193,7 +193,7 @@ public final class SGBusinessPrivacyManager: @unchecked Sendable {
         }
         // NSLock.lock() không dùng trực tiếp trong ngữ cảnh async
         // (lỗi biên dịch warnings-as-errors): khoá trong closure đồng bộ.
-        let applyLockState: () -> Void = {
+        let applyLockState: () -> Void = { [self] in
             lock.lock()
             defer { lock.unlock() }
             _settings.appLockEnabled = enabled

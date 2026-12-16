@@ -1439,7 +1439,7 @@ public struct SGAutomationView: View {
                 Toggle("Tự động hoá", isOn: binding(\.automation))
                 Toggle("AI tự trả lời", isOn: binding(\.aiAutoReply))
                 Toggle("Dừng khẩn cấp", isOn: binding(\.killSwitch))
-                    .tint(.red)
+                    .toggleStyle(SwitchToggleStyle(tint: .red))
             }
 
             Section("Luật trả lời") {
@@ -1938,8 +1938,8 @@ public struct SGProxyView: View {
                 if proxies.isEmpty {
                     SGEmptyState(systemImage: "network", title: "Chưa có proxy", message: "Bấm dấu + để thêm proxy, rồi gắn cho từng nick trước khi chạy automation.")
                 } else {
-                    ForEach(proxies.indices, id: \.self) { index in
-                        proxyRow(index)
+                    ForEach(proxies) { proxy in
+                        proxyRow(proxy)
                     }
                 }
                 Button {
@@ -1993,8 +1993,7 @@ public struct SGProxyView: View {
     }
 
     @ViewBuilder
-    private func proxyRow(_ index: Int) -> some View {
-        let proxy = proxies[index]
+    private func proxyRow(_ proxy: SGProxySummary) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(proxy.name).font(.headline)
@@ -2022,7 +2021,7 @@ public struct SGProxyView: View {
             }
             HStack(spacing: 16) {
                 Button {
-                    check(index)
+                    check(proxy)
                 } label: {
                     HStack(spacing: 4) {
                         if checkingIDs.contains(proxy.id) { ProgressView() }
@@ -2127,13 +2126,12 @@ public struct SGProxyView: View {
         }
     }
 
-    private func check(_ index: Int) {
-        guard proxies.indices.contains(index) else { return }
+    private func check(_ proxy: SGProxySummary) {
         guard let onCheckProxy else {
             errorMessage = "Chưa nối kiểm tra proxy thật nên chưa kiểm tra được."
             return
         }
-        let id = proxies[index].id
+        let id = proxy.id
         checkingIDs.insert(id)
         errorMessage = nil
         Task {

@@ -304,7 +304,7 @@ extension SGBusinessApp {
         _ = await pollFanpageEvents()
         // NSLock.lock() không dùng trực tiếp trong ngữ cảnh async
         // (lỗi biên dịch warnings-as-errors): khoá trong closure đồng bộ.
-        let finishPoll: () -> Void = {
+        let finishPoll: () -> Void = { [self] in
             providerLock.lock()
             defer { providerLock.unlock() }
             fanpageChatPollInFlight = false
