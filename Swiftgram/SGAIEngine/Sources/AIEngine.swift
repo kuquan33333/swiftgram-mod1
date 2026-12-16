@@ -104,12 +104,17 @@ public struct SGShopCatalog: Codable, Sendable, Equatable {
     /// Sản phẩm khớp thật với câu hỏi, không fallback. Dùng để phát hiện
     /// thiếu dữ kiện thay vì đưa catalog bừa cho AI.
     public func matchedProducts(for query: String, limit: Int = 5) -> [SGProduct] {
-        let normalized = query.lowercased()
+        // Khớp không dấu: khách gõ "ao thun" phải khớp "Áo thun đen",
+        // nếu không intent tưởng thiếu dữ kiện và chuyển người thật oan.
+        // Tên/từ khoá rỗng không được khớp mọi câu hỏi.
+        let normalized = SGAIIntentClassifier.normalize(query)
         let scored = products.map { product -> (SGProduct, Int) in
             var score = 0
-            if normalized.contains(product.name.lowercased()) { score += 3 }
-            for keyword in product.keywords where normalized.contains(keyword.lowercased()) {
-                score += 1
+            let name = SGAIIntentClassifier.normalize(product.name)
+            if !name.isEmpty, normalized.contains(name) { score += 3 }
+            for keyword in product.keywords {
+                let key = SGAIIntentClassifier.normalize(keyword)
+                if !key.isEmpty, normalized.contains(key) { score += 1 }
             }
             return (product, score)
         }
@@ -125,12 +130,16 @@ public struct SGShopCatalog: Codable, Sendable, Equatable {
     }
 
     public func matchedKnowledge(for query: String, limit: Int = 3) -> [SGKnowledgeItem] {
-        let normalized = query.lowercased()
+        let normalized = SGAIIntentClassifier.normalize(query)
         return Array(
             knowledge
                 .filter { item in
-                    normalized.contains(item.title.lowercased())
-                        || item.keywords.contains { normalized.contains($0.lowercased()) }
+                    let title = SGAIIntentClassifier.normalize(item.title)
+                    if !title.isEmpty, normalized.contains(title) { return true }
+                    return item.keywords.contains {
+                        let key = SGAIIntentClassifier.normalize($0)
+                        return !key.isEmpty && normalized.contains(key)
+                    }
                 }
                 .prefix(limit)
         )
@@ -193,12 +202,16 @@ public enum SGAIReplyValidator {
             let token = current.trimmingCharacters(in: CharacterSet(charactersIn: ".,"))
             if let value = numericValue(token, suffix: suffix) {
                 switch suffix {
-                case "k", "nghìn", "ngàn":
+                case "k", "nghìn", "ngàn", "nghin", "ngan":
                     amounts.append(Int((value * 1_000).rounded()))
-                case "triệu", "tr":
+                case "triệu", "tr", "trieu":
                     amounts.append(Int((value * 1_000_000).rounded()))
-                case "tỷ", "tỉ":
+                case "tỷ", "tỉ", "ty", "ti":
                     amounts.append(Int((value * 1_000_000_000).rounded()))
+                case "đ", "đồng", "dong", "vnd", "vnđ":
+                    // Đơn vị tiền rõ ràng: cả số nhỏ (5.000đ/9000 đồng)
+                    // cũng là khẳng định giá phải đối chiếu catalog.
+                    amounts.append(Int(value.rounded()))
                 default:
                     if value >= 10_000
                         || token.range(of: #"^\d{1,3}([.,]\d{3})+$"#, options: .regularExpression) != nil {
@@ -219,11 +232,22 @@ public enum SGAIReplyValidator {
             if !current.isEmpty {
                 let rest = String(normalized[index...])
                 var suffix = ""
-                for candidate in ["triệu", "nghìn", "ngàn", "tỷ", "tỉ", "tr", "k"] {
-                    if rest.hasPrefix(candidate) || rest.hasPrefix(" " + candidate) {
-                        suffix = candidate
+                // Hậu tố phải đứng độc lập: "250 kg"/"5 trang"/"250 km"
+                // không phải 250k/5 triệu. Chữ cái ngay sau hậu tố
+                // (kg, trang, km) thì không nhận.
+                for candidate in ["triệu", "trieu", "nghìn", "nghin", "ngàn", "ngan",
+                                  "đồng", "dong", "vnđ", "vnd", "tỷ", "tỉ", "ty", "ti",
+                                  "tr", "k", "đ"] {
+                    for prefix in ["", " "] {
+                        let needle = prefix + candidate
+                        guard rest.hasPrefix(needle) else { continue }
+                        let after = rest.dropFirst(needle.count)
+                        if after.first?.isLetter != true {
+                            suffix = candidate
+                        }
                         break
                     }
+                    if !suffix.isEmpty { break }
                 }
                 flush(suffix: suffix)
             }
@@ -393,9 +417,26 @@ public enum SGAIReplyValidator {
                     issues.append(Issue(kind: .stock, detail: detail))
                 }
             }
+            // Giá trong mệnh đề nhắc sản phẩm phải là giá của chính sản
+            // phẩm đó (hoặc phí đã công bố): lấy giá sản phẩm khác trong
+            // catalog báo cho sản phẩm này là báo sai giá.
+            if !mentioned.isEmpty {
+                let allowedHere = Set(mentioned.map { $0.priceVND } + catalog.knownFeesVND)
+                for amount in extractAmountsVND(from: clause)
+                where !allowedHere.contains(amount)
+                    && catalog.allowedAmountsVND.contains(amount) {
+                    issues.append(Issue(
+                        kind: .price,
+                        detail: "\(amount):\(mentioned.map { $0.id }.joined(separator: ","))"))
+                }
+            }
             let clauseNormalized = SGAIIntentClassifier.normalize(clause)
             let scoped = mentioned.isEmpty ? catalog.products : mentioned
-            if containsAny(clauseNormalized, ["con hang", "co san", "san hang", "con san"]),
+            // "không còn hàng" chứa "con hang" nhưng là phủ định.
+            let affirmative = ["khong con hang", "khong co san", "chua co san",
+                               "khong con san", "khong san hang"]
+                .reduce(clauseNormalized) { $0.replacingOccurrences(of: $1, with: " ") }
+            if containsAny(affirmative, ["con hang", "co san", "san hang", "con san"]),
                !scoped.contains(where: { ($0.stock ?? 0) > 0 }) {
                 issues.append(Issue(kind: .availability, detail: "claimed-in-stock"))
             }
@@ -414,8 +455,17 @@ public enum SGAIReplyValidator {
                 issues.append(Issue(kind: .fee, detail: "\(amount)"))
             }
         }
-        if containsAny(normalized, ["freeship", "free ship", "mien phi ship", "mien ship", "bao ship", "khong mat phi ship"]) {
-            let knowledgeText = catalog.knowledge.map { SGAIIntentClassifier.normalize($0.title + " " + $0.content) }.joined(separator: " ")
+        // Bỏ các cụm phủ định trước khi xét: "không freeship" trong
+        // câu trả lời không phải hứa freeship, và "không bao ship"
+        // trong kiến thức không phải shop đã công bố freeship.
+        func stripNegatedFreeShip(_ text: String) -> String {
+            ["khong freeship", "khong free ship", "khong mien phi ship",
+             "khong mien ship", "khong bao ship", "chua freeship"]
+                .reduce(text) { $0.replacingOccurrences(of: $1, with: " ") }
+        }
+        if containsAny(stripNegatedFreeShip(normalized), ["freeship", "free ship", "mien phi ship", "mien ship", "bao ship", "khong mat phi ship"]) {
+            let knowledgeText = stripNegatedFreeShip(
+                catalog.knowledge.map { SGAIIntentClassifier.normalize($0.title + " " + $0.content) }.joined(separator: " "))
             let published = catalog.knownFeesVND.contains(0)
                 || containsAny(knowledgeText, ["freeship", "free ship", "mien phi ship", "mien ship", "bao ship"])
             if !published {
@@ -427,8 +477,13 @@ public enum SGAIReplyValidator {
         for percent in discountPercents(in: reply) {
             let inCatalog = catalog.knownDiscountPercents.contains { abs($0 - percent) < 0.001 }
             let formatted = percent == percent.rounded() ? String(Int(percent)) : String(percent)
-            let inKnowledge = knowledgeText.contains("\(formatted)%")
-                || knowledgeText.contains("\(formatted.replacingOccurrences(of: ".", with: ","))%")
+            // Ranh giới số: kiến thức "15%" không công bố giảm "5%",
+            // "100%" không công bố giảm "0%".
+            let inKnowledge = [formatted, formatted.replacingOccurrences(of: ".", with: ",")]
+                .contains { needle in
+                    let pattern = "(?<![0-9])" + NSRegularExpression.escapedPattern(for: needle) + "\\s*%"
+                    return knowledgeText.range(of: pattern, options: .regularExpression) != nil
+                }
             if !inCatalog && !inKnowledge {
                 issues.append(Issue(kind: .discount, detail: "\(formatted)%"))
             }
@@ -504,7 +559,13 @@ public enum SGAIReplyValidator {
         var current = ""
         let characters = Array(reply)
         for (index, character) in characters.enumerated() {
-            if character == "," || character == ";" || character.isNewline {
+            // Dấu phẩy giữa hai chữ số là phân cách nghìn (30,000),
+            // không phải ranh giới mệnh đề: cắt ở đó làm phí ship
+            // 30,000 biến mất khỏi kiểm tra phí.
+            let commaInNumber = character == ","
+                && index > 0 && characters[index - 1].isNumber
+                && index + 1 < characters.count && characters[index + 1].isNumber
+            if (character == "," && !commaInNumber) || character == ";" || character.isNewline {
                 clauses.append(current)
                 current = ""
                 continue

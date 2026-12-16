@@ -25,8 +25,16 @@ public enum SGProxyProbeBuilder {
                 "HTTPSProxy": profile.host,
                 "HTTPSPort": profile.port,
             ]
-            if let username = profile.username { dict["HTTPProxyUsername"] = username }
-            if let password { dict["HTTPProxyPassword"] = password }
+            if let username = profile.username, !username.isEmpty {
+                dict["HTTPProxyUsername"] = username
+                // Thiếu cặp HTTPS: request https (endpoint IP thoát)
+                // không gửi được auth, probe fail hoặc đi không auth.
+                dict["HTTPSProxyUsername"] = username
+            }
+            if let password, !password.isEmpty {
+                dict["HTTPProxyPassword"] = password
+                dict["HTTPSProxyPassword"] = password
+            }
             return dict
         case .socks5:
             var dict: [String: Any] = [
@@ -34,8 +42,8 @@ public enum SGProxyProbeBuilder {
                 "SOCKSProxy": profile.host,
                 "SOCKSPort": profile.port,
             ]
-            if let username = profile.username { dict["SOCKSUser"] = username }
-            if let password { dict["SOCKSPassword"] = password }
+            if let username = profile.username, !username.isEmpty { dict["SOCKSUser"] = username }
+            if let password, !password.isEmpty { dict["SOCKSPassword"] = password }
             return dict
         case .mtproto:
             // MTProto do lõi Telegram xử lý, không probe bằng URLSession.
@@ -58,11 +66,47 @@ public enum SGProxyProbeBuilder {
     }
 
     public static func isPlausibleIP(_ value: String) -> Bool {
-        let v4 = value.split(separator: ".")
-        if v4.count == 4, v4.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) {
-            return true
+        if value.contains(":") {
+            return isPlausibleIPv6(value)
         }
-        return value.contains(":") && value.allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }
+        let v4 = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard v4.count == 4 else { return false }
+        return v4.allSatisfy { part in
+            // Chỉ chữ số, không dấu +/khoảng trắng/số 0 dẫn đầu
+            // (01 bị một số resolver hiểu bát phân).
+            !part.isEmpty && part.count <= 3
+                && part.allSatisfy(\.isNumber)
+                && (part.count == 1 || !part.hasPrefix("0"))
+                && (Int(part).map { (0...255).contains($0) } ?? false)
+        }
+    }
+
+    private static func isPlausibleIPv6(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 45 else { return false }
+        let doubleColon = value.components(separatedBy: "::").count - 1
+        guard doubleColon <= 1 else { return false }
+        if value.hasPrefix(":") && !value.hasPrefix("::") { return false }
+        if value.hasSuffix(":") && !value.hasSuffix("::") { return false }
+        let groups = value.split(separator: ":", omittingEmptySubsequences: false)
+            .filter { !$0.isEmpty }
+        guard !groups.isEmpty, groups.count <= 8 else { return false }
+        if doubleColon == 0, groups.count != 8,
+           !(groups.count == 7 && groups.last?.contains(".") == true) {
+            return false
+        }
+        for (index, group) in groups.enumerated() {
+            if group.contains(".") {
+                // IPv4 nhúng chỉ ở nhóm cuối.
+                guard index == groups.count - 1, isPlausibleIP(String(group)) else {
+                    return false
+                }
+            } else {
+                guard group.count <= 4, group.allSatisfy(\.isHexDigit) else {
+                    return false
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -89,7 +133,22 @@ public struct SGProxyURLSessionProbe: SGProxyTransport {
     }
 
     public func probe(profile: SGProxyProfile) async throws -> SGProxyProbeResult {
+        // Endpoint IP thoát phải https (http thường bị proxy/MITM trả
+        // IP giả để qua mặt pin), trừ localhost khi test.
+        let exitHost = exitIPURL.host?.lowercased() ?? ""
+        guard exitIPURL.scheme == "https"
+            || (exitIPURL.scheme == "http" && (exitHost == "localhost" || exitHost == "127.0.0.1")),
+              exitIPURL.user == nil, exitIPURL.password == nil else {
+            throw SGProxyProbeError.invalidProfile
+        }
         let password = await passwordProvider(profile)
+        if profile.secretRef != nil,
+           password?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            // Profile có mật khẩu trong Keychain mà lấy không được:
+            // probe không auth có thể "healthy" nhờ whitelist IP và
+            // che mất việc nick thật sẽ fail auth. Fail-closed.
+            throw SGProxyProbeError.invalidProfile
+        }
         let dictionary = try SGProxyProbeBuilder.proxyDictionary(profile: profile, password: password)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = dictionary

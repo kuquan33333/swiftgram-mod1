@@ -125,6 +125,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
     /// Một lần gửi tại một thời điểm cho mỗi nick: hai processNext song
     /// song không được cùng qua cổng spacing/trần rồi bắn dồn dập.
     private var sendInFlight = false
+    private var qrRequestInFlight = false
 
     public static let circuitFailureThreshold = 3
     public static let circuitOpenDuration: TimeInterval = 30 * 60
@@ -211,6 +212,11 @@ public final class SGZaloWebClient: @unchecked Sendable {
         case (.idle, .qrIssued(let payload, let expiresAt)),
              (.expired, .qrIssued(let payload, let expiresAt)),
              (.failed, .qrIssued(let payload, let expiresAt)):
+            guard !payload.isEmpty else { return false }
+            if now > expiresAt {
+                qrState = .expired
+                return false
+            }
             qrState = .waitingScan(qrPayload: payload, expiresAt: expiresAt)
         case (.waitingScan(_, let expiresAt), .scanned):
             if now > expiresAt {
@@ -222,6 +228,13 @@ public final class SGZaloWebClient: @unchecked Sendable {
             qrState = .expired
         case (.scanned, .authorized(let remoteAccountID)),
              (.waitingScan, .authorized(let remoteAccountID)):
+            guard !remoteAccountID.isEmpty else { return false }
+            // Mã đã hết hạn thì authorized đến muộn không được mở phiên
+            // (trước đây chỉ scanned mới kiểm hạn).
+            if case .waitingScan(_, let expiresAt) = qrState, now > expiresAt {
+                qrState = .expired
+                return false
+            }
             qrState = .authorized(remoteAccountID: remoteAccountID)
             degradedReason = nil
         case (.authorized, .failed(let reason)):
@@ -251,12 +264,16 @@ public final class SGZaloWebClient: @unchecked Sendable {
         // Chỉ xin QR mới khi chưa có phiên/mã đang chờ: xin lại lúc
         // waitingScan/scanned/authorized có thể làm mất hiệu lực mã/phiên.
         let canBegin: Bool = withLock {
+            if qrRequestInFlight { return false }
             switch qrState {
-            case .idle, .expired, .failed: return true
+            case .idle, .expired, .failed:
+                qrRequestInFlight = true
+                return true
             case .waitingScan, .scanned, .authorized: return false
             }
         }
         guard canBegin else { return }
+        defer { withLock { qrRequestInFlight = false } }
         let issued = try await transport.requestQR()
         apply(.qrIssued(payload: issued.payload, expiresAt: issued.expiresAt))
     }
@@ -270,7 +287,16 @@ public final class SGZaloWebClient: @unchecked Sendable {
             throw SGZaloTransportError.sessionExpired
         } catch {
             // Lỗi mạng tạm thời: giữ nguyên trạng thái, chỉ ghi degraded.
-            apply(.failed(reason: String(describing: error)))
+            // apply(.failed) ở đây từng giết mã QR đang chờ quét/xác
+            // nhận chỉ vì một lần poll rớt mạng.
+            withLock {
+                switch qrState {
+                case .waitingScan, .scanned, .authorized:
+                    degradedReason = String(describing: error)
+                case .idle, .expired, .failed:
+                    break
+                }
+            }
             throw error
         }
     }
@@ -279,7 +305,9 @@ public final class SGZaloWebClient: @unchecked Sendable {
 
     /// Chuẩn hoá tin thô thành sự kiện chung + tóm tắt hội thoại cho hộp thư.
     /// Trả về nil nếu tin trùng (đã thấy MessageKey này).
-    public func normalize(_ raw: SGZaloRawMessage) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
+    public func normalize(
+        _ raw: SGZaloRawMessage, receivedAt: Date = Date()
+    ) -> (event: SGInboundEvent, summary: SGConversationSummary)? {
         guard !raw.messageID.isEmpty, !raw.conversationID.isEmpty else { return nil }
         let conversationKey = SGConversationKey(account: accountKey, remoteConversationID: raw.conversationID)
         let messageKey = SGMessageKey(conversation: conversationKey, remoteMessageID: raw.messageID)
@@ -287,8 +315,11 @@ public final class SGZaloWebClient: @unchecked Sendable {
         if let safetyStore {
             // Claim dedupe nguyên tử có TTL: hai client cùng nick/DB nhận
             // cùng tin cũng chỉ một bên xử lý.
+            // TTL dedupe tính từ lúc NHẬN, không phải timestamp tin:
+            // tin cũ phát lại muộn vẫn phải bị chặn trùng (timestamp
+            // cũ làm khoá dedupe hết hạn ngay khi đăng ký).
             isNew = safetyStore.registerSafetyDedupeKey(
-                "zalo.\(conversationKey)/\(raw.messageID)", now: raw.timestamp)
+                "zalo.\(conversationKey)/\(raw.messageID)", now: receivedAt)
             if isNew {
                 lock.lock()
                 _ = dedupe.register("\(conversationKey)/\(raw.messageID)")
@@ -300,7 +331,7 @@ public final class SGZaloWebClient: @unchecked Sendable {
             lock.unlock()
         }
         guard isNew else { return nil }
-        persistSafetyState(now: raw.timestamp)
+        persistSafetyState(now: receivedAt)
 
         let event = SGInboundEvent(
             message: messageKey,
@@ -421,10 +452,14 @@ public final class SGZaloWebClient: @unchecked Sendable {
         // không gửi trùng một job.
         guard var claimedJob = jobStore.claimNextJob(
             account: accountKey, owner: workerID, now: now) else { return nil }
-        guard let payload = claimedJob.payload, let text = payload.text else {
-            // Job cũ không payload: không biết gửi gì, không đoán.
+        guard let payload = claimedJob.payload, let text = payload.text,
+              payload.channel == .zaloText,
+              !payload.recipientID.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // Job cũ không payload / kênh lạ / rỗng: không biết gửi gì
+            // hoặc không phải việc của Zalo, không đoán gửi bừa.
             _ = claimedJob.transition(to: .unknown)
-            claimedJob.lastError = "missing-payload"
+            claimedJob.lastError = "missing-or-foreign-payload"
             claimedJob.updatedAt = now
             jobStore.updateJob(claimedJob)
             return claimedJob

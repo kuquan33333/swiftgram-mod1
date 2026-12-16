@@ -94,7 +94,12 @@ public final class SGZaloCookieJar: @unchecked Sendable {
         let matching = records.filter { record in
             let domain = record.domain.lowercased()
             let domainOK = host == domain || host.hasSuffix("." + domain)
-            let pathOK = url.path.isEmpty || url.path.hasPrefix(record.path)
+            // Path-match RFC 6265: "/api" không khớp "/apix".
+            let pathOK = url.path.isEmpty || record.path == "/"
+                || url.path == record.path
+                || (url.path.hasPrefix(record.path)
+                    && (record.path.hasSuffix("/")
+                        || url.path.dropFirst(record.path.count).first == "/"))
             let expiryOK = record.expiresAt.map { $0 > now } ?? true
             return domainOK && pathOK && expiryOK && (!record.isSecure || isSecureScheme)
         }
@@ -266,7 +271,7 @@ public struct SGZaloSocketSettings: Codable, Sendable, Equatable {
         guard closeAndRetryCodes.contains(code),
               let retry = retries[String(code)], attempt >= 1, attempt <= retry.max,
               !retry.timesMs.isEmpty else { return nil }
-        return retry.timesMs[min(attempt - 1, retry.timesMs.count - 1)]
+        return max(0, retry.timesMs[min(attempt - 1, retry.timesMs.count - 1)])
     }
 }
 

@@ -28,7 +28,12 @@ public enum SGZaloWebEndpoint {
 
     /// Gắn zpw_ver/zpw_type như makeURL của zca-js.
     public static func apiURL(_ base: String, apiType: Int, apiVersion: Int, extra: [String: String] = [:]) -> URL? {
-        guard var components = URLComponents(string: base) else { return nil }
+        // Base từ serviceMap/zpw_ws phía server: chỉ https/wss, không
+        // gửi cookie/params qua http/ws trần; không user/pass.
+        guard var components = URLComponents(string: base),
+              components.scheme == "https" || components.scheme == "wss",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else { return nil }
         var items = components.queryItems ?? []
         for (key, value) in extra.sorted(by: { $0.key < $1.key }) {
             items.append(URLQueryItem(name: key, value: value))

@@ -120,7 +120,8 @@ public enum SGFBWebhookSignature {
     public static func verifyChallenge(
         mode: String?, verifyToken: String?, challenge: String?, expectedToken: String
     ) -> String? {
-        guard mode == "subscribe", let verifyToken, let challenge, !expectedToken.isEmpty,
+        guard mode == "subscribe", let verifyToken, let challenge, !challenge.isEmpty,
+              !expectedToken.isEmpty,
               SGSHA256.constantTimeEqual(verifyToken, expectedToken) else { return nil }
         return challenge
     }
@@ -174,7 +175,9 @@ public enum SGFBWebhookParser {
         guard let n = value as? NSNumber else { return nil }
         // Meta dùng mili-giây; một số trường feed dùng giây.
         let raw = n.doubleValue
-        guard raw > 0 else { return nil }
+        // < 1e9 là giây trước 2001 hoặc mili-giây bị cắt cụt/bool:
+        // không suy diễn thành mốc cửa sổ hợp lệ.
+        guard raw >= 1_000_000_000 else { return nil }
         return Date(timeIntervalSince1970: raw > 10_000_000_000 ? raw / 1000 : raw)
     }
 
@@ -271,9 +274,11 @@ public struct SGFBPageOption: Sendable, Equatable, Identifiable {
         self.tasks = tasks
     }
 
-    /// Chỉ Page có quyền nhắn tin mới dùng automation được.
+    /// Chỉ Page có quyền nhắn tin mới dùng automation được. Thiếu
+    /// tasks (Graph không trả/không rõ quyền) thì coi như KHÔNG có
+    /// quyền — fail-closed, không suy diễn được nhắn tin.
     public var canMessage: Bool {
-        tasks.isEmpty || tasks.contains("MESSAGING") || tasks.contains("MANAGE")
+        tasks.contains("MESSAGING") || tasks.contains("MANAGE")
     }
 }
 
@@ -308,6 +313,12 @@ public enum SGFBOAuth {
         graphVersion: String = "v21.0",
         scopes: [String] = defaultScopes
     ) throws -> URL {
+        guard SGFanpageRelayConfig.isValidAppID(appID),
+              !state.isEmpty, !scopes.isEmpty,
+              let redirect = URL(string: redirectURI),
+              let scheme = redirect.scheme, scheme != "http",
+              scheme == "https" || redirect.host != nil
+        else { throw SGFBOAuthError.invalidURL }
         var components = URLComponents()
         components.scheme = "https"
         components.host = "www.facebook.com"
@@ -330,7 +341,8 @@ public enum SGFBOAuth {
         if let error = value("error") {
             throw SGFBOAuthError.userCancelled(value("error_description") ?? error)
         }
-        guard let state = value("state"), SGSHA256.constantTimeEqual(state, expectedState) else {
+        guard !expectedState.isEmpty, let state = value("state"), !state.isEmpty,
+              SGSHA256.constantTimeEqual(state, expectedState) else {
             throw SGFBOAuthError.stateMismatch
         }
         guard let code = value("code"), !code.isEmpty else { throw SGFBOAuthError.missingCode }
@@ -343,11 +355,11 @@ public enum SGFBOAuth {
         relayBaseURL: URL, code: String, redirectURI: String,
         relayAPIKey: String, timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32 else {
+        guard let base = SGFanpageRelayConfig.validatedRelayBase(relayBaseURL, relayAPIKey: relayAPIKey) else {
             throw SGFBOAuthError.invalidURL
         }
         var request = URLRequest(
-            url: relayBaseURL.appendingPathComponent("facebook/oauth/exchange"),
+            url: base.appendingPathComponent("facebook/oauth/exchange"),
             timeoutInterval: timeout
         )
         request.httpMethod = "POST"
@@ -361,7 +373,9 @@ public enum SGFBOAuth {
     }
 
     /// Parse response relay/Graph trả user token (kèm hạn nếu có).
-    public static func parseTokenResponse(_ data: Data) throws -> (token: String, expiresAt: Date?) {
+    public static func parseTokenResponse(
+        _ data: Data, now: Date = Date()
+    ) throws -> (token: String, expiresAt: Date?) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SGFBOAuthError.graphError("invalid-token-response")
         }
@@ -373,8 +387,10 @@ public enum SGFBOAuth {
             throw SGFBOAuthError.graphError("missing-access-token")
         }
         var expiresAt: Date?
-        if let seconds = (json["expires_in"] as? NSNumber)?.doubleValue, seconds > 0 {
-            expiresAt = Date().addingTimeInterval(seconds)
+        let seconds = (json["expires_in"] as? NSNumber)?.doubleValue
+            ?? Double(json["expires_in"] as? String ?? "")
+        if let seconds, seconds > 0 {
+            expiresAt = now.addingTimeInterval(seconds)
         }
         return (token, expiresAt)
     }
@@ -383,7 +399,9 @@ public enum SGFBOAuth {
     public static func makeAccountsRequest(
         userAccessToken: String, graphVersion: String = "v21.0", timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard let url = URL(string:
+        guard isValidGraphVersion(graphVersion),
+              !userAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string:
             "https://graph.facebook.com/\(graphVersion)/me/accounts?fields=id,name,access_token,tasks&limit=100")
         else { throw SGFBOAuthError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -420,7 +438,9 @@ public enum SGFBOAuth {
         fields: [String] = ["messages", "messaging_postbacks", "feed"],
         timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard let url = URL(string: "https://graph.facebook.com/\(graphVersion)/\(pageID)/subscribed_apps")
+        guard isValidGraphVersion(graphVersion), isValidPageID(pageID),
+              !pageAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string: "https://graph.facebook.com/\(graphVersion)/\(pageID)/subscribed_apps")
         else { throw SGFBOAuthError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
@@ -430,6 +450,16 @@ public enum SGFBOAuth {
             "subscribed_fields": fields.joined(separator: ","),
         ])
         return request
+    }
+
+    static func isValidGraphVersion(_ value: String) -> Bool {
+        value.range(of: #"^v[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil
+    }
+
+    static func isValidPageID(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 64 && value.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-"
+        }
     }
 
     public static func tokenRef(pageID: String) -> String {
@@ -497,11 +527,12 @@ public enum SGAPNSRegistration {
         relayAPIKey: String,
         timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32 else {
+        guard let base = SGFanpageRelayConfig.validatedRelayBase(relayBaseURL, relayAPIKey: relayAPIKey),
+              !deviceToken.isEmpty, !bundleID.isEmpty else {
             throw SGFBOAuthError.invalidURL
         }
         var request = URLRequest(
-            url: relayBaseURL.appendingPathComponent("devices/register"),
+            url: base.appendingPathComponent("devices/register"),
             timeoutInterval: timeout
         )
         request.httpMethod = "POST"
@@ -570,6 +601,19 @@ public enum SGFanpageRelayConfig {
         return components.url
     }
 
+    /// Kiểm tra relay base + API key dùng chung mọi request relay:
+    /// URL phải qua normalizedRelayURL (https, không user/pass/query/
+    /// fragment) và key >= 32 ký tự không phải toàn khoảng trắng.
+    /// Trước đây các builder chỉ kiểm scheme nên URL chứa
+    /// user:pass@host/query vẫn lọt và redirect_uri dựng sai.
+    public static func validatedRelayBase(_ relayBaseURL: URL, relayAPIKey: String) -> URL? {
+        guard relayAPIKey.count >= 32,
+              !relayAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              relayAPIKey.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { return nil }
+        return normalizedRelayURL(relayBaseURL.absoluteString)
+    }
+
     public static func isValidAppID(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && trimmed.count <= 32 && trimmed.allSatisfy(\.isNumber)
@@ -591,20 +635,21 @@ public struct SGFBRelayQueuedEvent: Sendable, Equatable {
 }
 
 public enum SGFBRelayClient {
-    private static func validate(relayBaseURL: URL, pageID: String, relayAPIKey: String) throws {
+    private static func validate(relayBaseURL: URL, pageID: String, relayAPIKey: String) throws -> URL {
         let page = pageID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard relayBaseURL.scheme == "https", relayAPIKey.count >= 32,
-              !page.isEmpty, page.count <= 64,
+        guard let base = SGFanpageRelayConfig.validatedRelayBase(relayBaseURL, relayAPIKey: relayAPIKey),
+              page == pageID, !page.isEmpty, page.count <= 64,
               page.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" })
         else { throw SGFBOAuthError.invalidURL }
+        return base
     }
 
     public static func makePollRequest(
         relayBaseURL: URL, pageID: String, relayAPIKey: String, timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
+        let base = try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
         var components = URLComponents(
-            url: relayBaseURL.appendingPathComponent("events"), resolvingAgainstBaseURL: false)
+            url: base.appendingPathComponent("events"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "page_id", value: pageID)]
         guard let url = components?.url else { throw SGFBOAuthError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -644,12 +689,12 @@ public enum SGFBRelayClient {
         relayBaseURL: URL, pageID: String, keys: [String],
         relayAPIKey: String, timeout: TimeInterval = 30
     ) throws -> URLRequest {
-        try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
+        let base = try validate(relayBaseURL: relayBaseURL, pageID: pageID, relayAPIKey: relayAPIKey)
         guard keys.allSatisfy({ $0.hasPrefix("event:\(pageID):") }) else {
             throw SGFBOAuthError.invalidURL
         }
         var request = URLRequest(
-            url: relayBaseURL.appendingPathComponent("events/ack"), timeoutInterval: timeout)
+            url: base.appendingPathComponent("events/ack"), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(relayAPIKey, forHTTPHeaderField: "X-Relay-Key")

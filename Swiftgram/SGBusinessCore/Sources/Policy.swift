@@ -123,20 +123,35 @@ public struct SGConsentPolicy: Sendable {
         platform: SGPlatform? = nil, account: SGAccountKey? = nil
     ) -> Bool {
         if customer.optedOut { return false }
-        let relevant = records
-            .filter {
-                $0.customerID == customer.id && $0.purpose == purpose
-                    && $0.matches(platform: platform, account: account)
-            }
-            .sorted {
-                if $0.specificity != $1.specificity { return $0.specificity > $1.specificity }
-                return $0.updatedAt > $1.updatedAt
-            }
-        if let latest = relevant.first {
-            return latest.granted
+        let relevant = records.filter {
+            $0.customerID == customer.id && $0.purpose == purpose
+                && $0.matches(platform: platform, account: account)
         }
-        // Trả lời khách đang nhắn là mặc định được phép; chiến dịch/mời nhóm phải có đồng ý rõ.
-        return purpose == .reply
+        guard let effective = Self.effective(from: relevant) else {
+            // Trả lời khách đang nhắn là mặc định được phép; chiến dịch/mời nhóm phải có đồng ý rõ.
+            return purpose == .reply
+        }
+        return effective.granted
+    }
+
+    /// Bản ghi quyết định: cụ thể nhất thắng, NHƯNG một lần thu hồi ở bất
+    /// kỳ phạm vi nào mới hơn (hoặc cùng lúc) đồng ý cụ thể vẫn chặn.
+    /// Nếu không, khách nhắn STOP (ghi thu hồi chung) sau khi từng đồng ý
+    /// theo một nick vẫn bị gửi tiếp qua nick đó. Ngược lại đồng ý chung
+    /// mới không mở lại thu hồi theo nick cụ thể (fail-closed).
+    private static func effective(from relevant: [SGConsentRecord]) -> SGConsentRecord? {
+        let sorted = relevant.sorted {
+            if $0.specificity != $1.specificity { return $0.specificity > $1.specificity }
+            return $0.updatedAt > $1.updatedAt
+        }
+        guard let mostSpecific = sorted.first else { return nil }
+        if mostSpecific.granted,
+           let revocation = relevant
+               .filter({ !$0.granted && $0.updatedAt >= mostSpecific.updatedAt })
+               .max(by: { $0.updatedAt < $1.updatedAt }) {
+            return revocation
+        }
+        return mostSpecific
     }
 
     /// Bản ghi đang có hiệu lực cho một phạm vi (hiển thị UI/audit).
@@ -144,16 +159,10 @@ public struct SGConsentPolicy: Sendable {
         customerID: UUID, purpose: SGConsentPurpose, records: [SGConsentRecord],
         platform: SGPlatform? = nil, account: SGAccountKey? = nil
     ) -> SGConsentRecord? {
-        records
-            .filter {
-                $0.customerID == customerID && $0.purpose == purpose
-                    && $0.matches(platform: platform, account: account)
-            }
-            .sorted {
-                if $0.specificity != $1.specificity { return $0.specificity > $1.specificity }
-                return $0.updatedAt > $1.updatedAt
-            }
-            .first
+        Self.effective(from: records.filter {
+            $0.customerID == customerID && $0.purpose == purpose
+                && $0.matches(platform: platform, account: account)
+        })
     }
 }
 
@@ -162,7 +171,7 @@ public struct SGTakeoverPolicy: Sendable {
     public var cooldown: TimeInterval
 
     public init(cooldown: TimeInterval = 30 * 60) {
-        self.cooldown = cooldown
+        self.cooldown = max(0, cooldown)
     }
 
     public func isTakenOver(lastManualReplyAt: Date?, now: Date) -> Bool {
@@ -184,9 +193,22 @@ public struct SGRateLimiter: Sendable {
 
     public mutating func canSend(account: SGAccountKey, now: Date) -> Bool {
         prune(account: account, now: now)
-        let list = events[account] ?? []
+        // Chỉ đếm sự kiện trong (now - cửa sổ, now]: suất đã đặt trước cho
+        // job campaign hẹn tương lai không chặn gửi ngay, và khi tới giờ
+        // hẹn nó mới bắt đầu tính vào cửa sổ.
+        let list = (events[account] ?? []).filter { $0 <= now }
         let lastMinute = list.filter { now.timeIntervalSince($0) < 60 }.count
-        return lastMinute < perMinute && list.count < perDay
+        let lastDay = list.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }.count
+        return lastMinute < perMinute && lastDay < perDay
+    }
+
+    /// Nhả một suất đã ghi tại `date` (xếp job thất bại sau khi chiếm
+    /// suất) để không đốt trần oan.
+    public mutating func release(account: SGAccountKey, at date: Date) {
+        guard var list = events[account],
+              let index = list.firstIndex(of: date) else { return }
+        list.remove(at: index)
+        events[account] = list
     }
 
     public mutating func record(account: SGAccountKey, now: Date) {
@@ -195,13 +217,16 @@ public struct SGRateLimiter: Sendable {
     }
 
     public func sentToday(account: SGAccountKey, now: Date) -> Int {
-        (events[account] ?? []).filter { now.timeIntervalSince($0) < 24 * 60 * 60 }.count
+        (events[account] ?? []).filter {
+            $0 <= now && now.timeIntervalSince($0) < 24 * 60 * 60
+        }.count
     }
 
     /// Ảnh chụp để persist; sự kiện quá 24 giờ bị loại ngay khi chụp.
     public func snapshot(now: Date = Date()) -> SGRateLimiterSnapshot {
         SGRateLimiterSnapshot(entries: events.compactMap { account, list in
-            let fresh = list.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+            // Giữ cả suất hẹn tương lai (campaign giãn cách) qua restart.
+            let fresh = list.filter { $0 > now.addingTimeInterval(-24 * 60 * 60) }
             return fresh.isEmpty ? nil : .init(account: account, events: fresh)
         })
     }
@@ -211,13 +236,16 @@ public struct SGRateLimiter: Sendable {
     public mutating func restore(_ snapshot: SGRateLimiterSnapshot, now: Date = Date()) {
         events = [:]
         for entry in snapshot.entries {
-            let fresh = entry.events.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+            let fresh = entry.events.filter { $0 > now.addingTimeInterval(-24 * 60 * 60) }
             if !fresh.isEmpty { events[entry.account] = fresh }
         }
     }
 
     private mutating func prune(account: SGAccountKey, now: Date) {
-        events[account] = (events[account] ?? []).filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+        // `now` có thể là giờ hẹn tương lai của job campaign: mốc cắt theo
+        // giờ thật để không xoá sự kiện vẫn còn tính cho gửi ngay.
+        let cutoff = min(now, Date()).addingTimeInterval(-24 * 60 * 60)
+        events[account] = (events[account] ?? []).filter { $0 > cutoff }
     }
 }
 
@@ -231,6 +259,17 @@ public struct SGWorkingHours: Codable, Sendable, Equatable {
         self.startMinute = min(1439, max(0, startMinute))
         self.endMinute = min(1439, max(0, endMinute))
         self.enabled = enabled
+    }
+
+    private enum CodingKeys: String, CodingKey { case startMinute, endMinute, enabled }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Decode không qua init thường: kẹp lại để dữ liệu cũ/hỏng không
+        // tạo khung giờ ngoài ngày.
+        startMinute = min(1439, max(0, try c.decodeIfPresent(Int.self, forKey: .startMinute) ?? 8 * 60))
+        endMinute = min(1439, max(0, try c.decodeIfPresent(Int.self, forKey: .endMinute) ?? 22 * 60))
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 
     public func contains(minuteOfDay: Int) -> Bool {

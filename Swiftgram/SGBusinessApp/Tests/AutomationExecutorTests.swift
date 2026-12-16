@@ -270,7 +270,9 @@ final class AutomationExecutorTests: XCTestCase {
         XCTAssertEqual(repeated.action, .suppressed)
         XCTAssertEqual(repeated.reason, "repeated-inbound")
         XCTAssertEqual(fixture.sender.requests.count, 1)
-        XCTAssertEqual(fixture.executor.openHandoffTasks().count, 1)
+        // Cooldown và repeated-inbound đều tạo việc cho người thật,
+        // không nuốt tin của khách im lặng.
+        XCTAssertEqual(fixture.executor.openHandoffTasks().count, 2)
     }
 
     func testEnqueueFailureAndPartialCreateHandoff() async {
@@ -382,5 +384,30 @@ final class AutomationExecutorTests: XCTestCase {
         } else {
             XCTFail("Thiếu handoff task sau restart")
         }
+    }
+}
+
+extension AutomationExecutorTests {
+    /// Khách hỏi lại cùng câu sau cửa sổ chống lặp phải được trả lời lại,
+    /// không bị suppress suốt 24 giờ.
+    func testRepeatedInboundAfterWindowRepliesAgain() async {
+        let fixture = makeFixture(
+            rules: [SGKeywordRule(id: "gia", keywords: ["giá"], replyTemplate: "Giá shop gửi {ten} ạ.")],
+            config: SGAutomationExecutorConfig(conversationCooldown: 0, repeatWindow: 60))
+        _ = await fixture.executor.execute(
+            event: event(account: zaloKey, conversation: "u-repeat", id: "m1",
+                         text: "Giá sao shop?", at: t0),
+            summary: summary(account: zaloKey, conversation: "u-repeat", at: t0,
+                             customerID: fixture.customer.id),
+            customer: fixture.customer, route: .zalo(isGroup: false), now: t0)
+        let later = t0.addingTimeInterval(180)
+        let second = await fixture.executor.execute(
+            event: event(account: zaloKey, conversation: "u-repeat", id: "m2",
+                         text: "Giá sao shop?", at: later),
+            summary: summary(account: zaloKey, conversation: "u-repeat", at: later,
+                             customerID: fixture.customer.id),
+            customer: fixture.customer, route: .zalo(isGroup: false), now: later)
+        XCTAssertEqual(second.action, .enqueued)
+        XCTAssertEqual(fixture.sender.requests.count, 2)
     }
 }

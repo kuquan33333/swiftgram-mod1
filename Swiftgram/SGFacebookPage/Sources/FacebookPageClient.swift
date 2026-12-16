@@ -32,12 +32,15 @@ public struct SGFBMessageWindow: Codable, Sendable, Equatable {
 
     public func canReply(now: Date) -> Bool {
         guard let last = lastUserMessageAt else { return false }
-        return now.timeIntervalSince(last) < Self.windowLength
+        let elapsed = now.timeIntervalSince(last)
+        // Mốc ở tương lai (đồng hồ lệch/dữ liệu hỏng) không mở cửa sổ:
+        // nếu không, cửa sổ kéo dài quá 24h chính sách Meta.
+        return elapsed >= 0 && elapsed < Self.windowLength
     }
 
     public func remaining(now: Date) -> TimeInterval {
         guard let last = lastUserMessageAt else { return 0 }
-        return max(0, Self.windowLength - now.timeIntervalSince(last))
+        return min(Self.windowLength, max(0, Self.windowLength - now.timeIntervalSince(last)))
     }
 
     public mutating func recordUserMessage(at date: Date) {
@@ -130,6 +133,10 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     private var dedupe = SGDedupeRegistry()
     /// Bình luận đã private reply (kể cả kết quả không rõ) để không gửi lần hai.
     private var privateRepliedCommentIDs: Set<String> = []
+    /// Thời điểm tạo bình luận (từ webhook): private reply chỉ hợp lệ
+    /// trong 7 ngày kể từ bình luận theo chính sách Meta.
+    private var commentCreatedAt: [String: Date] = [:]
+    public static let privateReplyWindow: TimeInterval = 7 * 24 * 60 * 60
     private var privateReplyInFlight: Set<String> = []
     /// Token hết hạn: dừng mọi gửi cho tới khi kết nối lại Page.
     /// Đọc từ khoá bền vững riêng nếu có (instance khác cùng DB đánh dấu
@@ -151,6 +158,8 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         var windows: [String: Date] = [:]
         var dedupeKeys: [String] = []
         var privateRepliedCommentIDs: [String] = []
+        // Optional để snapshot bản cũ (chưa có trường này) vẫn decode được.
+        var commentCreatedAt: [String: Date]?
         var needsLogin: Bool = false
     }
 
@@ -178,6 +187,8 @@ public final class SGFacebookPageClient: @unchecked Sendable {
                 .mapValues { SGFBMessageWindow(lastUserMessageAt: $0) }
             dedupe.restore(SGDedupeSnapshot(keys: snapshot.dedupeKeys))
             privateRepliedCommentIDs = Set(snapshot.privateRepliedCommentIDs)
+            let commentCutoff = Date().addingTimeInterval(-Self.privateReplyWindow)
+            commentCreatedAt = (snapshot.commentCreatedAt ?? [:]).filter { $0.value > commentCutoff }
             needsLoginLocal = snapshot.needsLogin
         }
         // Khoá needsLogin riêng thắng snapshot khi đã từng ghi.
@@ -195,6 +206,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             windows: windows.compactMapValues { $0.lastUserMessageAt },
             dedupeKeys: dedupe.snapshot().keys,
             privateRepliedCommentIDs: Array(privateRepliedCommentIDs),
+            commentCreatedAt: commentCreatedAt,
             needsLogin: needsLoginLocal
         )
         lock.unlock()
@@ -293,9 +305,10 @@ public final class SGFacebookPageClient: @unchecked Sendable {
     /// Tin của khách sẽ mở/gia hạn cửa sổ 24h.
     /// - Dedupe TTL tính từ thời điểm NHẬN (`receivedAt`), không phải
     ///   timestamp sự kiện: tin cũ bị relay gửi lại muộn vẫn bị chặn trùng.
-    /// - Timestamp sự kiện được kẹp vào [receivedAt-24h, receivedAt]:
-    ///   timestamp tương lai không kéo dài cửa sổ quá chính sách Meta,
-    ///   tin cũ hơn 24h không mở lại cửa sổ.
+    /// - Timestamp tương lai bị kẹp về receivedAt (không kéo dài cửa sổ
+    ///   quá chính sách Meta); timestamp cũ giữ nguyên tuổi thật để
+    ///   cửa sổ 24h đóng đúng và private reply quá 7 ngày bị chặn,
+    ///   không bị "làm mới" thành tin vừa tới.
     /// - Thiếu timestamp: không mở cửa sổ (không suy diễn khách vừa nhắn).
     public func normalize(
         _ raw: SGFBWebhookEvent, receivedAt: Date = Date()
@@ -315,9 +328,7 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             isNew = dedupe.register("\(raw.pageID)/\(raw.messageID)")
             lock.unlock()
         }
-        let clampedTimestamp = raw.timestamp.map {
-            min(max($0, receivedAt.addingTimeInterval(-SGFBMessageWindow.windowLength)), receivedAt)
-        }
+        let clampedTimestamp = raw.timestamp.map { min($0, receivedAt) }
         if isNew, !raw.isFromPage, raw.kind == .message || raw.kind == .postback,
            let eventAt = clampedTimestamp {
             lock.lock()
@@ -327,6 +338,14 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             lock.unlock()
             safetyStore?.recordSafetyFacebookWindow(
                 pageID: page.id, psid: raw.senderPSID, at: eventAt)
+        }
+        if isNew, raw.kind == .comment, !raw.isFromPage,
+           let commentID = raw.commentID, let eventAt = clampedTimestamp {
+            lock.lock()
+            if commentCreatedAt[commentID] == nil {
+                commentCreatedAt[commentID] = eventAt
+            }
+            lock.unlock()
         }
         guard isNew else { return nil }
         persistSafetyState()
@@ -385,11 +404,20 @@ public final class SGFacebookPageClient: @unchecked Sendable {
         priority: SGJobPriority = .automation,
         conversationID: String? = nil,
         metadata: [String: String] = [:],
+        commentCreatedAt: Date? = nil,
         now: Date = Date()
     ) -> SGJob? {
         guard !commentID.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !isNeedsLogin else { return nil }
+        let createdAt = commentCreatedAt ?? withLock { self.commentCreatedAt[commentID] }
+        if let createdAt, now.timeIntervalSince(createdAt) >= Self.privateReplyWindow {
+            return nil
+        }
+        var metadata = metadata
+        if let createdAt {
+            metadata["commentCreatedAt"] = String(createdAt.timeIntervalSince1970)
+        }
         return enqueueJob(
             channel: .facebookPrivateReply, recipientID: commentID, text: text,
             idempotencyKey: idempotencyKey, priority: priority,
@@ -468,6 +496,17 @@ public final class SGFacebookPageClient: @unchecked Sendable {
             return finish {
                 _ = $0.transition(to: .failed)
                 $0.lastError = "outside-window"
+            }
+        }
+        if payload.channel == .facebookPrivateReply {
+            let createdAt = payload.metadata["commentCreatedAt"]
+                .flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+                ?? withLock { commentCreatedAt[payload.recipientID] }
+            if let createdAt, now.timeIntervalSince(createdAt) >= Self.privateReplyWindow {
+                return finish {
+                    _ = $0.transition(to: .failed)
+                    $0.lastError = "private-reply-expired"
+                }
             }
         }
         if payload.channel == .facebookPrivateReply,

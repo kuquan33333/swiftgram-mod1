@@ -35,6 +35,11 @@ public enum SGAIHTTPRequestBuilder {
               !raw.isEmpty, let url = URL(string: raw), let host = url.host?.lowercased() else {
             return config.provider == .custom ? "Nhập địa chỉ API tuỳ chỉnh dạng https://…" : nil
         }
+        let isLocal = host == "localhost" || host == "127.0.0.1"
+        if url.user != nil || url.password != nil || url.query != nil || url.fragment != nil
+            || !(url.scheme == "https" || (url.scheme == "http" && isLocal)) {
+            return "Địa chỉ API không hợp lệ: cần https://, không chứa tài khoản/mật khẩu, dấu ? hay #."
+        }
         if config.provider != .custom, !allowedHosts(for: config.provider).contains(host) {
             return "Địa chỉ này không thuộc nhà cung cấp đã chọn. Hãy chọn Tuỳ chỉnh / 9Router nếu chủ động dùng gateway riêng; API key sẽ được gửi tới \(host)."
         }
@@ -44,12 +49,17 @@ public enum SGAIHTTPRequestBuilder {
         return nil
     }
 
-    private static func validate(_ url: URL, provider: SGAIProviderKind, original: String) throws -> URL {
+    private static func validate(_ url: URL, provider: SGAIProviderKind, original: String, allowPageSizeQuery: Bool = false) throws -> URL {
         let host = url.host?.lowercased() ?? ""
         let isLocal = host == "localhost" || host == "127.0.0.1"
         guard !host.isEmpty,
               url.scheme == "https" || (url.scheme == "http" && isLocal),
-              url.user == nil, url.password == nil, url.fragment == nil else {
+              url.user == nil, url.password == nil, url.fragment == nil,
+              // Query trong endpoint nhập tay (vd ?key=...) làm bước
+              // nối /chat/completions rơi vào query và key lọt vào URL/log.
+              // Ngoại lệ duy nhất: ?pageSize=1000 do chính builder gắn
+              // cho danh sách model Gemini.
+              url.query == nil || (allowPageSizeQuery && url.query == "pageSize=1000") else {
             throw SGAIHTTPError.invalidEndpoint(original)
         }
         if provider != .custom {
@@ -81,7 +91,7 @@ public enum SGAIHTTPRequestBuilder {
             throw SGAIHTTPError.invalidEndpoint("custom endpoint is required")
         case .gemini:
             let model = config.model.hasPrefix("models/") ? String(config.model.dropFirst("models/".count)) : config.model
-            guard !model.isEmpty, let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            guard isValidGeminiModel(model), let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
                 throw SGAIHTTPError.invalidEndpoint("gemini model is required")
             }
             return url
@@ -94,6 +104,9 @@ public enum SGAIHTTPRequestBuilder {
         if provider == .gemini {
             if !value.contains(":generateContent") {
                 let cleanModel = model.hasPrefix("models/") ? String(model.dropFirst("models/".count)) : model
+                guard isValidGeminiModel(cleanModel) else {
+                    throw SGAIHTTPError.invalidEndpoint("gemini model is required")
+                }
                 value += "/models/\(cleanModel):generateContent"
             }
         } else if !value.hasSuffix("/chat/completions") {
@@ -105,8 +118,26 @@ public enum SGAIHTTPRequestBuilder {
         return url
     }
 
+    /// Model Gemini đi thẳng vào path URL: chỉ nhận ký tự an toàn,
+    /// chặn "../", "?", "#" làm lệch endpoint.
+    static func isValidGeminiModel(_ model: String) -> Bool {
+        !model.isEmpty && model.count <= 128 && model.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "."
+        }
+    }
+
     public static func makeRequest(config: SGAIConfig, prompt: String, apiKey: String, timeout: TimeInterval = 60) throws -> URLRequest {
-        guard !apiKey.isEmpty else { throw SGAIHTTPError.missingAPIKey }
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGAIHTTPError.missingAPIKey
+        }
+        guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGAIHTTPError.invalidEndpoint("model is required")
+        }
+        // Config decode từ JSON/mutated sau init có thể mang giá trị
+        // ngoài khoảng (NaN, âm): kẹp lại trước khi gửi hãng.
+        let temperature = config.temperature.isFinite
+            ? min(2.0, max(0.0, config.temperature)) : 0.4
+        let maxTokens = min(200_000, max(1, config.maxTokens))
         var request = URLRequest(url: try endpointURL(config: config), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -116,8 +147,8 @@ public enum SGAIHTTPRequestBuilder {
             body = [
                 "contents": [["role": "user", "parts": [["text": prompt]]]],
                 "generationConfig": [
-                    "temperature": config.temperature,
-                    "maxOutputTokens": config.maxTokens,
+                    "temperature": temperature,
+                    "maxOutputTokens": maxTokens,
                 ],
             ]
         } else {
@@ -128,8 +159,8 @@ public enum SGAIHTTPRequestBuilder {
             body = [
                 "model": config.model,
                 "messages": [["role": "user", "content": prompt]],
-                "temperature": config.temperature,
-                "max_tokens": config.maxTokens,
+                "temperature": temperature,
+                "max_tokens": maxTokens,
                 "stream": false,
             ]
         }
@@ -143,14 +174,33 @@ public enum SGAIHTTPRequestBuilder {
             throw SGAIHTTPError.httpStatus(statusCode, providerErrorMessage(json) ?? String(data: data.prefix(300), encoding: .utf8) ?? "")
         }
         guard let json else { throw SGAIHTTPError.malformedResponse("not-json") }
+        // Một số gateway trả 200 kèm object error: không được coi là
+        // câu trả lời rỗng/thành công.
+        if json["error"] != nil {
+            throw SGAIHTTPError.httpStatus(
+                statusCode, providerErrorMessage(json) ?? "provider-error")
+        }
         let text: String?
         if provider == .gemini {
             let candidates = json["candidates"] as? [[String: Any]]
+            // Bị cắt vì hết token/bị chặn an toàn: text dở dang không
+            // được gửi cho khách như câu hoàn chỉnh.
+            if let finish = candidates?.first?["finishReason"] as? String,
+               ["MAX_TOKENS", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"].contains(finish) {
+                throw SGAIHTTPError.malformedResponse("truncated-response:\(finish)")
+            }
             let parts = (candidates?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
             text = parts?.compactMap { $0["text"] as? String }.joined()
         } else {
             let choices = json["choices"] as? [[String: Any]]
+            if let finish = choices?.first?["finish_reason"] as? String,
+               ["length", "content_filter"].contains(finish) {
+                throw SGAIHTTPError.malformedResponse("truncated-response:\(finish)")
+            }
             let message = choices?.first?["message"] as? [String: Any]
+            if let refusal = message?["refusal"] as? String, !refusal.isEmpty {
+                throw SGAIHTTPError.malformedResponse("model-refusal")
+            }
             if let content = message?["content"] as? String {
                 text = content
             } else if let parts = message?["content"] as? [[String: Any]] {
@@ -170,7 +220,8 @@ public enum SGAIHTTPRequestBuilder {
     public static func modelsEndpointURL(config: SGAIConfig) throws -> URL {
         if let custom = config.endpoint, !custom.isEmpty {
             return try validate(normalizedModelsEndpoint(custom, provider: config.provider),
-                                provider: config.provider, original: custom)
+                                provider: config.provider, original: custom,
+                                allowPageSizeQuery: true)
         }
         switch config.provider {
         case .openAI:
@@ -213,7 +264,9 @@ public enum SGAIHTTPRequestBuilder {
     }
 
     public static func makeModelsRequest(config: SGAIConfig, apiKey: String, timeout: TimeInterval = 30) throws -> URLRequest {
-        guard !apiKey.isEmpty else { throw SGAIHTTPError.missingAPIKey }
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGAIHTTPError.missingAPIKey
+        }
         var request = URLRequest(url: try modelsEndpointURL(config: config), timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")

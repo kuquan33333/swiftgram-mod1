@@ -17,7 +17,21 @@ public struct SGOrderItem: Codable, Sendable, Equatable {
         self.unitPriceVND = max(0, unitPriceVND)
         self.quantity = max(0, quantity)
     }
-    public var totalVND: Int { unitPriceVND * quantity }
+    private enum CodingKeys: String, CodingKey { case productID, name, unitPriceVND, quantity }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        productID = try c.decode(String.self, forKey: .productID)
+        name = try c.decode(String.self, forKey: .name)
+        unitPriceVND = max(0, try c.decodeIfPresent(Int.self, forKey: .unitPriceVND) ?? 0)
+        quantity = max(0, try c.decodeIfPresent(Int.self, forKey: .quantity) ?? 0)
+    }
+
+    public var totalVND: Int {
+        // Không tràn số (trap) với dữ liệu decode cực trị.
+        let result = unitPriceVND.multipliedReportingOverflow(by: quantity)
+        return result.overflow ? Int.max : max(0, result.partialValue)
+    }
 }
 
 public struct SGOrder: Codable, Sendable, Equatable {
@@ -39,8 +53,30 @@ public struct SGOrder: Codable, Sendable, Equatable {
         self.createdAt = createdAt
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, customerID, items, shippingVND, discountVND, state, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        customerID = try c.decode(UUID.self, forKey: .customerID)
+        items = try c.decodeIfPresent([SGOrderItem].self, forKey: .items) ?? []
+        shippingVND = max(0, try c.decodeIfPresent(Int.self, forKey: .shippingVND) ?? 0)
+        discountVND = max(0, try c.decodeIfPresent(Int.self, forKey: .discountVND) ?? 0)
+        state = try c.decodeIfPresent(SGOrderState.self, forKey: .state) ?? .draft
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+    }
+
     public var totalVND: Int {
-        max(0, items.reduce(0) { $0 + $1.totalVND } + shippingVND - discountVND)
+        var total = 0
+        for item in items {
+            let sum = total.addingReportingOverflow(item.totalVND)
+            total = sum.overflow ? Int.max : sum.partialValue
+        }
+        let withShipping = total.addingReportingOverflow(max(0, shippingVND))
+        total = withShipping.overflow ? Int.max : withShipping.partialValue
+        return max(0, total - min(total, max(0, discountVND)))
     }
 }
 
@@ -48,7 +84,9 @@ public struct SGOrder: Codable, Sendable, Equatable {
 public enum SGVietQR {
     public static func payload(bankBIN: String, accountNumber: String, amountVND: Int?, note: String?) -> String {
         func field(_ id: String, _ value: String) -> String {
-            id + String(format: "%02d", value.count) + value
+            // EMVCo đếm độ dài theo byte UTF-8, không theo ký tự: nội dung
+            // có dấu tiếng Việt dùng value.count sẽ sai độ dài, QR hỏng.
+            id + String(format: "%02d", value.utf8.count) + value
         }
         let merchant = field("00", "A000000727")
             + field("01", field("00", bankBIN) + field("01", accountNumber))
@@ -62,7 +100,14 @@ public enum SGVietQR {
         }
         body += field("58", "VN")
         if let note, !note.isEmpty {
-            body += field("62", field("08", String(note.prefix(25))))
+            // Cắt nội dung theo byte (<= 25) mà không cắt giữa ký tự.
+            var trimmed = ""
+            for character in note where trimmed.utf8.count + String(character).utf8.count <= 25 {
+                trimmed.append(character)
+            }
+            if !trimmed.isEmpty {
+                body += field("62", field("08", trimmed))
+            }
         }
         body += "6304"
         return body + String(format: "%04X", crc16(body))
@@ -83,10 +128,10 @@ public enum SGVietQR {
 public enum SGCustomerScoring {
     public static func score(purchaseCount: Int, totalSpentVND: Int, daysSinceLastContact: Int, hasOpenOrder: Bool) -> Int {
         var value = 10
-        value += min(40, purchaseCount * 10)
-        value += min(25, totalSpentVND / 200_000)
+        value += min(40, max(0, min(4, purchaseCount)) * 10)
+        value += min(25, max(0, totalSpentVND) / 200_000)
         if hasOpenOrder { value += 15 }
-        value -= min(30, max(0, daysSinceLastContact - 7))
+        value -= min(30, max(0, min(37, daysSinceLastContact) - 7))
         return min(100, max(0, value))
     }
 }
@@ -112,8 +157,26 @@ public struct SGCampaign: Codable, Sendable, Equatable {
         self.paused = paused
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, template, account, dailyCap, spacingSeconds, paused
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        template = try c.decode(String.self, forKey: .template)
+        account = try c.decode(SGAccountKey.self, forKey: .account)
+        // Decode không qua init thường: trần/giãn cách phải kẹp lại, nếu
+        // không dữ liệu cũ/hỏng tạo campaign bắn dồn không giãn cách.
+        dailyCap = min(200, max(0, try c.decodeIfPresent(Int.self, forKey: .dailyCap) ?? 50))
+        spacingSeconds = max(15, try c.decodeIfPresent(Int.self, forKey: .spacingSeconds) ?? 30)
+        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+    }
+
     public func render(customerName: String) -> String {
-        template.replacingOccurrences(of: "{ten}", with: customerName)
+        let name = customerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return template.replacingOccurrences(of: "{ten}", with: name.isEmpty ? "bạn" : name)
     }
 }
 
@@ -124,6 +187,7 @@ public struct SGCampaignPlan: Sendable, Equatable {
     public var skippedOverCap: Int
     public var skippedNoIdentity: Int = 0
     public var skippedDuplicate: Int = 0
+    public var skippedInvalidTemplate: Int = 0
 }
 
 /// Lập kế hoạch chiến dịch: chỉ khách có đồng ý, không opt-out, không vượt trần ngày,
@@ -134,11 +198,18 @@ public enum SGCampaignPlanner {
         customers: [SGCustomer],
         consentRecords: [SGConsentRecord],
         alreadySentToday: Int,
-        now: Date
+        now: Date,
+        alreadyEnqueuedRecipientIDs: Set<String> = []
     ) -> SGCampaignPlan {
         if campaign.paused {
             return SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: customers.count)
         }
+        if campaign.template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var empty = SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: 0)
+            empty.skippedInvalidTemplate = customers.count
+            return empty
+        }
+        let alreadySentToday = max(0, alreadySentToday)
         let policy = SGConsentPolicy()
         var result = SGCampaignPlan(jobs: [], skippedNoConsent: 0, skippedOptedOut: 0, skippedOverCap: 0)
         var seenRecipients = Set<String>()
@@ -163,6 +234,13 @@ public enum SGCampaignPlanner {
             // một người trên cùng nick chỉ nhận một tin.
             let recipientKey = "\(campaign.account)\u{1F}\(recipient)"
             if !seenRecipients.insert(recipientKey).inserted {
+                result.skippedDuplicate += 1
+                continue
+            }
+            // Người đã có job của campaign này (lập kế hoạch lại khi chạy
+            // tiếp) không tính vào trần lần nữa, nếu không khách còn lại
+            // phía sau danh sách không bao giờ được lập kế hoạch.
+            if alreadyEnqueuedRecipientIDs.contains(recipient) {
                 result.skippedDuplicate += 1
                 continue
             }
@@ -213,9 +291,21 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
         get { lock.lock(); defer { lock.unlock() }; return _automation }
         set { lock.lock(); defer { lock.unlock() }; _automation = newValue }
     }
-    public var queue = SGJobQueue()
-    public var rateLimiter = SGRateLimiter()
-    public var dedupe = SGDedupeRegistry()
+    private var _queue = SGJobQueue()
+    public var queue: SGJobQueue {
+        get { lock.lock(); defer { lock.unlock() }; return _queue }
+        set { lock.lock(); defer { lock.unlock() }; _queue = newValue }
+    }
+    private var _rateLimiter = SGRateLimiter()
+    public var rateLimiter: SGRateLimiter {
+        get { lock.lock(); defer { lock.unlock() }; return _rateLimiter }
+        set { lock.lock(); defer { lock.unlock() }; _rateLimiter = newValue }
+    }
+    private var _dedupe = SGDedupeRegistry()
+    public var dedupe: SGDedupeRegistry {
+        get { lock.lock(); defer { lock.unlock() }; return _dedupe }
+        set { lock.lock(); defer { lock.unlock() }; _dedupe = newValue }
+    }
     private var _auditTrail: [String] = []
     public var auditTrail: [String] {
         lock.lock(); defer { lock.unlock() }; return _auditTrail
@@ -403,7 +493,11 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
                 recipientID: conversation.remoteConversationID,
                 text: text))
         job.state = .queued
-        guard jobStore.enqueueJob(job) else { return false }
+        guard jobStore.enqueueJob(job) else {
+            // Xếp thất bại (trùng khoá do race/lỗi DB): nhả suất đã chiếm.
+            safetyStore?.releaseRateLimitSlot(scope: "coordinator", account: account, at: now)
+            return false
+        }
         _ = queue.enqueue(job)
         rateLimiter.record(account: account, now: now)
         persistSafetyState(now: now)
@@ -427,14 +521,20 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
         guard !_flags.killSwitch, _flags.campaigns else { return 0 }
         let policy = SGConsentPolicy()
         var enqueued = 0
+        // Nạp khách một lần: gọi allCustomers() cho từng job là O(n^2)
+        // decode JSON khi campaign lớn.
+        let customersByID = Dictionary(
+            store.allCustomers().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for job in plan.jobs {
             guard _flags.platformEnabled(job.account.platform),
                   let record = store.account(for: job.account), record.canSend,
                   proxyGate(job.account),
                   let payload = job.payload,
+                  let text = payload.text,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let customerIDText = payload.metadata["customerID"],
                   let customerID = UUID(uuidString: customerIDText),
-                  let customer = store.allCustomers().first(where: { $0.id == customerID }),
+                  let customer = customersByID[customerID],
                   !customer.optedOut,
                   policy.canContact(customer: customer, purpose: .campaign, records: consentRecords, account: job.account),
                   customer.identities.contains(where: {
@@ -444,21 +544,105 @@ public final class SGBusinessCoordinator: @unchecked Sendable {
                   }),
                   jobStore.job(idempotencyKey: job.idempotencyKey) == nil
             else { continue }
+            // Chiếm suất tại giờ hẹn gửi của job (đã giãn cách), không
+            // phải giờ xếp hàng: nếu chiếm tất cả tại `now`, trần/phút
+            // cắt campaign còn vài job đầu và phần còn lại mất hẳn.
+            let slotTime = max(now, job.notBefore)
             if let safetyStore {
                 guard safetyStore.acquireRateLimitSlot(
                     scope: "coordinator", account: job.account,
                     perMinute: rateLimiter.perMinute, perDay: rateLimiter.perDay,
-                    now: now
+                    now: slotTime
                 ) else { continue }
-            } else if !rateLimiter.canSend(account: job.account, now: now) {
+            } else if !rateLimiter.canSend(account: job.account, now: slotTime) {
                 continue
             }
-            guard jobStore.enqueueJob(job) else { continue }
+            guard jobStore.enqueueJob(job) else {
+                safetyStore?.releaseRateLimitSlot(
+                    scope: "coordinator", account: job.account, at: slotTime)
+                continue
+            }
             _ = queue.enqueue(job)
-            rateLimiter.record(account: job.account, now: now)
+            rateLimiter.record(account: job.account, now: slotTime)
             enqueued += 1
         }
         if enqueued > 0 { persistSafetyState(now: now) }
         return enqueued
+    }
+
+    /// Chạy tiếp campaign đã tạm dừng: job paused được kiểm tra lại đầy đủ
+    /// (kill switch/cờ/nền tảng/tài khoản/proxy/consent/opt-out/identity)
+    /// rồi mới chuyển queued với giãn cách mới. Job không đạt giữ nguyên
+    /// paused để lần chạy tiếp sau xét lại, không bị huỷ mất.
+    /// Trả về số job được chạy tiếp.
+    @discardableResult
+    public func resumePausedCampaignJobs(
+        campaignID: String,
+        consentRecords: [SGConsentRecord] = [],
+        proxyGate: (SGAccountKey) -> Bool = { _ in true },
+        spacingSeconds: Int = 30,
+        now: Date = Date()
+    ) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        guard !_flags.killSwitch, _flags.campaigns else { return 0 }
+        let policy = SGConsentPolicy()
+        let customersByID = Dictionary(
+            store.allCustomers().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let paused = jobStore.jobs(account: nil, state: .paused)
+            .filter { $0.payload?.metadata["campaignID"] == campaignID }
+            .sorted { $0.createdAt < $1.createdAt }
+        var resumed = 0
+        for var job in paused {
+            guard _flags.platformEnabled(job.account.platform),
+                  let record = store.account(for: job.account), record.canSend,
+                  proxyGate(job.account),
+                  let payload = job.payload,
+                  let text = payload.text,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let customerIDText = payload.metadata["customerID"],
+                  let customerID = UUID(uuidString: customerIDText),
+                  let customer = customersByID[customerID],
+                  !customer.optedOut,
+                  policy.canContact(customer: customer, purpose: .campaign, records: consentRecords, account: job.account),
+                  customer.identities.contains(where: {
+                      $0.platform == job.account.platform
+                          && $0.account == job.account
+                          && $0.remoteUserID == payload.recipientID
+                  })
+            else { continue }
+            let slotTime = now.addingTimeInterval(
+                TimeInterval(resumed * max(15, spacingSeconds)))
+            if let safetyStore {
+                guard safetyStore.acquireRateLimitSlot(
+                    scope: "coordinator", account: job.account,
+                    perMinute: rateLimiter.perMinute, perDay: rateLimiter.perDay,
+                    now: slotTime
+                ) else { continue }
+            } else if !rateLimiter.canSend(account: job.account, now: slotTime) {
+                continue
+            }
+            job.notBefore = slotTime
+            guard job.transition(to: .queued) else {
+                safetyStore?.releaseRateLimitSlot(
+                    scope: "coordinator", account: job.account, at: slotTime)
+                continue
+            }
+            job.updatedAt = now
+            jobStore.updateJob(job)
+            guard jobStore.job(id: job.id)?.state == .queued else {
+                safetyStore?.releaseRateLimitSlot(
+                    scope: "coordinator", account: job.account, at: slotTime)
+                continue
+            }
+            if queue.job(idempotencyKey: job.idempotencyKey) != nil {
+                queue.update(job)
+            } else {
+                _ = queue.enqueue(job)
+            }
+            rateLimiter.record(account: job.account, now: slotTime)
+            resumed += 1
+        }
+        if resumed > 0 { persistSafetyState(now: now) }
+        return resumed
     }
 }

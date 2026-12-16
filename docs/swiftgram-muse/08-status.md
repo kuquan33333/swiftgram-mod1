@@ -125,3 +125,8 @@ parse OK, chưa typecheck bằng Xcode/Bazel.
   Swiftgram → Business Suite.
 - Kiểm chứng: parse Swift 6.2.1 hai file UI OK, preflight OK. Chưa
   typecheck iOS/Codemagic/iPhone.
+
+## Giai đoạn 4 Nhóm (staging, chưa push)
+- Mục Nhóm trong Business Suite: chọn Zalo/Telegram/Fanpage, dán link, quét nhóm đã tham gia, trần mời/ngày.
+- Lõi an toàn: loại trùng/đã là thành viên/chưa đồng ý/vượt trần; link chỉ nhận https đúng miền.
+- Fanpage/Facebook cá nhân không quét/mời. Transport quét/mời thật chưa nối, UI báo rõ không giả vờ.

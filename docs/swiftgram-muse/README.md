@@ -49,6 +49,7 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 12. [Transport Zalo Web](12-zalo-web-transport.md)
 13. [Điểm gắn Cài đặt/Chat](13-settings-chat-attachment.md)
 14. [Checklist pháp lý trước thương mại](14-legal-commercial-checklist.md)
+15. [Audit điểm gắn hộp thư chung tab Chat](16-chat-tab-attachment-audit.md)
 
 ## Ảnh demo giao diện
 

@@ -81,7 +81,7 @@ public struct SGBusinessAccount: Codable, Sendable, Equatable {
         state = try c.decode(SGAccountState.self, forKey: .state)
         proxyID = try c.decodeIfPresent(String.self, forKey: .proxyID)
         allowsNoProxy = (try c.decodeIfPresent(Bool.self, forKey: .allowsNoProxy) ?? false) && proxyID == nil
-        dailySendLimit = try c.decodeIfPresent(Int.self, forKey: .dailySendLimit) ?? 100
+        dailySendLimit = max(0, try c.decodeIfPresent(Int.self, forKey: .dailySendLimit) ?? 100)
     }
 
     /// Proxy lỗi hoặc bị hạn chế thì không được gửi, không fallback IP thật.
@@ -155,9 +155,22 @@ public struct SGCustomerIdentity: Hashable, Codable, Sendable {
     public let account: SGAccountKey
 
     public init(platform: SGPlatform, remoteUserID: String, account: SGAccountKey) {
-        self.platform = platform
-        self.remoteUserID = remoteUserID
+        // Nền tảng suy từ nick gửi (tránh identity lệch platform/account
+        // không bao giờ khớp khi lập campaign/xoá nick) và ID bỏ khoảng
+        // trắng thừa để địa chỉ người nhận không bị lệch.
+        self.platform = account.platform
+        self.remoteUserID = remoteUserID.trimmingCharacters(in: .whitespacesAndNewlines)
         self.account = account
+    }
+
+    private enum CodingKeys: String, CodingKey { case platform, remoteUserID, account }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        account = try c.decode(SGAccountKey.self, forKey: .account)
+        platform = account.platform
+        remoteUserID = try c.decode(String.self, forKey: .remoteUserID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -189,8 +202,32 @@ public struct SGCustomer: Codable, Sendable, Equatable {
         self.stage = stage
         self.score = min(100, max(0, score))
         self.tags = tags
-        self.identities = identities
+        self.identities = Self.deduped(identities)
         self.optedOut = optedOut
         self.nextFollowUpAt = nextFollowUpAt
+    }
+
+    static func deduped(_ identities: [SGCustomerIdentity]) -> [SGCustomerIdentity] {
+        var seen = Set<SGCustomerIdentity>()
+        return identities.filter { seen.insert($0).inserted }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, phone, stage, score, tags, identities, optedOut, nextFollowUpAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        phone = try c.decodeIfPresent(String.self, forKey: .phone)
+        stage = try c.decode(SGCrmStage.self, forKey: .stage)
+        // Decode không qua init thường (vd backup): kẹp điểm và dedupe.
+        score = min(100, max(0, try c.decodeIfPresent(Int.self, forKey: .score) ?? 0))
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        identities = Self.deduped(
+            try c.decodeIfPresent([SGCustomerIdentity].self, forKey: .identities) ?? [])
+        optedOut = try c.decodeIfPresent(Bool.self, forKey: .optedOut) ?? false
+        nextFollowUpAt = try c.decodeIfPresent(Date.self, forKey: .nextFollowUpAt)
     }
 }

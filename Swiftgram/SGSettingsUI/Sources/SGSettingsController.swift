@@ -821,7 +821,25 @@ public func sgSettingsController(context: AccountContext/*, focusOnItemTag: Int?
                 pushControllerImpl?(sgDeletedMessagesLogController(context: context))
             // MARK: Swiftgram Muse
             case .businessSuite:
-                pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions(), presentationData: context.sharedContext.currentPresentationData.with { $0 }))
+                // Giai đoạn 2: đồng bộ nick + danh bạ Telegram vào CRM trước khi mở.
+                let accountPeerId = context.account.peerId
+                let _ = (combineLatest(
+                    context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: accountPeerId)),
+                    context.engine.data.get(TelegramEngine.EngineData.Item.Contacts.List(includePresences: false))
+                ) |> take(1) |> deliverOnMainQueue).start(next: { [weak context] ownPeer, contactList in
+                    guard let context else { return }
+                    var ownName = "Telegram"
+                    if let ownPeer, case let .user(user) = ownPeer {
+                        ownName = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ")
+                    }
+                    let contacts: [SGTelegramContactSnapshot] = contactList.peers.compactMap { peer in
+                        guard case let .user(user) = peer else { return nil }
+                        let name = [user.firstName, user.lastName].compactMap { $0 }.joined(separator: " ")
+                        return SGTelegramContactSnapshot(peerID: user.id.toInt64(), displayName: name, phone: user.phone, username: user.username)
+                    }
+                    SGBusinessApp.shared.syncTelegramAccount(accountID: String(accountPeerId.toInt64()), displayName: ownName, contacts: contacts)
+                    pushControllerImpl?(sgBusinessSuiteController(data: SGBusinessApp.shared.homeData(), actions: SGBusinessApp.shared.uiActions(), presentationData: context.sharedContext.currentPresentationData.with { $0 }))
+                })
             case .contentSettings:
                 let _ = (getSGSettingsURL(context: context) |> deliverOnMainQueue).start(next: { [weak context] url in
                     guard let strongContext = context else {

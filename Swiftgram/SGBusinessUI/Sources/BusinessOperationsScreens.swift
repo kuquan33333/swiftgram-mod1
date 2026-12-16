@@ -175,6 +175,9 @@ public struct SGEncryptedBackupView: View {
                 } label: {
                     Label(importFileName.isEmpty ? "Chọn file sao lưu" : importFileName, systemImage: "doc.badge.plus")
                 }
+                // Đang giải mã mà chọn file khác thì kết quả cũ hoàn thành sau
+                // sẽ ghi đè preview của file mới: khôi phục nhầm bản cũ.
+                .disabled(isWorking)
                 if let importMetadata {
                     SGValueRow(title: "Ngày tạo file", value: Self.dateText(importMetadata.createdAt))
                     SGValueRow(title: "Dung lượng mã hoá", value: ByteCountFormatter.string(fromByteCount: Int64(importMetadata.encryptedByteCount), countStyle: .file))
@@ -208,12 +211,17 @@ public struct SGEncryptedBackupView: View {
                     Button("Khôi phục bản sao lưu này", role: .destructive) {
                         confirmingRestore = true
                     }
+                    .disabled(isWorking)
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Sao lưu mã hoá")
         .navigationBarTitleDisplayMode(.inline)
+        // Đổi mật khẩu sau khi đã tạo file: file cũ mã hoá bằng mật khẩu cũ,
+        // không được để nút chia sẻ trỏ tới nó như thể khớp mật khẩu đang nhập.
+        .onChange(of: exportPassword) { _ in exportURL = nil; statusMessage = nil }
+        .onChange(of: exportConfirm) { _ in exportURL = nil; statusMessage = nil }
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: [.data, .json],
@@ -273,11 +281,25 @@ public struct SGEncryptedBackupView: View {
     }
 
     private func importFile(_ result: Result<[URL], Error>) {
+        let urls: [URL]
+        switch result {
+        case .success(let picked):
+            urls = picked
+        case .failure(let error):
+            // Huỷ chọn file không phải lỗi và không được xoá preview/mật khẩu
+            // của file đang xem trước.
+            if (error as? CocoaError)?.code == .userCancelled { return }
+            preview = nil
+            importData = nil
+            importMetadata = nil
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Không đọc được file sao lưu: \(error.localizedDescription)"
+            return
+        }
+        guard let url = urls.first else { return }
         preview = nil
         importPassword = ""
         statusMessage = nil
         do {
-            guard let url = try result.get().first else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url)
@@ -287,6 +309,7 @@ public struct SGEncryptedBackupView: View {
             errorMessage = nil
         } catch {
             importData = nil
+            importFileName = ""
             importMetadata = nil
             errorMessage = (error as? LocalizedError)?.errorDescription ?? "Không đọc được file sao lưu: \(error.localizedDescription)"
         }
@@ -362,7 +385,8 @@ public struct SGEncryptedBackupView: View {
     private static func fileDateText(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmm"
+        // Có giây để hai lần xuất trong cùng một phút không ghi đè file trước.
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
         return formatter.string(from: date)
     }
 }
@@ -433,7 +457,7 @@ public struct SGFanpageConnectionView: View {
                         Text(isConnecting ? "Đang mở đăng nhập Facebook…" : "Đăng nhập Facebook và chọn Fanpage")
                     }
                 }
-                .disabled(isConnecting)
+                .disabled(isBusy)
                 Text("Sau đăng nhập, chọn Fanpage có quyền nhắn tin. Token Page được cất trong Keychain, không hiện trên màn hình.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -478,6 +502,7 @@ public struct SGFanpageConnectionView: View {
                     } label: {
                         Label("Ngắt kết nối Fanpage", systemImage: "link.badge.plus")
                     }
+                    .disabled(isBusy)
                     Text("Ngắt kết nối sẽ xoá token Page khỏi Keychain và tạm dừng nick Fanpage. Lịch sử CRM vẫn giữ.")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -499,6 +524,7 @@ public struct SGFanpageConnectionView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Button("Lưu cấu hình Fanpage") { save() }
+                        .disabled(isBusy)
             
                     Text("Chỉ quản trị viên mới cần sửa phần này. Người dùng thường chỉ đăng nhập Facebook và chọn Fanpage ở trên.")
                         .font(.caption).foregroundColor(.secondary)
@@ -519,6 +545,10 @@ public struct SGFanpageConnectionView: View {
             Text("Token Page sẽ bị xoá khỏi máy. Muốn dùng lại phải đăng nhập và chọn Fanpage lại.")
         }
     }
+
+    /// Đang đăng nhập hoặc đang chọn Fanpage: các thao tác còn lại phải chờ,
+    /// nếu không hai tác vụ bất đồng bộ sẽ ghi đè trạng thái của nhau.
+    private var isBusy: Bool { isConnecting || selectingPageID != nil }
 
     private var stateIcon: String {
         switch summary.state {
@@ -548,7 +578,7 @@ public struct SGFanpageConnectionView: View {
             errorMessage = "Địa chỉ relay phải là https:// hợp lệ, không chứa tài khoản/mật khẩu hay dấu ?/#."
             return
         }
-        guard !app.isEmpty, app.count <= 32, app.allSatisfy(\.isNumber) else {
+        guard !app.isEmpty, app.count <= 32, app.allSatisfy({ $0.isASCII && $0.isNumber }) else {
             errorMessage = "Meta App ID chỉ gồm chữ số."
             return
         }
@@ -590,6 +620,7 @@ public struct SGFanpageConnectionView: View {
     }
 
     private func select(_ page: SGFanpagePageOption) {
+        guard !isBusy else { return }
         guard page.canMessage else {
             errorMessage = "Fanpage này chưa cấp quyền nhắn tin cho ứng dụng."
             return
@@ -610,7 +641,7 @@ public struct SGFanpageConnectionView: View {
                     relayURL = updated.relayURL
                     appID = updated.appID
                 }
-                errorMessage = result.1
+                errorMessage = result.1 ?? (result.0 == nil ? "Chưa kết nối được Fanpage. Thử đăng nhập lại." : nil)
                 if result.0?.state == .connected {
                     statusMessage = "Đã kết nối Fanpage \(page.name)."
                 }
@@ -619,6 +650,7 @@ public struct SGFanpageConnectionView: View {
     }
 
     private func disconnect() {
+        guard !isBusy else { return }
         guard let onDisconnect else {
             errorMessage = "Chưa nối ngắt kết nối thật nên token chưa bị xoá."
             return
@@ -636,6 +668,7 @@ public struct SGFanpageConnectionView: View {
     }
 
     private func connect() {
+        guard !isBusy else { return }
         save()
         guard errorMessage == nil else { return }
         guard let onConnect else {
@@ -657,7 +690,7 @@ public struct SGFanpageConnectionView: View {
                 } else if summary.state == .connecting {
                     summary.state = .failed
                 }
-                errorMessage = result.1
+                errorMessage = result.1 ?? (result.0 == nil ? "Chưa kết nối được Facebook. Thử lại sau ít giây." : nil)
                 if result.0?.state == .connected {
                     statusMessage = "Đã kết nối Fanpage."
                 } else if result.0?.state == .choosingPage {
@@ -844,7 +877,7 @@ public struct SGJobIssuesView: View {
 
 /// Fallback chia sẻ cho iOS 15 (ShareLink chỉ có từ iOS 16).
 struct SGShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
+    let items: [URL]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)

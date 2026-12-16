@@ -41,6 +41,9 @@ public protocol SGSafetyStateStore: AnyObject, Sendable {
     func acquireSafetyRateLimitSlot(
         namespace: String, perMinute: Int, perDay: Int, now: Date
     ) -> Bool
+    /// Nhả một suất đã chiếm tại `date` trong namespace (xếp job thất bại
+    /// sau khi chiếm suất) để không đốt trần gửi oan.
+    func releaseSafetyRateLimitSlot(namespace: String, at date: Date)
     /// Xoá mọi khoá đã hết hạn tại `now`, trả về số khoá đã xoá.
     @discardableResult
     func pruneExpiredSafetyData(now: Date) -> Int
@@ -90,12 +93,25 @@ public extension SGSafetyStateStore {
     ) -> Bool {
         let key = namespace + ".events"
         var events = safetyValue([Date].self, forKey: key) ?? []
-        events = events.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
-        let lastMinute = events.filter { now.timeIntervalSince($0) < 60 }.count
-        guard lastMinute < perMinute, events.count < perDay else { return false }
+        // Giữ suất hẹn tương lai (campaign giãn cách); chỉ đếm sự kiện
+        // trong (now - cửa sổ, now] cho lần chiếm tại `now`.
+        events = events.filter { $0 > now.addingTimeInterval(-24 * 60 * 60) }
+        let due = events.filter { $0 <= now }
+        let lastMinute = due.filter { now.timeIntervalSince($0) < 60 }.count
+        let lastDay = due.filter { now.timeIntervalSince($0) < 24 * 60 * 60 }.count
+        guard lastMinute < perMinute, lastDay < perDay else { return false }
         events.append(now)
         setSafetyValue(events, forKey: key)
         return true
+    }
+
+    func releaseSafetyRateLimitSlot(namespace: String, at date: Date) {
+        let key = namespace + ".events"
+        var events = safetyValue([Date].self, forKey: key) ?? []
+        if let index = events.firstIndex(of: date) {
+            events.remove(at: index)
+            setSafetyValue(events, forKey: key)
+        }
     }
 
     @discardableResult
@@ -119,7 +135,8 @@ public extension SGSafetyStateStore {
         claimSafetyData(
             Data(String(now.timeIntervalSince1970).utf8),
             forKey: "dedupe." + key,
-            expiresAt: now.addingTimeInterval(ttl),
+            // TTL <= 0 sẽ làm khoá hết hạn ngay và dedupe mất tác dụng.
+            expiresAt: now.addingTimeInterval(max(1, ttl)),
             now: now
         )
     }
@@ -234,6 +251,11 @@ public extension SGSafetyStateStore {
             perMinute: perMinute, perDay: perDay, now: now
         )
     }
+
+    func releaseRateLimitSlot(scope: String, account: SGAccountKey, at date: Date) {
+        releaseSafetyRateLimitSlot(
+            namespace: "rateLimit.\(scope).\(account)", at: date)
+    }
 }
 
 /// Bản bộ nhớ cho test/xem trước. Dùng chung một instance giữa hai client
@@ -320,14 +342,18 @@ public final class SGInMemorySafetyStateStore: SGSafetyStateStore, @unchecked Se
     ) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let prefix = namespace + "."
-        // Dọn sự kiện quá 24 giờ của đúng namespace này.
+        // Dọn sự kiện đã hết hạn theo giờ thật: `now` có thể là giờ hẹn
+        // tương lai của campaign, không được xoá sự kiện còn tính hôm nay.
+        let pruneCutoff = min(now, Date())
         for key in values.keys.filter({ $0.hasPrefix(prefix) }) {
-            _ = liveEntryLocked(forKey: key, now: now)
+            _ = liveEntryLocked(forKey: key, now: pruneCutoff)
         }
+        // Chỉ đếm sự kiện trong (now - cửa sổ, now]; suất hẹn tương lai
+        // chưa tính cho lần chiếm hiện tại.
         let events = values
             .filter { $0.key.hasPrefix(prefix) }
             .map(\.value.createdAt)
-            .filter { now.timeIntervalSince($0) < 24 * 60 * 60 }
+            .filter { $0 <= now && now.timeIntervalSince($0) < 24 * 60 * 60 }
         let lastMinute = events.filter { now.timeIntervalSince($0) < 60 }.count
         guard lastMinute < perMinute, events.count < perDay else { return false }
         values[prefix + UUID().uuidString] = Entry(
@@ -335,6 +361,16 @@ public final class SGInMemorySafetyStateStore: SGSafetyStateStore, @unchecked Se
             expiresAt: now.addingTimeInterval(24 * 60 * 60)
         )
         return true
+    }
+
+    public func releaseSafetyRateLimitSlot(namespace: String, at date: Date) {
+        lock.lock(); defer { lock.unlock() }
+        let prefix = namespace + "."
+        if let key = values.first(where: {
+            $0.key.hasPrefix(prefix) && $0.value.createdAt == date
+        })?.key {
+            values[key] = nil
+        }
     }
 
     @discardableResult

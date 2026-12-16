@@ -307,6 +307,7 @@ struct SGEmptyState: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: systemImage).font(.title2).foregroundColor(.secondary)
+                .accessibilityHidden(true)
             Text(title).font(.headline)
             Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
         }
@@ -323,6 +324,12 @@ struct SGErrorBanner: View {
             Text(message).font(.subheadline).foregroundColor(.primary)
         }
         .accessibilityElement(children: .combine)
+        .onAppear { announce() }
+        .onChange(of: message) { _ in announce() }
+    }
+
+    private func announce() {
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 }
 
@@ -400,6 +407,11 @@ public struct SGBusinessSuiteHomeView: View {
                     )
                 }
                 NavigationLink {
+                    SGGroupsView(accounts: data.accounts)
+                } label: {
+                    SGMenuRow(systemImage: "person.3.fill", color: .teal, title: "Nhóm", value: nil)
+                }
+                NavigationLink {
                     SGCampaignsView(campaigns: data.campaigns, revenueTodayVND: data.revenueTodayVND, accountNames: data.accounts.map(\.displayName), onCreateCampaign: actions.onCreateCampaign, onCampaignRunningChanged: actions.onCampaignRunningChanged)
                 } label: {
                     SGMenuRow(
@@ -457,7 +469,7 @@ public struct SGBusinessSuiteHomeView: View {
         }
         .listStyle(.insetGrouped)
         .refreshable { await refresh() }
-        .task { await refresh() }
+        .onAppear { Task { await refresh() } }
         .navigationTitle("Business Suite")
         .navigationBarTitleDisplayMode(.inline)
         .tgNavigationBackButton(wrapperController: wrapperController)
@@ -578,14 +590,16 @@ public struct SGCRMView: View {
         }
     }
 
-    private func save(_ customer: SGCustomer, consents: [SGConsentRecord]) {
+    /// Trả về lỗi để form giữ nguyên dữ liệu đang nhập thay vì đóng sheet
+    /// rồi mới hiện lỗi ở danh sách phía sau.
+    private func save(_ customer: SGCustomer, consents: [SGConsentRecord]) -> String? {
         guard let onUpsertCustomer else {
             errorMessage = "Chưa nối lưu trữ CRM nên chưa lưu được khách."
-            return
+            return errorMessage
         }
         if !consents.isEmpty, onConsentChanged == nil {
             errorMessage = "Chưa nối lưu đồng ý nhận tin nên chưa lưu được thay đổi đồng ý."
-            return
+            return errorMessage
         }
         errorMessage = nil
         if let index = customers.firstIndex(where: { $0.id == customer.id }) {
@@ -594,9 +608,11 @@ public struct SGCRMView: View {
             customers.append(customer)
         }
         onUpsertCustomer(customer)
+        var firstProblem: String?
         for record in consents {
             if let problem = onConsentChanged?(record) {
                 errorMessage = problem
+                if firstProblem == nil { firstProblem = problem }
             } else {
                 consentRecords.removeAll {
                     $0.customerID == record.customerID && $0.purpose == record.purpose
@@ -605,6 +621,7 @@ public struct SGCRMView: View {
                 consentRecords.append(record)
             }
         }
+        return firstProblem
     }
 
     private func count(_ stage: SGCrmStage) -> Int {
@@ -621,7 +638,7 @@ struct SGCustomerFormView: View {
     let customer: SGCustomer?
     let accounts: [SGBusinessAccount]
     var onCancel: (() -> Void)?
-    let onSave: (SGCustomer, [SGConsentRecord]) -> Void
+    let onSave: (SGCustomer, [SGConsentRecord]) -> String?
     @Environment(\.dismiss) private var dismiss
     private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name: String
@@ -638,7 +655,7 @@ struct SGCustomerFormView: View {
         customer: SGCustomer?, accounts: [SGBusinessAccount] = [],
         consentRecords: [SGConsentRecord] = [],
         onCancel: (() -> Void)? = nil,
-        onSave: @escaping (SGCustomer, [SGConsentRecord]) -> Void
+        onSave: @escaping (SGCustomer, [SGConsentRecord]) -> String?
     ) {
         self.customer = customer
         self.accounts = accounts
@@ -770,7 +787,10 @@ struct SGCustomerFormView: View {
                     updatedAt: now, account: account.key, source: "crm-ui"))
             }
         }
-        onSave(value, consents)
+        if let problem = onSave(value, consents) {
+            errorMessage = problem
+            return
+        }
         close()
     }
 }
@@ -914,6 +934,15 @@ public struct SGAutomationView: View {
                 SGValueRow(title: "Trạng thái đã lưu", value: ai.isConnected ? "Đã kết nối" : "Chưa kết nối")
             }
         }
+        .onChange(of: provider) { _ in
+            // Danh sách model và trạng thái kiểm tra thuộc nhà cung cấp cũ.
+            availableModels = []
+            model = ""
+            aiStatus = nil
+            aiError = nil
+        }
+        .onChange(of: apiKey) { _ in aiStatus = nil; aiError = nil }
+        .onChange(of: endpoint) { _ in aiStatus = nil; aiError = nil }
         .listStyle(.insetGrouped)
         .navigationTitle("Tự động hoá & AI")
         .navigationBarTitleDisplayMode(.inline)
@@ -921,10 +950,11 @@ public struct SGAutomationView: View {
             SGKeywordRuleFormView(onCancel: { showingAddRule = false }) { rule in
                 guard let onRulesChanged else {
                     aiError = "Chưa nối lưu luật trả lời nên luật chưa được lưu."
-                    return
+                    return aiError
                 }
                 rules.append(rule)
                 onRulesChanged(rules)
+                return nil
             }
         }
     }
@@ -978,7 +1008,7 @@ public struct SGAutomationView: View {
             let raw = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
             let url = URL(string: raw)
             let isLocal = url?.host == "localhost" || url?.host == "127.0.0.1"
-            guard let url, url.scheme == "https" || (url.scheme == "http" && isLocal), url.host != nil, url.user == nil, url.password == nil else {
+            guard let url, url.scheme == "https" || (url.scheme == "http" && isLocal), url.host != nil, url.user == nil, url.password == nil, url.fragment == nil else {
                 aiError = "Địa chỉ API tuỳ chỉnh phải là https:// hợp lệ để API key không lộ trên đường truyền."
                 return
             }
@@ -1024,7 +1054,7 @@ public struct SGAutomationView: View {
 
 struct SGKeywordRuleFormView: View {
     var onCancel: (() -> Void)?
-    let onSave: (SGKeywordRule) -> Void
+    let onSave: (SGKeywordRule) -> String?
     @Environment(\.dismiss) private var dismiss
     private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var keywords = ""
@@ -1054,7 +1084,10 @@ struct SGKeywordRuleFormView: View {
                             errorMessage = "Nhập từ khoá và nội dung trả lời."
                             return
                         }
-                        onSave(SGKeywordRule(id: UUID().uuidString, keywords: words, replyTemplate: text))
+                        if let problem = onSave(SGKeywordRule(id: UUID().uuidString, keywords: words, replyTemplate: text)) {
+                            errorMessage = problem
+                            return
+                        }
                         close()
                     }
                 }
@@ -1069,10 +1102,10 @@ struct SGKeywordRuleFormView: View {
 
 public struct SGAccountsView: View {
     @State private var accounts: [SGBusinessAccount]
-    public let sentTodayByAccount: [String: Int]
+    @State private var sentTodayByAccount: [String: Int]
     public var onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)?
-    public let proxies: [SGProxySummary]
-    public let fanpageConnection: SGFanpageConnectionSummary
+    @State private var proxies: [SGProxySummary]
+    @State private var fanpageConnection: SGFanpageConnectionSummary
     public var actions: SGBusinessUIActions
     @State private var addingPlatform: SGPlatform = .zalo
     @State private var errorMessage: String?
@@ -1085,9 +1118,9 @@ public struct SGAccountsView: View {
 
     public init(accounts: [SGBusinessAccount], sentTodayByAccount: [String: Int] = [:], proxies: [SGProxySummary] = [], fanpageConnection: SGFanpageConnectionSummary = SGFanpageConnectionSummary(), onAccountEnabledChanged: ((SGBusinessAccount, Bool) -> Void)? = nil, actions: SGBusinessUIActions = SGBusinessUIActions()) {
         _accounts = State(initialValue: accounts)
-        self.sentTodayByAccount = sentTodayByAccount
-        self.proxies = proxies
-        self.fanpageConnection = fanpageConnection
+        _sentTodayByAccount = State(initialValue: sentTodayByAccount)
+        _proxies = State(initialValue: proxies)
+        _fanpageConnection = State(initialValue: fanpageConnection)
         self.onAccountEnabledChanged = onAccountEnabledChanged
         self.actions = actions
     }
@@ -1157,8 +1190,10 @@ public struct SGAccountsView: View {
                             if accounts[index].key.platform == .zalo {
                                 HStack {
                                     Button("Đăng xuất phiên") { confirmLogout = accounts[index] }
+                                        .accessibilityLabel("Đăng xuất phiên \(accounts[index].displayName)")
                                     Spacer()
                                     Button("Xoá nick", role: .destructive) { confirmDelete = accounts[index] }
+                                        .accessibilityLabel("Xoá nick \(accounts[index].displayName)")
                                 }.font(.subheadline)
                             }
                             if accounts[index].state == .active || accounts[index].state == .paused {
@@ -1176,12 +1211,13 @@ public struct SGAccountsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Tài khoản")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $qrSummary) { summary in
+        .onAppear { refreshFromAdapter() }
+        .sheet(item: $qrSummary, onDismiss: { refreshFromAdapter() }) { summary in
             NavigationView {
                 SGZaloQRView(summary: summary, onPoll: actions.onPollZaloQR, onRestart: actions.onRestartZaloQR)
             }.navigationViewStyle(.stack)
         }
-        .confirmationDialog("Đăng xuất phiên Zalo?", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } })) {
+        .confirmationDialog("Đăng xuất phiên Zalo?", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }), titleVisibility: .visible) {
             Button("Đăng xuất và xoá phiên", role: .destructive) {
                 if let account = confirmLogout {
                     errorMessage = actions.onLogoutZalo?(account.key) ?? "Chưa nối đăng xuất Zalo."
@@ -1191,7 +1227,7 @@ public struct SGAccountsView: View {
             }
             Button("Huỷ", role: .cancel) { confirmLogout = nil }
         } message: { Text("Cookie và khoá phiên trên máy sẽ bị xoá. Lịch sử CRM vẫn giữ.") }
-        .confirmationDialog("Xoá nick Zalo?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+        .confirmationDialog("Xoá nick Zalo?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {
             Button("Xoá nick và phiên", role: .destructive) {
                 if let account = confirmDelete {
                     errorMessage = actions.onDeleteZaloAccount?(account.key) ?? "Chưa nối xoá nick Zalo."
@@ -1221,14 +1257,35 @@ public struct SGAccountsView: View {
             errorMessage = "Chọn proxy cho nick, hoặc chọn Không dùng proxy, trước khi quét QR."
             return
         }
+        // Chụp giá trị tại thời điểm bấm: người dùng đổi tên/proxy trong lúc
+        // chờ không được làm lệch phiên QR sắp tạo.
+        let name = newZaloName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let proxyID = selectedProxyID
         isAddingZalo = true
         errorMessage = nil
         Task {
-            let noProxy = selectedProxyID == "__none__"
-            let (summary, error) = await onBeginZaloQR(newZaloName, noProxy ? nil : selectedProxyID, noProxy)
-            isAddingZalo = false
-            errorMessage = error
-            qrSummary = summary
+            let noProxy = proxyID == "__none__"
+            let (summary, error) = await onBeginZaloQR(name, noProxy ? nil : proxyID, noProxy)
+            await MainActor.run {
+                isAddingZalo = false
+                errorMessage = error ?? (summary == nil ? "Chưa lấy được mã QR Zalo. Thử lại sau ít giây." : nil)
+                qrSummary = summary
+            }
+        }
+    }
+
+    /// Nạp lại nick/proxy/Fanpage từ tầng app sau khi QR xong hoặc quay lại
+    /// màn hình này; bản @State cũ không tự biết nick vừa đăng nhập.
+    private func refreshFromAdapter() {
+        guard let onRefreshData = actions.onRefreshData else { return }
+        Task {
+            guard let updated = await onRefreshData() else { return }
+            await MainActor.run {
+                accounts = updated.accounts
+                proxies = updated.proxies
+                sentTodayByAccount = updated.sentTodayByAccount
+                fanpageConnection = updated.fanpageConnection
+            }
         }
     }
 
@@ -1390,11 +1447,15 @@ public struct SGProxyView: View {
                     }
                 }
                 .disabled(checkingIDs.contains(proxy.id))
+                .accessibilityLabel("Kiểm tra proxy \(proxy.name)")
                 Button("Sửa") { editingProxy = proxy }
+                    .accessibilityLabel("Sửa proxy \(proxy.name)")
                 if proxy.pinnedExitIP != nil {
                     Button("Xoá ghim IP") { resettingPinProxy = proxy }
+                        .accessibilityLabel("Xoá ghim IP của proxy \(proxy.name)")
                 }
                 Button("Xoá", role: .destructive) { deletingProxy = proxy }
+                    .accessibilityLabel("Xoá proxy \(proxy.name)")
             }
             .font(.subheadline)
             if !accounts.isEmpty {
@@ -1419,15 +1480,15 @@ public struct SGProxyView: View {
         .padding(.vertical, 2)
     }
 
-    private func save(_ form: SGProxyFormData) {
+    private func save(_ form: SGProxyFormData) -> String? {
         guard let onSaveProxy else {
             errorMessage = "Chưa nối lưu proxy nên chưa lưu được."
-            return
+            return errorMessage
         }
         let (saved, problem) = onSaveProxy(form)
         if let problem {
             errorMessage = problem
-            return
+            return problem
         }
         errorMessage = nil
         if let saved {
@@ -1437,6 +1498,7 @@ public struct SGProxyView: View {
                 proxies.append(saved)
             }
         }
+        return nil
     }
 
     private func delete(_ proxy: SGProxySummary) {
@@ -1520,7 +1582,7 @@ public struct SGProxyView: View {
 struct SGProxyFormView: View {
     let proxy: SGProxySummary?
     var onCancel: (() -> Void)?
-    let onSave: (SGProxyFormData) -> Void
+    let onSave: (SGProxyFormData) -> String?
     @Environment(\.dismiss) private var dismiss
     private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name: String
@@ -1532,7 +1594,7 @@ struct SGProxyFormView: View {
     @State private var countryCode: String
     @State private var errorMessage: String?
 
-    init(proxy: SGProxySummary?, onCancel: (() -> Void)? = nil, onSave: @escaping (SGProxyFormData) -> Void) {
+    init(proxy: SGProxySummary?, onCancel: (() -> Void)? = nil, onSave: @escaping (SGProxyFormData) -> String?) {
         self.proxy = proxy
         self.onCancel = onCancel
         self.onSave = onSave
@@ -1598,19 +1660,28 @@ struct SGProxyFormView: View {
             return
         }
         guard !cleanHost.isEmpty, !cleanHost.contains("://"), !cleanHost.contains(" "),
-              !cleanHost.contains("/"), !cleanHost.contains("@") else {
+              !cleanHost.contains("/"), !cleanHost.contains("@"),
+              !cleanHost.contains("?"), !cleanHost.contains("#") else {
             errorMessage = "Máy chủ chỉ nhập địa chỉ hoặc tên miền, không kèm http:// hay mật khẩu."
+            return
+        }
+        let cleanCountry = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard cleanCountry.isEmpty || (cleanCountry.count == 2 && cleanCountry.allSatisfy({ $0.isASCII && $0.isLetter })) else {
+            errorMessage = "Quốc gia nhập mã 2 chữ cái, ví dụ VN, hoặc để trống."
             return
         }
         guard let portValue = Int(port.trimmingCharacters(in: .whitespaces)), (1...65535).contains(portValue) else {
             errorMessage = "Cổng phải là số từ 1 đến 65535."
             return
         }
-        onSave(SGProxyFormData(
+        if let problem = onSave(SGProxyFormData(
             id: proxy?.id, name: cleanName, kind: kind, host: cleanHost, port: portValue,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             password: password,
-            countryCode: countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+            countryCode: cleanCountry)) {
+            errorMessage = problem
+            return
+        }
         close()
     }
 }
@@ -1676,6 +1747,9 @@ public struct SGCampaignsView: View {
                                 setRunning(index, !campaigns[index].isRunning)
                             }
                             .foregroundColor(campaigns[index].isRunning ? .red : .blue)
+                            .accessibilityLabel(campaigns[index].isRunning
+                                ? "Dừng chiến dịch \(campaigns[index].name)"
+                                : "Chạy chiến dịch \(campaigns[index].name)")
                         }
                         .padding(.vertical, 2)
                     }
@@ -1697,17 +1771,18 @@ public struct SGCampaignsView: View {
         }
     }
 
-    private func create(name: String, account: String, template: String) {
+    private func create(name: String, account: String, template: String) -> String? {
         guard let onCreateCampaign else {
             errorMessage = "Chưa nối tạo chiến dịch thật nên chưa tạo được."
-            return
+            return errorMessage
         }
         guard let created = onCreateCampaign(name, account, template) else {
             errorMessage = "Không tạo được chiến dịch. Kiểm tra nick và khách đã đồng ý nhận tin."
-            return
+            return errorMessage
         }
         errorMessage = nil
         campaigns.insert(created, at: 0)
+        return nil
     }
 
     private func setRunning(_ index: Int, _ running: Bool) {
@@ -1725,7 +1800,7 @@ public struct SGCampaignsView: View {
 struct SGCampaignFormView: View {
     let accountNames: [String]
     var onCancel: (() -> Void)?
-    let onSave: (String, String, String) -> Void
+    let onSave: (String, String, String) -> String?
     @Environment(\.dismiss) private var dismiss
     private func close() { if let onCancel { onCancel() } else { dismiss() } }
     @State private var name = ""
@@ -1733,7 +1808,7 @@ struct SGCampaignFormView: View {
     @State private var template = ""
     @State private var errorMessage: String?
 
-    init(accountNames: [String], onCancel: (() -> Void)? = nil, onSave: @escaping (String, String, String) -> Void) {
+    init(accountNames: [String], onCancel: (() -> Void)? = nil, onSave: @escaping (String, String, String) -> String?) {
         self.accountNames = accountNames
         self.onCancel = onCancel
         self.onSave = onSave
@@ -1775,7 +1850,10 @@ struct SGCampaignFormView: View {
                             errorMessage = "Nhập tên, chọn nick và nội dung chiến dịch."
                             return
                         }
-                        onSave(cleanName, account, cleanTemplate)
+                        if let problem = onSave(cleanName, account, cleanTemplate) {
+                            errorMessage = problem
+                            return
+                        }
                         close()
                     }
                 }
@@ -1810,8 +1888,8 @@ struct SGMenuRow: View {
             if let value {
                 Text(value)
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
                     .layoutPriority(-1)
             }
         }
@@ -1829,8 +1907,10 @@ struct SGValueRow: View {
             Spacer()
             Text(value)
                 .foregroundColor(.secondary)
+                .multilineTextAlignment(.trailing)
         }
         .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1845,12 +1925,15 @@ struct SGStageTile: View {
             Text(title)
                 .font(.caption)
                 .foregroundColor(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
         .background(Color.secondary.opacity(0.12))
         .cornerRadius(14)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title): \(count)")
     }
 }
 
@@ -1863,11 +1946,11 @@ struct SGCustomerRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(customer.displayName)
                     .font(.headline)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if !customer.tags.isEmpty {
                     Text(customer.tags.joined(separator: " · "))
                         .font(.caption2.weight(.semibold))
@@ -1923,7 +2006,7 @@ struct SGAccountRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.displayName)
                         .font(.headline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Text(stateText)
                         .font(.caption)
                         .foregroundColor(stateColor)
@@ -1970,6 +2053,7 @@ struct SGAccountRow: View {
 
 /// Avatar chữ cái đầu kèm chấm màu nền tảng, không đóng gói ảnh.
 struct SGInitialAvatar: View {
+    @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 46
     let name: String
     var platform: SGPlatform?
 
@@ -1977,7 +2061,7 @@ struct SGInitialAvatar: View {
         ZStack(alignment: .bottomTrailing) {
             Circle()
                 .fill(Color.secondary.opacity(0.25))
-                .frame(width: 46, height: 46)
+                .frame(width: size, height: size)
                 .overlay(
                     Text(initials)
                         .font(.headline)
@@ -1986,7 +2070,7 @@ struct SGInitialAvatar: View {
             if let platform {
                 Circle()
                     .fill(platformColor(platform))
-                    .frame(width: 14, height: 14)
+                    .frame(width: size * 0.3, height: size * 0.3)
                     .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 2))
             }
         }

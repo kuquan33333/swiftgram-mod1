@@ -43,10 +43,14 @@ public struct SGZaloConnectionSummary: Identifiable, Equatable, Sendable {
 }
 
 public struct SGZaloQRView: View {
+    @Environment(\.dismiss) private var dismiss
     @State private var summary: SGZaloConnectionSummary
     @State private var errorMessage: String?
     @State private var isWorking = false
     @State private var secondsLeft: Int
+    /// Poll sau khi lấy mã mới chạy ngoài `.task` nên phải tự huỷ khi đóng sheet,
+    /// nếu không nó vẫn gọi onPoll sau khi màn hình đã biến mất.
+    @State private var restartTask: Task<Void, Never>?
     public var onPoll: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
     public var onRestart: ((SGAccountKey) async -> (SGZaloConnectionSummary?, String?))?
 
@@ -95,7 +99,15 @@ public struct SGZaloQRView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Đăng nhập Zalo")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // Sheet này trước đây chỉ đóng được bằng vuốt xuống: VoiceOver và
+            // trạng thái đã đăng nhập/hết hạn cần nút đóng rõ ràng.
+            ToolbarItem(placement: .cancellationAction) {
+                Button(summary.isTerminal ? "Đóng" : "Huỷ") { dismiss() }
+            }
+        }
         .task { await pollLoop() }
+        .onDisappear { restartTask?.cancel() }
     }
 
     @ViewBuilder private var qrImage: some View {
@@ -113,14 +125,20 @@ public struct SGZaloQRView: View {
             Image(systemName: "qrcode")
                 .font(.system(size: 96)).foregroundColor(.secondary)
                 .frame(maxWidth: 240).aspectRatio(1, contentMode: .fit)
+                .accessibilityLabel("Chưa có mã QR")
         }
         #else
         Image(systemName: "qrcode").font(.system(size: 96)).foregroundColor(.secondary)
             .frame(maxWidth: 240).aspectRatio(1, contentMode: .fit)
+            .accessibilityLabel("Chưa có mã QR")
         #endif
     }
 
     private func pollLoop() async {
+        // Giữ trạng thái chờ suốt vòng poll thay vì tắt/bật mỗi lượt khiến
+        // ProgressView nhấp nháy mỗi 1,5 giây.
+        isWorking = true
+        defer { isWorking = false }
         while !summary.isTerminal && !Task.isCancelled {
             if let expiresAt = summary.qrExpiresAt {
                 secondsLeft = max(0, Int(expiresAt.timeIntervalSinceNow))
@@ -133,14 +151,19 @@ public struct SGZaloQRView: View {
                 errorMessage = "Chưa nối đăng nhập Zalo nên chưa kiểm tra được mã QR."
                 return
             }
-            isWorking = true
             let (next, error) = await onPoll(summary.accountKey)
-            isWorking = false
-            if let next { summary = next }
+            if Task.isCancelled { return }
+            if let next {
+                summary = next
+                secondsLeft = max(0, Int((next.qrExpiresAt ?? Date()).timeIntervalSinceNow))
+            }
             if let error {
                 // Lỗi mạng tạm thời không giết luồng QR: hiện lỗi và poll tiếp
                 // tới khi hết hạn/terminal.
                 errorMessage = error
+            } else if next == nil {
+                // Adapter trả (nil, nil) không được thành im lặng vô hạn.
+                errorMessage = "Chưa nhận được trạng thái mã QR từ Zalo. Đang thử lại…"
             } else {
                 errorMessage = nil
             }
@@ -150,21 +173,29 @@ public struct SGZaloQRView: View {
     }
 
     private func restart() {
+        guard !isWorking else { return }
         guard let onRestart else {
             errorMessage = "Chưa nối đăng nhập Zalo nên chưa lấy được mã mới."
             return
         }
         isWorking = true
         errorMessage = nil
-        Task {
-            let (next, error) = await onRestart(summary.accountKey)
-            isWorking = false
+        let accountKey = summary.accountKey
+        restartTask?.cancel()
+        restartTask = Task {
+            let (next, error) = await onRestart(accountKey)
+            if Task.isCancelled { return }
             if let next {
                 summary = next
                 secondsLeft = max(0, Int((next.qrExpiresAt ?? Date()).timeIntervalSinceNow))
+                // Gán lỗi của lượt lấy mã TRƯỚC khi poll: gán sau pollLoop sẽ
+                // xoá mất lỗi poll vừa hiện (error ở đây thường là nil).
+                errorMessage = error
                 await pollLoop()
+            } else {
+                isWorking = false
+                errorMessage = error ?? "Chưa lấy được mã QR mới. Thử lại sau ít giây."
             }
-            errorMessage = error
         }
     }
 }

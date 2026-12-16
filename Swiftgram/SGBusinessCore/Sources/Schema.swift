@@ -242,7 +242,18 @@ public final class SGInMemoryBusinessStore: SGBusinessStore, @unchecked Sendable
             }
     }
 
-    public func upsertCustomer(_ customer: SGCustomer) { lock.lock(); defer { lock.unlock() }; customers[customer.id] = customer }
+    public func upsertCustomer(_ customer: SGCustomer) {
+        lock.lock(); defer { lock.unlock() }
+        // Một identity chỉ thuộc một khách: gán sang khách mới thì gỡ khỏi
+        // hồ sơ cũ, tránh hai hồ sơ cùng nhận campaign/consent của nhau.
+        let claimed = Set(customer.identities)
+        if !claimed.isEmpty {
+            for id in Array(customers.keys) where id != customer.id {
+                customers[id]?.identities.removeAll { claimed.contains($0) }
+            }
+        }
+        customers[customer.id] = customer
+    }
     public func customer(id: UUID) -> SGCustomer? { lock.lock(); defer { lock.unlock() }; return customers[id] }
     public func allCustomers() -> [SGCustomer] {
         lock.lock(); defer { lock.unlock() }

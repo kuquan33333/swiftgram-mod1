@@ -439,3 +439,106 @@ extension BusinessStorageTests {
         store.close()
     }
 }
+
+extension BusinessStorageTests {
+    /// Worker cũ không ghi đè unknown thành queued; job mới trùng khoá
+    /// idempotency với job khác không xoá/thay job cũ.
+    func testJobUpdateGuardAndIdempotencyKeyConflict() throws {
+        let store = try makeStore()
+        let key = SGAccountKey(platform: .zalo, localAccountID: "nick-guard")
+        let now = Date()
+        var job = SGJob(idempotencyKey: "guard-1", account: key, state: .queued,
+                        createdAt: now,
+                        payload: SGJobPayload(channel: .zaloText, recipientID: "u1", text: "hi"))
+        XCTAssertTrue(store.enqueueJob(job))
+        let claimed = store.claimNextJob(account: key, owner: "w1", now: now, leaseDuration: 60)!
+        _ = store.recoverExpiredJobLeases(now: now.addingTimeInterval(61))
+        XCTAssertEqual(store.job(id: job.id)?.state, .unknown)
+        var stale = claimed
+        sgApplyTransientFailure(&stale, error: "not-connected", now: now.addingTimeInterval(62))
+        store.updateJob(stale)
+        XCTAssertEqual(store.job(id: job.id)?.state, .unknown)
+
+        let impostor = SGJob(idempotencyKey: "guard-1", account: key, state: .queued,
+                             createdAt: now,
+                             payload: SGJobPayload(channel: .zaloText, recipientID: "u2", text: "again"))
+        store.upsertJob(impostor)
+        XCTAssertEqual(store.jobs(account: key).count, 1)
+        XCTAssertEqual(store.job(idempotencyKey: "guard-1")?.id, job.id)
+        job = claimed
+        _ = job.transition(to: .succeeded)
+        job.updatedAt = now.addingTimeInterval(63)
+        store.updateJob(job)
+        XCTAssertEqual(store.job(id: job.id)?.state, .succeeded)
+        store.close()
+    }
+
+    /// Job payload hỏng đứng đầu hàng không chặn claim job phía sau.
+    func testCorruptJobDoesNotBlockClaim() throws {
+        let key = SGAccountKey(platform: .zalo, localAccountID: "nick-corrupt")
+        let now = Date()
+        let corrupt = SGJob(idempotencyKey: "bad-1", account: key,
+                            priority: .customerWaiting, state: .queued, createdAt: now,
+                            payload: SGJobPayload(channel: .zaloText, recipientID: "u1", text: "hi"))
+        let good = SGJob(idempotencyKey: "good-1", account: key,
+                         priority: .campaign, state: .queued, createdAt: now,
+                         payload: SGJobPayload(channel: .zaloText, recipientID: "u2", text: "hi"))
+        do {
+            let store = try makeStore()
+            XCTAssertTrue(store.enqueueJob(corrupt))
+            XCTAssertTrue(store.enqueueJob(good))
+            store.close()
+        }
+        SGBusinessSQLiteStore.simulateCorruptJobPayloadForTesting(path: path, jobID: corrupt.id)
+        let reopened = try makeStore()
+        let claimed = reopened.claimNextJob(account: key, owner: "w1", now: now, leaseDuration: 60)
+        XCTAssertEqual(claimed?.id, good.id)
+        reopened.close()
+    }
+
+    /// DB v1 không payload: khách/hội thoại/job dựng lại từ cột rời.
+    func testLegacyPayloadBackfill() throws {
+        let key = SGAccountKey(platform: .zalo, localAccountID: "nick-legacy")
+        let customer = SGCustomer(displayName: "Lan", phone: "0901", score: 42,
+                                  identities: [SGCustomerIdentity(
+                                    platform: .zalo, remoteUserID: "u1", account: key)],
+                                  optedOut: true)
+        let conversation = SGConversationSummary(
+            key: SGConversationKey(account: key, remoteConversationID: "u1"),
+            title: "Lan", lastMessageAt: Date(timeIntervalSince1970: 1_700_000_000),
+            unreadCount: 3, customerID: customer.id, needsReply: true)
+        let job = SGJob(idempotencyKey: "legacy-1", account: key,
+                        conversation: conversation.key, state: .queued,
+                        createdAt: Date(timeIntervalSince1970: 1_700_000_000))
+        do {
+            let store = try makeStore()
+            store.upsertAccount(SGBusinessAccount(key: key, displayName: "Shop"))
+            store.upsertCustomer(customer)
+            store.upsertConversation(conversation)
+            XCTAssertTrue(store.enqueueJob(job))
+            store.close()
+        }
+        SGBusinessSQLiteStore.simulateLegacySchemaForTesting(path: path, version: 1)
+        let migrated = try makeStore()
+        XCTAssertEqual(migrated.customer(id: customer.id)?.displayName, "Lan")
+        XCTAssertEqual(migrated.customer(id: customer.id)?.optedOut, true)
+        XCTAssertEqual(migrated.customer(id: customer.id)?.identities.count, 1)
+        XCTAssertEqual(migrated.conversations(platform: .zalo).first?.unreadCount, 3)
+        XCTAssertEqual(migrated.job(idempotencyKey: "legacy-1")?.state, .queued)
+        migrated.close()
+    }
+
+    /// Identity chuyển sang khách mới thì hồ sơ cũ không còn claim nữa.
+    func testIdentityOwnershipMovesCleanly() throws {
+        let store = try makeStore()
+        let key = SGAccountKey(platform: .zalo, localAccountID: "nick-id")
+        let identity = SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: key)
+        let first = SGCustomer(displayName: "Một", identities: [identity])
+        let second = SGCustomer(displayName: "Hai", identities: [identity])
+        store.upsertCustomer(first)
+        store.upsertCustomer(second)
+        XCTAssertTrue(store.customer(id: first.id)?.identities.isEmpty ?? false)
+        XCTAssertEqual(store.customer(id: second.id)?.identities, [identity])
+        store.close()
+    }
+}

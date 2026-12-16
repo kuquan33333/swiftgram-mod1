@@ -49,7 +49,23 @@ public enum SGFacebookGraphRequestBuilder {
         pageAccessToken: String,
         timeout: TimeInterval
     ) throws -> URLRequest {
-        guard !pageAccessToken.isEmpty else { throw SGFBTransportError.tokenExpired }
+        guard !pageAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGFBTransportError.tokenExpired
+        }
+        // pageID/graphVersion/recipient đi thẳng vào path: chặn ký tự
+        // lạ ("/", "..", "?") để không lệch endpoint Graph.
+        let versionOK = graphVersion.range(
+            of: #"^v[0-9]+(\.[0-9]+)?$"#, options: .regularExpression) != nil
+        let pageOK = !pageID.isEmpty && pageID.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-"
+        }
+        let recipientOK = recipient.values.allSatisfy {
+            !$0.isEmpty && !$0.contains(where: { $0.isWhitespace })
+        }
+        guard versionOK, pageOK, recipientOK,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGFBTransportError.rejected("invalid-graph-request")
+        }
         guard let url = URL(string: "https://graph.facebook.com/\(graphVersion)/\(pageID)/messages") else {
             throw SGFBTransportError.rejected("invalid-graph-url")
         }
@@ -74,14 +90,18 @@ public enum SGFacebookGraphRequestBuilder {
     /// hàng đợi retry có backoff.
     public static func parseResponse(data: Data, statusCode: Int) throws -> String {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        if (200..<300).contains(statusCode) {
+        // Graph có thể trả 2xx kèm object error: phải đọc error trước,
+        // nếu không token hết hạn (190) bị coi là ambiguous và các lần
+        // gửi sau vẫn đốt vào token chết thay vì dừng chờ kết nối lại.
+        if (200..<300).contains(statusCode), json?["error"] == nil {
             if let messageID = json?["message_id"] as? String, !messageID.isEmpty {
                 return messageID
             }
             throw SGFBTransportError.ambiguous("missing-message-id")
         }
         if let error = json?["error"] as? [String: Any] {
-            let code = error["code"] as? Int ?? 0
+            let code = (error["code"] as? NSNumber)?.intValue
+                ?? Int(error["code"] as? String ?? "") ?? 0
             let message = String((error["message"] as? String ?? "graph-error").prefix(300))
             if code == 190 || statusCode == 401 {
                 throw SGFBTransportError.tokenExpired
@@ -94,6 +114,9 @@ public enum SGFacebookGraphRequestBuilder {
                 throw SGFBTransportError.ambiguous(message)
             }
             throw SGFBTransportError.rejected(message)
+        }
+        if statusCode == 401 {
+            throw SGFBTransportError.tokenExpired
         }
         if statusCode == 429 {
             throw SGFBTransportError.transient("http-429")

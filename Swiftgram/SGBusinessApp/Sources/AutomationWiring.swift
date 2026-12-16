@@ -83,12 +83,14 @@ extension SGBusinessApp {
         // Trần automation riêng cho Fanpage (client lo cửa sổ 24h/token/
         // private-reply-once lúc gửi). Chiếm suất nguyên tử trong SQLite
         // trước khi xếp; job trùng idempotency không tốn suất mới.
+        var acquiredSlot = false
         if sqliteStore.job(idempotencyKey: request.idempotencyKey) == nil {
             guard sqliteStore.acquireRateLimitSlot(
                 scope: "facebook-automation", account: request.account,
                 perMinute: coordinator.rateLimiter.perMinute,
                 perDay: coordinator.rateLimiter.perDay,
                 now: request.now) else { return nil }
+            acquiredSlot = true
         }
         let job: SGJob?
         switch request.route {
@@ -106,7 +108,15 @@ extension SGBusinessApp {
         case .zalo, .unsupported:
             job = nil
         }
-        guard let job else { return nil }
+        guard let job else {
+            // Xếp thất bại: nhả suất đã chiếm, không đốt trần oan.
+            if acquiredSlot {
+                sqliteStore.releaseRateLimitSlot(
+                    scope: "facebook-automation", account: request.account,
+                    at: request.now)
+            }
+            return nil
+        }
         drainFacebookJobs(page: page)
         return job
     }

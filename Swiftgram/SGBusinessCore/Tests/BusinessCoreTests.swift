@@ -257,3 +257,72 @@ final class BusinessCoreTests: XCTestCase {
         XCTAssertTrue(attempt.state.isTerminal)
     }
 }
+
+extension BusinessCoreTests {
+    func testDedupeRestoreWithDuplicateKeys() {
+        var registry = SGDedupeRegistry(capacity: 3)
+        registry.restore(SGDedupeSnapshot(keys: ["a", "b", "a", "c"]))
+        XCTAssertTrue(registry.contains("a"))
+        XCTAssertFalse(registry.register("a"))
+        XCTAssertTrue(registry.register("d"))
+        // "b" cũ nhất bị evict, "a" vẫn còn.
+        XCTAssertFalse(registry.contains("b"))
+        XCTAssertTrue(registry.contains("a"))
+    }
+
+    func testRateLimiterFutureEventsDoNotBlockPresent() {
+        var limiter = SGRateLimiter(perMinute: 1, perDay: 100)
+        let now = Date()
+        limiter.record(account: zaloAccount, now: now.addingTimeInterval(3600))
+        XCTAssertTrue(limiter.canSend(account: zaloAccount, now: now))
+        limiter.record(account: zaloAccount, now: now)
+        XCTAssertFalse(limiter.canSend(account: zaloAccount, now: now))
+        limiter.release(account: zaloAccount, at: now)
+        XCTAssertTrue(limiter.canSend(account: zaloAccount, now: now))
+        XCTAssertEqual(limiter.sentToday(account: zaloAccount, now: now), 0)
+    }
+
+    func testIdentityNormalizationAndTransientFailureGuard() throws {
+        let identity = SGCustomerIdentity(
+            platform: .telegram, remoteUserID: "  u1  ", account: zaloAccount)
+        XCTAssertEqual(identity.platform, .zalo)
+        XCTAssertEqual(identity.remoteUserID, "u1")
+
+        let policy = try JSONDecoder().decode(
+            SGJobRetryPolicy.self,
+            from: Data(#"{"maxAttempts":0,"baseDelay":-5,"maxDelay":-1}"#.utf8))
+        XCTAssertEqual(policy.maxAttempts, 1)
+        XCTAssertEqual(policy.delay(afterAttempt: 1), 0)
+
+        var job = SGJob(
+            idempotencyKey: "k", account: zaloAccount, state: .queued,
+            createdAt: Date(timeIntervalSince1970: 1000))
+        let notBefore = job.notBefore
+        sgApplyTransientFailure(&job, error: "x", now: Date())
+        XCTAssertEqual(job.state, .queued)
+        XCTAssertEqual(job.notBefore, notBefore)
+    }
+
+    /// Bản sao cũ của worker không ghi đè unknown thành queued.
+    func testInMemoryJobUpdateGuard() {
+        let store = SGInMemoryJobStore()
+        let now = Date()
+        var job = SGJob(
+            idempotencyKey: "k1", account: zaloAccount, state: .queued, createdAt: now)
+        XCTAssertTrue(store.enqueueJob(job))
+        let claimed = store.claimNextJob(
+            account: zaloAccount, owner: "w1", now: now, leaseDuration: 60)!
+        _ = store.recoverExpiredJobLeases(now: now.addingTimeInterval(61))
+        XCTAssertEqual(store.job(id: job.id)?.state, .unknown)
+        var stale = claimed
+        sgApplyTransientFailure(&stale, error: "not-connected", now: now.addingTimeInterval(62))
+        XCTAssertEqual(stale.state, .queued)
+        store.updateJob(stale)
+        XCTAssertEqual(store.job(id: job.id)?.state, .unknown)
+        job = claimed
+        _ = job.transition(to: .succeeded)
+        job.updatedAt = now.addingTimeInterval(63)
+        store.updateJob(job)
+        XCTAssertEqual(store.job(id: job.id)?.state, .succeeded)
+    }
+}

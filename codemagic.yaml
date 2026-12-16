@@ -213,7 +213,19 @@ workflows:
         script: |
           set -euo pipefail
           cd /Users/Shared/telegram-ios
+          python3 scripts/inject-alternate-icons.py build/artifacts/Swiftgram.ipa
           python3 scripts/slim-ipa.py build/artifacts/Swiftgram.ipa
+          python3 - <<'PYEOF'
+          import zipfile, sys
+          names = zipfile.ZipFile('build/artifacts/Swiftgram-slim.ipa').namelist()
+          # Gửi file cần Share extension + thông báo cần NotificationService:
+          # slim thiếu một trong hai là lỗi đóng gói, dừng rõ thay vì giao IPA hỏng.
+          for need in ('Share.appex/', 'NotificationService.appex/'):
+              if not any(need in n for n in names):
+                  print('LỖI đóng gói: IPA slim thiếu', need, '— kiểm tra scripts/slim-ipa.py')
+                  sys.exit(1)
+          print('Kiểm tra extension gửi file/thông báo trong IPA slim OK')
+          PYEOF
           ls -lh build/artifacts/
     artifacts:
       - /Users/Shared/telegram-ios/build/artifacts/Swiftgram-slim.ipa

@@ -182,3 +182,21 @@ final class SafetyStateTests: XCTestCase {
             idempotencyKey: "r2", priority: .automation, now: now))
     }
 }
+
+extension SafetyStateTests {
+    /// Suất hẹn tương lai không chặn gửi ngay; nhả suất giải phóng trần.
+    func testFutureSlotDoesNotBlockPresentAndReleaseFreesSlot() {
+        let safety = SGInMemorySafetyStateStore()
+        let now = Date()
+        XCTAssertTrue(safety.acquireRateLimitSlot(
+            scope: "test", account: account, perMinute: 1, perDay: 100,
+            now: now.addingTimeInterval(3600)))
+        XCTAssertTrue(safety.acquireRateLimitSlot(
+            scope: "test", account: account, perMinute: 1, perDay: 100, now: now))
+        XCTAssertFalse(safety.acquireRateLimitSlot(
+            scope: "test", account: account, perMinute: 1, perDay: 100, now: now))
+        safety.releaseRateLimitSlot(scope: "test", account: account, at: now)
+        XCTAssertTrue(safety.acquireRateLimitSlot(
+            scope: "test", account: account, perMinute: 1, perDay: 100, now: now))
+    }
+}

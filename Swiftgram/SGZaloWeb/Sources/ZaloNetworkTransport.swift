@@ -188,6 +188,27 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
 
     public func requestQR() async throws -> (payload: String, expiresAt: Date) {
         try assertProxyGate()
+        // Xin QR mới thất bại không được phá phiên cũ: chụp jar/trạng
+        // thái QR hiện tại, lỗi thì khôi phục cả RAM lẫn Keychain
+        // (perform() đã persist cookie dở dang trong lúc thử).
+        let savedRecords = cookieJar.allRecords
+        let savedQR: (String?, String?, Date?, Bool) = withLock {
+            (qrVersion, qrCode, qrExpiresAt, qrScanned)
+        }
+        do {
+            return try await requestQRInternal()
+        } catch {
+            cookieJar.replaceAll(savedRecords)
+            withLock {
+                qrVersion = savedQR.0; qrCode = savedQR.1
+                qrExpiresAt = savedQR.2; qrScanned = savedQR.3
+            }
+            persistCookies()
+            throw error
+        }
+    }
+
+    private func requestQRInternal() async throws -> (payload: String, expiresAt: Date) {
         // Phiên QR mới: jar sạch như loginQR.js (ctx.cookie = new CookieJar()).
         cookieJar.clear()
         withLock { qrScanned = false; qrCode = nil }
@@ -243,8 +264,12 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
                 url: SGZaloWebEndpoint.qrWaitingScan,
                 form: SGZaloWebEndpoint.qrForm(step: "waiting-scan", version: version, code: code),
                 referer: referer, timeout: 65)))
-            if Self.intValue(result["error_code"]) == 8 { return .waiting }
-            guard let data = result["data"] as? [String: Any] else {
+            let scanError = Self.intValue(result["error_code"]) ?? 0
+            if scanError == 8 { return .waiting }
+            guard scanError == 0 else {
+                return .failed(reason: "waiting-scan-\(scanError)")
+            }
+            guard let data = result["data"] as? [String: Any], !data.isEmpty else {
                 throw SGZaloTransportError.ambiguous("waiting-scan-no-data")
             }
             withLock {
@@ -317,13 +342,19 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         remoteAccountID = uid
         secretKey = enk
         session.secretKeyRef = secretKeyRef
+        // Phiên mới không có map/ws thì xoá của phiên/nick cũ, không
+        // gửi tin qua endpoint của tài khoản trước.
         if let map = loginInfo["zpw_service_map_v3"] as? [String: Any] {
             session.serviceMap = map.mapValues { value in
                 (value as? [Any])?.compactMap { Self.stringValue($0) } ?? []
             }
+        } else {
+            session.serviceMap = [:]
         }
         if let ws = loginInfo["zpw_ws"] as? [Any] {
             session.webSocketURLs = ws.compactMap { Self.stringValue($0) }
+        } else {
+            session.webSocketURLs = []
         }
         let settings = (serverInfo["setttings"] as? [String: Any])
             ?? (serverInfo["settings"] as? [String: Any]) ?? [:]
@@ -463,15 +494,34 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
     static func scriptURLs(fromHTML html: String) -> [URL] {
         var urls: [URL] = []
         var search = html[...]
-        while let srcRange = search.range(of: "src=\"") ?? search.range(of: "src='") {
-            let quote = html[srcRange.upperBound...].first == "'" ? "'" : "\""
+        while true {
+            let doubleRange = search.range(of: "src=\"")
+            let singleRange = search.range(of: "src='")
+            let srcRange: Range<String.Index>?
+            let quote: Character
+            switch (doubleRange, singleRange) {
+            case let (d?, s?) where s.lowerBound < d.lowerBound:
+                srcRange = s; quote = "'"
+            case let (d?, _):
+                srcRange = d; quote = "\""
+            case let (nil, s?):
+                srcRange = s; quote = "'"
+            case (nil, nil):
+                srcRange = nil; quote = "\""
+            }
+            guard let srcRange else { break }
             let rest = search[srcRange.upperBound...]
-            guard let end = rest.firstIndex(of: Character(quote)) else { break }
+            guard let end = rest.firstIndex(of: quote) else { break }
             let raw = String(rest[..<end])
             search = rest[end...]
+            // Chỉ script https trên host static của Zalo: prefix
+            // "zalo-chat-static." từng nhận cả zalo-chat-static.evil.com.
             guard raw.hasSuffix(".js"),
                   let url = URL(string: raw, relativeTo: URL(string: "https://chat.zalo.me/")),
-                  url.host?.hasPrefix("zalo-chat-static.") == true else { continue }
+                  url.scheme == "https",
+                  let host = url.host?.lowercased(),
+                  host == "zalo-chat-static.zdn.vn" || host.hasSuffix(".zdn.vn")
+            else { continue }
             urls.append(url)
         }
         return urls.sorted {
@@ -501,6 +551,10 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
     // MARK: - Bước 4: gửi text
 
     public func sendText(conversationID: String, isGroup: Bool, text: String) async throws -> String {
+        guard !conversationID.isEmpty,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SGZaloTransportError.rejected("empty-send")
+        }
         try assertProxyGate()
         let (key, url): (String?, URL?) = {
             lock.lock(); defer { lock.unlock() }
@@ -531,9 +585,16 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
         do {
             response = try await perform(request)
         } catch let error as SGZaloTransportError {
-            // Mạng lỗi giữa chừng khi gửi: không rõ đã tới server chưa.
-            if case .ambiguous = error { throw error }
-            throw SGZaloTransportError.ambiguous("send-network")
+            // notConnected (proxy gate/client thiếu) chắc chắn CHƯA gửi:
+            // phải giữ nguyên để hàng đợi retry backoff và không tính
+            // circuit. Trước đây nó bị đổi thành ambiguous: job sang
+            // unknown vĩnh viễn + đếm lỗi circuit oan khi proxy rớt.
+            switch error {
+            case .notConnected, .sessionExpired, .rejected:
+                throw error
+            case .ambiguous:
+                throw error
+            }
         }
         guard (200..<300).contains(response.statusCode) else {
             throw SGZaloTransportError.ambiguous("send-http-\(response.statusCode)")
@@ -562,8 +623,14 @@ public final class SGZaloWebTransport: SGZaloTransport, @unchecked Sendable {
                 "zalo-\(errorCode):\(Self.stringValue(inner["error_message"]) ?? "")")
         }
         let data = (inner["data"] as? [String: Any]) ?? inner
-        return Self.stringValue(data["msgId"]) ?? Self.stringValue(data["id"])
-            ?? Self.stringValue(data["messageId"]) ?? String(clientID)
+        // Không có msgId thì không chứng minh được đã gửi: ambiguous,
+        // không tự chế id từ clientId rồi báo succeeded.
+        guard let msgID = Self.stringValue(data["msgId"])
+            ?? Self.stringValue(data["id"])
+            ?? Self.stringValue(data["messageId"]), !msgID.isEmpty else {
+            throw SGZaloTransportError.ambiguous("send-no-msg-id")
+        }
+        return msgID
     }
 
     // MARK: - Listener

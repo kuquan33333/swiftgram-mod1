@@ -189,7 +189,7 @@ final class ZaloWebClientTests: XCTestCase {
         XCTAssertNil(restarted.normalize(raw)) // dedupe còn nhớ
         XCTAssertEqual(restarted.consecutiveSendFailures, 3)
         XCTAssertTrue(restarted.isCircuitOpen(now: now.addingTimeInterval(90)))
-        XCTAssertEqual(restarted.rateLimiter.sentToday(account: accountKey, now: now), 3)
+        XCTAssertEqual(restarted.rateLimiter.sentToday(account: accountKey, now: now.addingTimeInterval(60)), 3)
         XCTAssertNotNil(restarted.nextAllowedSendAt)
         // Circuit còn mở sau restart: không gửi được dù hàng đợi có tin.
         _ = restarted.enqueueSend(

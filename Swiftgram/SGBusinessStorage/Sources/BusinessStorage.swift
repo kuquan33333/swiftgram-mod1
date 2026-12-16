@@ -131,6 +131,7 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 }
             }
             try ensurePayloadColumnsLocked()
+            try backfillLegacyPayloadsLocked()
             // DB tạo bởi bản dev đã ghi user_version=2 nhưng thiếu bảng,
             // hoặc DB v1 nâng cấp dở: đảm bảo bảng an toàn luôn tồn tại.
             try executeLocked("""
@@ -405,6 +406,31 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                      .int(Int64(customer.score)), .int(customer.optedOut ? 1 : 0),
                      .doubleOrNull(customer.nextFollowUpAt?.timeIntervalSince1970),
                      .text(try encode(customer))])
+                // Một identity chỉ thuộc một khách: nếu identity đang gắn
+                // khách khác, gỡ khỏi payload khách cũ trước khi chuyển,
+                // tránh hai hồ sơ cùng claim một người nhận.
+                for identity in customer.identities {
+                    let owners = try rowsLocked(
+                        """
+                        SELECT customer_id FROM customer_identities
+                        WHERE platform=? AND remote_user_id=? AND local_account_id=?
+                          AND customer_id<>?
+                        """,
+                        [.text(identity.platform.rawValue), .text(identity.remoteUserID),
+                         .text(identity.account.localAccountID),
+                         .text(customer.id.uuidString)])
+                    for owner in owners {
+                        guard let ownerID = owner.first.flatMap({ $0 }) else { continue }
+                        let payloads = try payloadsLocked(
+                            "SELECT payload FROM customers WHERE id=?", [.text(ownerID)])
+                        if var other = payloads.first.flatMap({ decode(SGCustomer.self, $0) }) {
+                            other.identities.removeAll { $0 == identity }
+                            try runLocked(
+                                "UPDATE customers SET payload=? WHERE id=?",
+                                [.text(try encode(other)), .text(ownerID)])
+                        }
+                    }
+                }
                 // Đồng bộ bảng định danh để tra khách theo nền tảng/nick.
                 try runLocked("DELETE FROM customer_identities WHERE customer_id=?",
                               [.text(customer.id.uuidString)])
@@ -449,8 +475,12 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                     "SELECT payload FROM conversations WHERE customer_id=?", [.text(customerID)])
                 for row in conversationRows {
                     guard let summary = decode(SGConversationSummary.self, row) else { continue }
+                    // Khoá takeover là khoá chính xác: xoá theo tiền tố sẽ
+                    // xoá lan hội thoại có ID bắt đầu giống nhau (u1 -> u12).
+                    try runLocked(
+                        "DELETE FROM safety_state WHERE key=?",
+                        [.text("takeover.\(summary.key.description)")])
                     for prefix in [
-                        "takeover.\(summary.key.description)",
                         "dedupe.coordinator.\(summary.key.description)/",
                         "dedupe.zalo.\(summary.key.description)/",
                     ] {
@@ -495,24 +525,42 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
 
     // MARK: - Jobs bền vững (hàng đợi gửi)
 
-    /// Lưu/cập nhật job. Trùng `id` hoặc `idempotency_key` thì bản mới thắng
-    /// (INSERT OR REPLACE), nên xếp hàng lại cùng khoá không tạo job trùng.
+    /// Lưu/cập nhật job có kiểm tra an toàn:
+    /// - job mới trùng `idempotency_key` với job khác bị bỏ qua (không
+    ///   INSERT OR REPLACE xoá job cũ rồi xếp lại gửi trùng);
+    /// - cập nhật phải là chuyển trạng thái hợp lệ từ trạng thái đã lưu
+    ///   (bản sao cũ của worker không ghi đè unknown/terminal thành
+    ///   queued để gửi lại), khoá idempotency không đổi được;
+    /// - cập nhật cùng trạng thái nhưng cũ hơn bản đã lưu bị bỏ qua.
     public func upsertJob(_ job: SGJob) {
         perform(()) {
-            try runLocked(
-                """
-                INSERT OR REPLACE INTO jobs (id, idempotency_key, platform, local_account_id,
-                    remote_conversation_id, priority, state, attempts, created_at, not_before,
-                    last_error, payload)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [.text(job.id.uuidString), .text(job.idempotencyKey),
-                 .text(job.account.platform.rawValue), .text(job.account.localAccountID),
-                 .textOrNull(job.conversation?.remoteConversationID),
-                 .int(Int64(job.priority.rawValue)), .text(job.state.rawValue),
-                 .int(Int64(job.attempts)), .double(job.createdAt.timeIntervalSince1970),
-                 .double(job.notBefore.timeIntervalSince1970), .textOrNull(job.lastError),
-                 .text(try encode(job))])
+            #if canImport(SQLite3)
+            try transactionLocked {
+                let existingRows = try payloadsLocked(
+                    "SELECT payload FROM jobs WHERE id=?", [.text(job.id.uuidString)])
+                if let existing = existingRows.first.flatMap({ decode(SGJob.self, $0) }) {
+                    guard existing.idempotencyKey == job.idempotencyKey else { return }
+                    if existing.state == job.state {
+                        guard job.updatedAt >= existing.updatedAt else { return }
+                    } else {
+                        guard existing.state.canTransition(to: job.state) else { return }
+                    }
+                    try insertJobLocked(job, replace: true)
+                    return
+                }
+                if !existingRows.isEmpty {
+                    // Hàng cũ payload hỏng/thiếu: không ghi đè mù quáng.
+                    return
+                }
+                let keyRows = try payloadsLocked(
+                    "SELECT payload FROM jobs WHERE idempotency_key=?",
+                    [.text(job.idempotencyKey)])
+                guard keyRows.isEmpty else { return }
+                try insertJobLocked(job, replace: false)
+            }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
         }
     }
 
@@ -603,20 +651,36 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                 // Recovery lười: lease hết hạn của nick này sang unknown
                 // trước khi claim, không để job kẹt running vĩnh viễn.
                 _ = try recoverExpiredLeasesLocked(account: account, now: now)
-                let rows = try payloadsLocked(
+                let rows = try rowsLocked(
                     """
-                    SELECT payload FROM jobs
+                    SELECT id, payload FROM jobs
                     WHERE platform=? AND local_account_id=? AND state=? AND not_before<=?
-                    ORDER BY priority DESC, created_at ASC LIMIT 1
+                    ORDER BY priority DESC, created_at ASC LIMIT 50
                     """,
                     [.text(account.platform.rawValue), .text(account.localAccountID),
                      .text(SGJobState.queued.rawValue),
                      .double(now.timeIntervalSince1970)])
-                guard var job = rows.first.flatMap({ decode(SGJob.self, $0) }),
-                      job.transition(to: .running) else { return nil }
+                var claimed: SGJob?
+                for row in rows {
+                    guard row.count == 2, let jobID = row[0] else { continue }
+                    guard var job = decode(SGJob.self, row[1]) else {
+                        // Job payload hỏng đứng đầu hàng không được chặn
+                        // mọi job sau: đánh dấu unknown ở cột trạng thái
+                        // (không tự gửi lại) rồi xét job kế tiếp.
+                        try runLocked(
+                            "UPDATE jobs SET state=?, last_error=? WHERE id=?",
+                            [.text(SGJobState.unknown.rawValue),
+                             .text("corrupt-payload"), .text(jobID)])
+                        continue
+                    }
+                    guard job.transition(to: .running) else { continue }
+                    claimed = job
+                    break
+                }
+                guard var job = claimed else { return nil }
                 job.attempts += 1
                 job.leaseOwner = owner
-                job.leaseExpiresAt = now.addingTimeInterval(leaseDuration)
+                job.leaseExpiresAt = now.addingTimeInterval(min(3600, max(10, leaseDuration)))
                 job.updatedAt = now
                 try insertJobLocked(job, replace: true)
                 return job
@@ -668,9 +732,19 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             binds += [.text(account.platform.rawValue), .text(account.localAccountID)]
         }
         var recovered: [SGJob] = []
-        for row in try payloadsLocked(sql, binds) {
-            guard var job = decode(SGJob.self, row),
-                  (job.leaseExpiresAt ?? .distantPast) <= now else { continue }
+        // Lấy cả id để job payload hỏng cũng rời trạng thái running.
+        let idSQL = sql.replacingOccurrences(
+            of: "SELECT payload FROM jobs", with: "SELECT id, payload FROM jobs")
+        for row in try rowsLocked(idSQL, binds) {
+            guard row.count == 2, let jobID = row[0] else { continue }
+            guard var job = decode(SGJob.self, row[1]) else {
+                try runLocked(
+                    "UPDATE jobs SET state=?, last_error=? WHERE id=?",
+                    [.text(SGJobState.unknown.rawValue),
+                     .text("corrupt-payload"), .text(jobID)])
+                continue
+            }
+            guard (job.leaseExpiresAt ?? .distantPast) <= now else { continue }
             _ = job.transition(to: .unknown)
             job.lastError = "lease-expired"
             job.updatedAt = now
@@ -697,7 +771,31 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
         var handle: OpaquePointer?
         guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { return }
         sqlite3_exec(handle, "DROP TABLE IF EXISTS safety_state", nil, nil, nil)
+        // Hình dạng v1 gốc chưa có cột payload: null hoá để chứng minh
+        // backfill từ cột rời khôi phục được dữ liệu.
+        for table in ["accounts", "conversations", "customers", "jobs"] {
+            sqlite3_exec(handle, "UPDATE \(table) SET payload=NULL", nil, nil, nil)
+        }
         sqlite3_exec(handle, "PRAGMA user_version=\(version)", nil, nil, nil)
+        sqlite3_close(handle)
+        #endif
+    }
+
+    /// Chỉ cho test (@testable): làm hỏng payload một job để chứng minh
+    /// claim/recovery không bị job hỏng chặn đầu hàng.
+    static func simulateCorruptJobPayloadForTesting(path: String, jobID: UUID) {
+        #if canImport(SQLite3)
+        var handle: OpaquePointer?
+        guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { return }
+        var statement: OpaquePointer?
+        if sqlite3_prepare_v2(
+            handle, "UPDATE jobs SET payload='{corrupt' WHERE id=?", -1,
+            &statement, nil) == SQLITE_OK, let statement {
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(statement, 1, jobID.uuidString, -1, transient)
+            sqlite3_step(statement)
+            sqlite3_finalize(statement)
+        }
         sqlite3_close(handle)
         #endif
     }
@@ -868,20 +966,26 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             return try transactionLockedResult {
                 let epoch = now.timeIntervalSince1970
                 let prefix = Self.escapedLikePrefix(namespace + ".") + "%"
+                // `now` có thể là giờ hẹn tương lai (campaign giãn cách):
+                // chỉ dọn sự kiện hết hạn theo giờ thật, không xoá sự kiện
+                // vẫn còn tính cho gửi ngay hôm nay.
+                let pruneEpoch = min(epoch, Date().timeIntervalSince1970)
                 try runLocked(
                     """
                     DELETE FROM safety_state
                     WHERE key LIKE ? ESCAPE '\\'
                         AND expires_at IS NOT NULL AND expires_at<=?
                     """,
-                    [.text(prefix), .double(epoch)])
+                    [.text(prefix), .double(pruneEpoch)])
                 func count(since cutoff: Double) throws -> Int {
+                    // Chỉ đếm (cutoff, epoch]: suất hẹn tương lai chưa tính
+                    // cho lần chiếm hiện tại, tới giờ hẹn mới tính.
                     let rows = try payloadsLocked(
                         """
                         SELECT COUNT(*) FROM safety_state
-                        WHERE key LIKE ? ESCAPE '\\' AND created_at>?
+                        WHERE key LIKE ? ESCAPE '\\' AND created_at>? AND created_at<=?
                         """,
-                        [.text(prefix), .double(cutoff)])
+                        [.text(prefix), .double(cutoff), .double(epoch)])
                     return rows.first.flatMap { $0 }.flatMap { Int($0) } ?? 0
                 }
                 guard try count(since: epoch - 60) < perMinute,
@@ -898,6 +1002,26 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
                      .double(epoch + 24 * 60 * 60)])
                 return true
             }
+            #else
+            throw SGBusinessStorageError.sqliteUnavailable
+            #endif
+        }
+    }
+
+    /// Nhả một suất đã chiếm tại đúng `date` trong namespace.
+    public func releaseSafetyRateLimitSlot(namespace: String, at date: Date) {
+        perform(()) {
+            #if canImport(SQLite3)
+            try runLocked(
+                """
+                DELETE FROM safety_state
+                WHERE rowid = (
+                    SELECT rowid FROM safety_state
+                    WHERE key LIKE ? ESCAPE '\\' AND created_at=?
+                    LIMIT 1)
+                """,
+                [.text(Self.escapedLikePrefix(namespace + ".") + "%"),
+                 .double(date.timeIntervalSince1970)])
             #else
             throw SGBusinessStorageError.sqliteUnavailable
             #endif
@@ -1127,6 +1251,136 @@ public final class SGBusinessSQLiteStore: SGBusinessStore, SGSafetyStateStore, S
             if !columns.contains("payload") {
                 try executeLocked("ALTER TABLE \(table) ADD COLUMN payload TEXT")
             }
+        }
+    }
+
+    /// DB schema v1 gốc chỉ có cột rời, chưa có cột payload: dựng lại
+    /// payload JSON từ cột cho hàng payload NULL, nếu không mọi lần đọc
+    /// (decode payload) đều bỏ qua và dữ liệu cũ coi như mất.
+    private func backfillLegacyPayloadsLocked() throws {
+        func double(_ value: String?) -> Double { value.flatMap(Double.init) ?? 0 }
+        func int(_ value: String?) -> Int { value.flatMap(Int.init) ?? 0 }
+
+        for row in try rowsLocked(
+            """
+            SELECT platform, local_account_id, display_name, state, proxy_id,
+                   daily_send_limit
+            FROM accounts WHERE payload IS NULL
+            """, []) {
+            guard row.count == 6, let platformRaw = row[0],
+                  let platform = SGPlatform(rawValue: platformRaw),
+                  let localID = row[1] else { continue }
+            let account = SGBusinessAccount(
+                key: SGAccountKey(platform: platform, localAccountID: localID),
+                displayName: row[2] ?? localID,
+                state: SGAccountState(rawValue: row[3] ?? "") ?? .needsLogin,
+                proxyID: row[4],
+                dailySendLimit: int(row[5]))
+            try runLocked(
+                "UPDATE accounts SET payload=? WHERE platform=? AND local_account_id=?",
+                [.text(try encode(account)), .text(platformRaw), .text(localID)])
+        }
+
+        for row in try rowsLocked(
+            """
+            SELECT id, display_name, phone, stage, score, opted_out,
+                   next_follow_up_at
+            FROM customers WHERE payload IS NULL
+            """, []) {
+            guard row.count == 7, let idText = row[0],
+                  let id = UUID(uuidString: idText) else { continue }
+            let identityRows = try rowsLocked(
+                """
+                SELECT platform, remote_user_id, local_account_id
+                FROM customer_identities WHERE customer_id=?
+                """, [.text(idText)])
+            let identities: [SGCustomerIdentity] = identityRows.compactMap { identity in
+                guard identity.count == 3, let platformRaw = identity[0],
+                      let platform = SGPlatform(rawValue: platformRaw),
+                      let remote = identity[1], let localID = identity[2]
+                else { return nil }
+                return SGCustomerIdentity(
+                    platform: platform, remoteUserID: remote,
+                    account: SGAccountKey(platform: platform, localAccountID: localID))
+            }
+            let customer = SGCustomer(
+                id: id,
+                displayName: row[1] ?? "",
+                phone: row[2],
+                stage: SGCrmStage(rawValue: row[3] ?? "") ?? .new,
+                score: int(row[4]),
+                identities: identities,
+                optedOut: int(row[5]) != 0,
+                nextFollowUpAt: row[6].map { Date(timeIntervalSince1970: double($0)) })
+            try runLocked(
+                "UPDATE customers SET payload=? WHERE id=?",
+                [.text(try encode(customer)), .text(idText)])
+        }
+
+        for row in try rowsLocked(
+            """
+            SELECT platform, local_account_id, remote_conversation_id, kind,
+                   title, avatar_cache_key, last_preview, last_message_at,
+                   unread_count, is_pinned, is_muted, customer_id, needs_reply
+            FROM conversations WHERE payload IS NULL
+            """, []) {
+            guard row.count == 13, let platformRaw = row[0],
+                  let platform = SGPlatform(rawValue: platformRaw),
+                  let localID = row[1], let remoteID = row[2] else { continue }
+            let summary = SGConversationSummary(
+                key: SGConversationKey(
+                    account: SGAccountKey(platform: platform, localAccountID: localID),
+                    remoteConversationID: remoteID),
+                kind: SGConversationKind(rawValue: row[3] ?? "") ?? .direct,
+                title: row[4] ?? "",
+                avatarCacheKey: row[5],
+                lastMessagePreview: row[6] ?? "",
+                lastMessageAt: Date(timeIntervalSince1970: double(row[7])),
+                unreadCount: int(row[8]),
+                isPinned: int(row[9]) != 0,
+                isMuted: int(row[10]) != 0,
+                customerID: row[11].flatMap(UUID.init(uuidString:)),
+                needsReply: int(row[12]) != 0)
+            try runLocked(
+                """
+                UPDATE conversations SET payload=?
+                WHERE platform=? AND local_account_id=? AND remote_conversation_id=?
+                """,
+                [.text(try encode(summary)), .text(platformRaw),
+                 .text(localID), .text(remoteID)])
+        }
+
+        for row in try rowsLocked(
+            """
+            SELECT id, idempotency_key, platform, local_account_id,
+                   remote_conversation_id, priority, state, attempts,
+                   created_at, not_before, last_error
+            FROM jobs WHERE payload IS NULL
+            """, []) {
+            guard row.count == 11, let idText = row[0],
+                  let id = UUID(uuidString: idText),
+                  let idempotencyKey = row[1], let platformRaw = row[2],
+                  let platform = SGPlatform(rawValue: platformRaw),
+                  let localID = row[3] else { continue }
+            let account = SGAccountKey(platform: platform, localAccountID: localID)
+            // Job cũ không có payload nội dung: giữ nguyên state cột,
+            // worker sẽ chuyển unknown vì thiếu payload thay vì đoán.
+            let job = SGJob(
+                id: id,
+                idempotencyKey: idempotencyKey,
+                account: account,
+                conversation: row[4].map {
+                    SGConversationKey(account: account, remoteConversationID: $0)
+                },
+                priority: SGJobPriority(rawValue: int(row[5])) ?? .automation,
+                state: SGJobState(rawValue: row[6] ?? "") ?? .unknown,
+                attempts: int(row[7]),
+                createdAt: Date(timeIntervalSince1970: double(row[8])),
+                notBefore: Date(timeIntervalSince1970: double(row[9])),
+                lastError: row[10])
+            try runLocked(
+                "UPDATE jobs SET payload=? WHERE id=?",
+                [.text(try encode(job)), .text(idText)])
         }
     }
 

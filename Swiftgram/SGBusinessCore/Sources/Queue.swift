@@ -91,10 +91,22 @@ public struct SGJobRetryPolicy: Codable, Sendable, Equatable {
         self.baseDelay = max(0, baseDelay)
         self.maxDelay = max(self.baseDelay, maxDelay)
     }
+    private enum CodingKeys: String, CodingKey { case maxAttempts, baseDelay, maxDelay }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Decode không qua init thường: giá trị âm/hỏng phải kẹp lại,
+        // nếu không backoff âm làm retry ngay lập tức vô hạn.
+        maxAttempts = max(1, try c.decodeIfPresent(Int.self, forKey: .maxAttempts) ?? 3)
+        baseDelay = max(0, try c.decodeIfPresent(TimeInterval.self, forKey: .baseDelay) ?? 30)
+        maxDelay = max(baseDelay, try c.decodeIfPresent(TimeInterval.self, forKey: .maxDelay) ?? 30 * 60)
+    }
+
     /// Độ trễ trước lần thử kế tiếp sau khi lần `attempt` (1-based) lỗi tạm.
     public func delay(afterAttempt attempt: Int) -> TimeInterval {
-        let exponent = Double(max(0, attempt - 1))
-        return min(maxDelay, baseDelay * pow(2, exponent))
+        let exponent = Double(min(30, max(0, attempt - 1)))
+        let value = baseDelay * pow(2, exponent)
+        return value.isFinite ? min(maxDelay, value) : maxDelay
     }
 }
 
@@ -221,7 +233,14 @@ public struct SGDedupeRegistry: Sendable {
 
     /// Khôi phục sau restart; vượt trần thì bỏ khoá cũ nhất như lúc chạy.
     public mutating func restore(_ snapshot: SGDedupeSnapshot) {
-        order = Array(snapshot.keys.suffix(capacity))
+        // Ảnh chụp hỏng có khoá trùng: giữ lần xuất hiện cuối, nếu không
+        // eviction xoá một bản sao và khoá "sống lại" dù vẫn còn trong order.
+        var unique: [String] = []
+        var seenKeys = Set<String>()
+        for key in snapshot.keys.reversed() where seenKeys.insert(key).inserted {
+            unique.append(key)
+        }
+        order = Array(unique.reversed().suffix(capacity))
         seen = Set(order)
     }
 }
@@ -235,7 +254,7 @@ public struct SGJobQueue: Sendable {
     /// Idempotency vĩnh viễn: khoá đã từng xếp hàng (kể cả đã xong/hỏng)
     /// không bao giờ xếp lại, tránh gửi trùng khi campaign chạy lại.
     public mutating func enqueue(_ job: SGJob) -> Bool {
-        if jobs.contains(where: { $0.idempotencyKey == job.idempotencyKey }) {
+        if jobs.contains(where: { $0.idempotencyKey == job.idempotencyKey || $0.id == job.id }) {
             return false
         }
         jobs.append(job)
@@ -259,7 +278,7 @@ public struct SGJobQueue: Sendable {
         guard job.transition(to: .running) else { return nil }
         job.attempts += 1
         job.leaseOwner = owner
-        job.leaseExpiresAt = now.addingTimeInterval(leaseDuration)
+        job.leaseExpiresAt = now.addingTimeInterval(min(3600, max(10, leaseDuration)))
         job.updatedAt = now
         jobs[index] = job
         return job
@@ -293,10 +312,19 @@ public struct SGJobQueue: Sendable {
             .first
     }
 
+    /// Cập nhật có kiểm tra chuyển trạng thái: bản sao cũ của worker
+    /// (lease đã hết hạn, job đã sang unknown) không được ghi đè thành
+    /// queued để gửi lại trùng; khoá idempotency không đổi được.
     public mutating func update(_ job: SGJob) {
-        if let index = jobs.firstIndex(where: { $0.id == job.id }) {
-            jobs[index] = job
+        guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+        let existing = jobs[index]
+        guard existing.idempotencyKey == job.idempotencyKey else { return }
+        if existing.state == job.state {
+            guard job.updatedAt >= existing.updatedAt else { return }
+        } else {
+            guard existing.state.canTransition(to: job.state) else { return }
         }
+        jobs[index] = job
     }
 
     public func activeCount(account: SGAccountKey) -> Int {
@@ -345,6 +373,9 @@ public func sgApplyTransientFailure(
     _ job: inout SGJob, error: String, now: Date,
     policy: SGJobRetryPolicy = SGJobRetryPolicy()
 ) {
+    // Chỉ job đang chạy mới retry/dead-letter được; gọi nhầm trên job
+    // queued/terminal không được dời notBefore hay đổi trạng thái.
+    guard job.state == .running else { return }
     job.lastError = error
     job.updatedAt = now
     if job.attempts >= min(job.maxAttempts, policy.maxAttempts) {

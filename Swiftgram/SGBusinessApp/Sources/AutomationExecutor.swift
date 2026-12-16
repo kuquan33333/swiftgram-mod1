@@ -324,7 +324,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
     public func completeHandoffTask(id: UUID, now: Date = Date()) -> Bool {
         withLock {
             var tasks = loadTasksLocked()
-            guard let index = tasks.firstIndex(where: { $0.id == id }) else { return false }
+            guard let index = tasks.firstIndex(where: { $0.id == id && $0.state == .open }) else { return false }
             tasks[index].state = .done
             tasks[index].updatedAt = now
             saveTasksLocked(tasks)
@@ -433,9 +433,12 @@ public final class SGAutomationExecutor: @unchecked Sendable {
             return .init(decision: decision, action: .ignored, reason: "unreachable")
         }
 
-        // Trạng thái có thể đổi trong lúc gọi AI: kiểm tra lại trước khi xếp job.
+        // Trạng thái có thể đổi trong lúc gọi AI: kiểm tra lại trước khi
+        // xếp job, theo giờ thật lúc xếp (AI/chain chờ lâu làm `now` của
+        // sự kiện cũ, suất rate-limit bị ghi lùi thời gian).
+        let enqueueNow = max(now, Date())
         if let blocked = recheckBeforeEnqueue(
-            event: event, customer: customer, consentRecords: consentRecords, now: now) {
+            event: event, customer: customer, consentRecords: consentRecords, now: enqueueNow) {
             return await createHandoff(
                 event: event, summary: summary, customer: customer,
                 decision: decision, reason: blocked, draft: bubbles.map(\.text).joined(separator: "\n"),
@@ -474,7 +477,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
                     "bubbleCount": String(bubbles.count),
                     "customerID": customer?.id.uuidString ?? "",
                 ],
-                now: now)
+                now: enqueueNow)
             if let job = await sender(request) {
                 jobs.append(job)
             } else {
@@ -490,7 +493,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
                 action: .suppressed)
         }
 
-        recordReplies(event: event, bubbles: Array(bubbles.prefix(jobs.count)), now: now)
+        recordReplies(event: event, bubbles: Array(bubbles.prefix(jobs.count)), now: enqueueNow)
         if jobs.count < bubbles.count {
             let result = await createHandoff(
                 event: event, summary: summary, customer: customer,
@@ -560,11 +563,15 @@ public final class SGAutomationExecutor: @unchecked Sendable {
 
             let inboundHash = Self.fingerprint(event.text)
             let suppression: Suppression?
-            if conversation.inbound.contains(where: { $0.hash == inboundHash }) {
+            if conversation.inbound.contains(where: {
+                $0.hash == inboundHash && now.timeIntervalSince($0.at) < config.repeatWindow
+            }) {
                 suppression = .init(reason: "repeated-inbound", needsHandoff: true)
             } else if let last = conversation.lastAttemptAt,
                       now.timeIntervalSince(last) < config.conversationCooldown {
-                suppression = .init(reason: "conversation-cooldown", needsHandoff: false)
+                // Tin trong cooldown vẫn phải có việc cho người thật,
+                // nếu không câu hỏi của khách mất im lặng.
+                suppression = .init(reason: "conversation-cooldown", needsHandoff: true)
             } else if conversation.replyTimes.count >= config.maxRepliesPerConversation {
                 suppression = .init(reason: "conversation-reply-limit", needsHandoff: true)
             } else {
@@ -573,6 +580,7 @@ public final class SGAutomationExecutor: @unchecked Sendable {
                 conversation.inbound.append(.init(hash: inboundHash, at: now))
             }
             state.conversations[key] = conversation
+            pruneState(&state, now: now)
             saveStateLocked(state)
             return suppression
         }
@@ -611,12 +619,32 @@ public final class SGAutomationExecutor: @unchecked Sendable {
                     hash: Self.fingerprint(bubble.text), at: now))
             }
             state.conversations[key] = conversation
+            pruneState(&state, now: now)
             saveStateLocked(state)
         }
     }
 
     private func prune(_ values: [Fingerprint], now: Date) -> [Fingerprint] {
-        values.filter { now.timeIntervalSince($0.at) < max(config.repeatWindow, 24 * 60 * 60) }
+        // Giữ vân tay đúng cửa sổ chống lặp: giữ 24 giờ làm khách hỏi lại
+        // cùng câu hôm sau bị suppress, và tin người thật gõ trùng bong
+        // bóng automation cũ bị coi là echo nên không ghi takeover.
+        values.filter { now.timeIntervalSince($0.at) < config.repeatWindow }
+    }
+
+    /// Bỏ trạng thái hội thoại đã cũ khỏi blob persist: nếu không blob
+    /// phình vô hạn theo số hội thoại từng gặp và mỗi lần ghi lại toàn bộ.
+    private func pruneState(_ state: inout PersistedState, now: Date) {
+        let retention = max(config.repeatWindow, config.conversationCooldown)
+        state.conversations = state.conversations.filter { _, conversation in
+            if let last = conversation.lastAttemptAt,
+               now.timeIntervalSince(last) < retention { return true }
+            let newest = (conversation.inbound + conversation.outbound
+                + conversation.automationEchoes).map(\.at).max()
+            if let newest, now.timeIntervalSince(newest) < retention { return true }
+            return conversation.replyTimes.contains {
+                now.timeIntervalSince($0) < config.repeatWindow
+            }
+        }
     }
 
     // MARK: - Kiểm tra lại trước khi gửi
@@ -706,7 +734,11 @@ public final class SGAutomationExecutor: @unchecked Sendable {
                 coordinator.store.upsertCustomer(freshCustomer)
             }
         }
-        var updatedSummary = summary
+        // Dùng bản tóm tắt mới nhất trong store: bản truyền vào có thể đã
+        // cũ (unread/tiêu đề/link khách) và ghi đè làm mất dữ liệu mới.
+        var updatedSummary = coordinator.store
+            .conversations(platform: summary.key.account.platform)
+            .first(where: { $0.key == summary.key }) ?? summary
         updatedSummary.needsReply = true
         if updatedSummary.customerID == nil { updatedSummary.customerID = customer?.id }
         coordinator.store.upsertConversation(updatedSummary)

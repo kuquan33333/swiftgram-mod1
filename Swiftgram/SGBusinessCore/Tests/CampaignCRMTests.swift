@@ -233,3 +233,169 @@ extension CampaignCRMTests {
         XCTAssertEqual(coordinator.lastManualReplyAt(for: conversation), now)
     }
 }
+
+extension CampaignCRMTests {
+    /// Thu hồi chung mới hơn đồng ý theo nick vẫn chặn gửi.
+    func testConsentLaterGlobalRevocationBlocksAccountGrant() {
+        let t0 = Date(timeIntervalSince1970: 100_000)
+        let customer = SGCustomer(displayName: "Lan")
+        let policy = SGConsentPolicy()
+        let records = [
+            SGConsentRecord(customerID: customer.id, purpose: .campaign,
+                            granted: true, updatedAt: t0, account: account),
+            SGConsentRecord(customerID: customer.id, purpose: .campaign,
+                            granted: false, updatedAt: t0.addingTimeInterval(60)),
+        ]
+        XCTAssertFalse(policy.canContact(
+            customer: customer, purpose: .campaign, records: records, account: account))
+        // Đồng ý chung mới không mở lại thu hồi theo nick.
+        let records2 = [
+            SGConsentRecord(customerID: customer.id, purpose: .campaign,
+                            granted: false, updatedAt: t0, account: account),
+            SGConsentRecord(customerID: customer.id, purpose: .campaign,
+                            granted: true, updatedAt: t0.addingTimeInterval(60)),
+        ]
+        XCTAssertFalse(policy.canContact(
+            customer: customer, purpose: .campaign, records: records2, account: account))
+    }
+
+    /// Campaign giãn cách: suất rate-limit chiếm tại giờ hẹn nên xếp được
+    /// nhiều hơn trần/phút, phần còn lại không mất.
+    func testCampaignEnqueueUsesScheduledSlotsNotEnqueueTime() {
+        let now = Date()
+        let safety = SGInMemorySafetyStateStore()
+        let coordinator = SGBusinessCoordinator(
+            flags: SGFeatureFlags(campaigns: true, zalo: true),
+            safetyStore: safety)
+        coordinator.store.upsertAccount(SGBusinessAccount(key: account, displayName: "Shop"))
+        let customers = (0..<10).map { index in
+            SGCustomer(displayName: "Khách \(index)", identities: [
+                SGCustomerIdentity(platform: .zalo, remoteUserID: "u\(index)", account: account)])
+        }
+        customers.forEach { coordinator.store.upsertCustomer($0) }
+        let records = customers.map {
+            SGConsentRecord(customerID: $0.id, purpose: .campaign, granted: true, updatedAt: now)
+        }
+        let campaign = SGCampaign(
+            name: "T", template: "Chào {ten}", account: account,
+            dailyCap: 50, spacingSeconds: 30)
+        let plan = SGCampaignPlanner.plan(
+            campaign: campaign, customers: customers, consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertEqual(plan.jobs.count, 10)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, now: now), 10)
+    }
+
+    /// Tạm dừng rồi chạy tiếp: job paused được xếp lại sau kiểm tra mới;
+    /// mất consent thì giữ paused, không gửi.
+    func testResumePausedCampaignJobsRechecksConsent() {
+        let now = Date()
+        let coordinator = SGBusinessCoordinator(
+            flags: SGFeatureFlags(campaigns: true, zalo: true),
+            safetyStore: SGInMemorySafetyStateStore())
+        coordinator.store.upsertAccount(SGBusinessAccount(key: account, displayName: "Shop"))
+        let customer = SGCustomer(displayName: "Lan", identities: [
+            SGCustomerIdentity(platform: .zalo, remoteUserID: "u1", account: account)])
+        coordinator.store.upsertCustomer(customer)
+        let campaign = SGCampaign(name: "T", template: "Chào {ten}", account: account)
+        let records = [SGConsentRecord(
+            customerID: customer.id, purpose: .campaign, granted: true, updatedAt: now)]
+        let plan = SGCampaignPlanner.plan(
+            campaign: campaign, customers: [customer], consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertEqual(coordinator.enqueueCampaignPlan(
+            plan, consentRecords: records, now: now), 1)
+        var job = coordinator.jobStore.jobs(account: account, state: .queued)[0]
+        XCTAssertTrue(job.transition(to: .paused))
+        job.updatedAt = now
+        coordinator.jobStore.updateJob(job)
+        XCTAssertEqual(coordinator.jobStore.jobs(account: account, state: .paused).count, 1)
+
+        XCTAssertEqual(coordinator.resumePausedCampaignJobs(
+            campaignID: campaign.id.uuidString, consentRecords: [], now: now), 0)
+        XCTAssertEqual(coordinator.jobStore.jobs(account: account, state: .paused).count, 1)
+        XCTAssertEqual(coordinator.resumePausedCampaignJobs(
+            campaignID: campaign.id.uuidString, consentRecords: records, now: now), 1)
+        XCTAssertEqual(coordinator.jobStore.jobs(account: account, state: .queued).count, 1)
+    }
+
+    func testPlannerAlreadyEnqueuedAndEmptyTemplate() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        let customers = (0..<3).map { index in
+            SGCustomer(displayName: "Khách \(index)", identities: [
+                SGCustomerIdentity(platform: .zalo, remoteUserID: "u\(index)", account: account)])
+        }
+        let records = customers.map {
+            SGConsentRecord(customerID: $0.id, purpose: .campaign, granted: true, updatedAt: now)
+        }
+        let campaign = SGCampaign(
+            name: "T", template: "Chào {ten}", account: account, dailyCap: 2)
+        let plan = SGCampaignPlanner.plan(
+            campaign: campaign, customers: customers, consentRecords: records,
+            alreadySentToday: 1, now: now, alreadyEnqueuedRecipientIDs: ["u0"])
+        XCTAssertEqual(plan.jobs.map { $0.payload?.recipientID }, ["u1"])
+        XCTAssertEqual(plan.skippedDuplicate, 1)
+        XCTAssertEqual(plan.skippedOverCap, 1)
+
+        let empty = SGCampaign(name: "T", template: "   ", account: account)
+        let emptyPlan = SGCampaignPlanner.plan(
+            campaign: empty, customers: customers, consentRecords: records,
+            alreadySentToday: 0, now: now)
+        XCTAssertTrue(emptyPlan.jobs.isEmpty)
+        XCTAssertEqual(emptyPlan.skippedInvalidTemplate, 3)
+    }
+
+    func testBackupMergeDuplicatesFlagsAndProxy() {
+        let customerID = UUID()
+        var optedOut = SGCustomer(id: customerID, displayName: "Lan")
+        optedOut.optedOut = true
+        let notOptedOut = SGCustomer(id: customerID, displayName: "Lan")
+        let backupAccount = SGBusinessAccount(
+            key: account, displayName: "Shop", state: .active,
+            proxyID: nil, allowsNoProxy: true, dailySendLimit: 999)
+        let currentAccount = SGBusinessAccount(
+            key: account, displayName: "Shop", state: .restricted,
+            proxyID: "px1", dailySendLimit: 50)
+        let backup = SGBusinessBackup(
+            exportedAt: Date(), accounts: [backupAccount],
+            customers: [optedOut, notOptedOut],
+            flags: SGFeatureFlags(zalo: true, facebookPersonalExperiment: true))
+        let merged = backup.mergedSafely(
+            currentAccounts: [currentAccount], currentCustomers: [],
+            currentFlags: SGFeatureFlags())
+        XCTAssertEqual(merged.customers.count, 1)
+        XCTAssertTrue(merged.customers[0].optedOut)
+        XCTAssertEqual(merged.accounts[0].state, .restricted)
+        XCTAssertEqual(merged.accounts[0].proxyID, "px1")
+        XCTAssertFalse(merged.accounts[0].allowsNoProxy)
+        XCTAssertEqual(merged.accounts[0].dailySendLimit, 50)
+        XCTAssertFalse(merged.flags.zalo)
+        XCTAssertFalse(merged.flags.facebookPersonalExperiment)
+    }
+
+    func testDecodeClampsAndOverflowSafety() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","name":"T","template":"Hi",
+         "account":{"platform":"zalo","localAccountID":"shop"},
+         "dailyCap":9999,"spacingSeconds":-5,"paused":false}
+        """
+        let campaign = try JSONDecoder().decode(SGCampaign.self, from: Data(json.utf8))
+        XCTAssertEqual(campaign.dailyCap, 200)
+        XCTAssertEqual(campaign.spacingSeconds, 15)
+
+        let item = SGOrderItem(productID: "a", name: "A", unitPriceVND: Int.max, quantity: 2)
+        XCTAssertEqual(item.totalVND, Int.max)
+        XCTAssertLessThanOrEqual(
+            SGCustomerScoring.score(
+                purchaseCount: Int.max, totalSpentVND: Int.max,
+                daysSinceLastContact: Int.max, hasOpenOrder: true), 100)
+    }
+
+    func testVietQRNoteLengthCountsUTF8Bytes() {
+        let payload = SGVietQR.payload(
+            bankBIN: "970422", accountNumber: "0123456789",
+            amountVND: 1000, note: "Cảm ơn bạn")
+        XCTAssertTrue(payload.contains("62200816Cảm ơn bạn"))
+    }
+}

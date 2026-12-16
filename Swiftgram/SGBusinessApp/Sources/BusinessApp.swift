@@ -265,9 +265,15 @@ public final class SGBusinessApp: @unchecked Sendable {
 
     private func loadCampaignSummaries() -> [SGCampaignSummary] {
         let ids = defaults.stringArray(forKey: "sg.business.campaign-index.v1") ?? []
+        // Nạp job một lần rồi nhóm theo campaign: gọi campaignJobs từng
+        // campaign là decode toàn bộ jobs lặp lại O(campaign x job).
+        let allJobs = sqliteStore.jobs(account: nil, state: nil)
+        let jobsByCampaign = Dictionary(grouping: allJobs) {
+            $0.payload?.metadata["campaignID"] ?? ""
+        }
         return ids.compactMap { id in
             guard let campaign = loadCampaign(id: id) else { return nil }
-            let jobs = campaignJobs(campaignID: id)
+            let jobs = jobsByCampaign[id] ?? []
             let accountName = coordinator.store.account(for: campaign.account)?.displayName
                 ?? campaign.account.localAccountID
             return SGCampaignSummary(
@@ -425,9 +431,18 @@ public final class SGBusinessApp: @unchecked Sendable {
         guard let data = defaults.data(forKey: "sg.business.consent-records.v1") else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let legacy = (try? decoder.decode([SGConsentRecord].self, from: data)) ?? []
+        // Giải mã lỗi thì giữ nguyên dữ liệu cũ để còn khôi phục được:
+        // xoá đi là mất cả các lần thu hồi đồng ý đã ghi.
+        guard let legacy = try? decoder.decode([SGConsentRecord].self, from: data) else {
+            return []
+        }
         if !legacy.isEmpty {
             sqliteStore.setSafetyValue(legacy, forKey: Self.consentRecordsKey)
+            // Chỉ xoá bản cũ khi bản mới đọc lại được trong SQLite.
+            guard sqliteStore.safetyValue(
+                [SGConsentRecord].self, forKey: Self.consentRecordsKey) != nil else {
+                return legacy
+            }
         }
         defaults.removeObject(forKey: "sg.business.consent-records.v1")
         return legacy
@@ -469,7 +484,10 @@ public final class SGBusinessApp: @unchecked Sendable {
     /// Không có khách đủ điều kiện thì campaign vẫn được lưu (tạm dừng)
     /// với total = 0, không giả vờ đã gửi.
     public func createCampaign(name: String, accountName: String, template: String) -> SGCampaignSummary? {
-        guard let account = coordinator.store.allAccounts().first(where: { $0.displayName == accountName }) else {
+        // Tên hiển thị có thể trùng giữa các nick/nền tảng: trùng thì
+        // không đoán nick gửi campaign.
+        let matches = coordinator.store.allAccounts().filter { $0.displayName == accountName }
+        guard matches.count == 1, let account = matches.first else {
             return nil
         }
         // Tạo campaign là hành động rõ ràng của người dùng: bật cờ campaign.
@@ -491,13 +509,22 @@ public final class SGBusinessApp: @unchecked Sendable {
 
     private func planAndEnqueue(campaign: SGCampaign) -> Int {
         let now = Date()
-        let alreadyToday = campaignJobs(campaignID: campaign.id.uuidString).count
+        let existing = campaignJobs(campaignID: campaign.id.uuidString)
+        // Trần ngày chỉ tính job đã xếp/gửi hôm nay (không tính paused
+        // chờ chạy tiếp hay job ngày trước), và người đã có job không
+        // chiếm suất lập kế hoạch lần nữa.
+        let alreadyToday = existing.filter {
+            $0.state != .paused && $0.state != .cancelled
+                && Calendar.current.isDate($0.createdAt, inSameDayAs: now)
+        }.count
+        let alreadyEnqueued = Set(existing.compactMap { $0.payload?.recipientID })
         let plan = SGCampaignPlanner.plan(
             campaign: campaign,
             customers: coordinator.store.allCustomers(),
             consentRecords: loadConsentRecords(),
             alreadySentToday: alreadyToday,
-            now: now)
+            now: now,
+            alreadyEnqueuedRecipientIDs: alreadyEnqueued)
         return coordinator.enqueueCampaignPlan(
             plan,
             consentRecords: loadConsentRecords(),
@@ -512,12 +539,25 @@ public final class SGBusinessApp: @unchecked Sendable {
         if running {
             campaign.paused = false
             saveCampaign(campaign)
+            // Chạy tiếp job đã tạm dừng (kiểm tra lại consent/opt-out/
+            // proxy/rate-limit ở coordinator) rồi mới lập kế hoạch cho
+            // khách chưa có job.
+            _ = coordinator.resumePausedCampaignJobs(
+                campaignID: id,
+                consentRecords: loadConsentRecords(),
+                proxyGate: { [weak self] account in
+                    self?.campaignProxyGate(account: account) ?? false
+                },
+                spacingSeconds: campaign.spacingSeconds,
+                now: Date())
             _ = planAndEnqueue(campaign: campaign)
         } else {
             campaign.paused = true
             saveCampaign(campaign)
+            // Tạm dừng chứ không huỷ: huỷ làm idempotency key chết vĩnh
+            // viễn và chạy tiếp không xếp lại được cho khách đó.
             for var job in campaignJobs(campaignID: id) where job.state == .queued {
-                if job.transition(to: .cancelled) {
+                if job.transition(to: .paused) {
                     job.updatedAt = Date()
                     sqliteStore.upsertJob(job)
                 }
@@ -1092,7 +1132,9 @@ public final class SGBusinessApp: @unchecked Sendable {
         var engine = coordinator.automation
         engine.rules = loadRules()
         coordinator.automation = engine
-        automationExecutor = makeAutomationExecutor()
+        // Không tạo lại executor: rules/giờ làm việc/AI đều đọc qua
+        // provider động, tạo lại chỉ làm mất hàng đợi theo hội thoại và
+        // đua với lần thực thi đang chạy dở.
         restoreZaloListeners()
     }
 

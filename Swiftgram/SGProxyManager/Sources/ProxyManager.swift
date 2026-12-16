@@ -55,7 +55,20 @@ public struct SGProxyProfile: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isValid: Bool {
-        !host.trimmingCharacters(in: .whitespaces).isEmpty && (1...65535).contains(port)
+        // Host phải là hostname/IP trần: "http://1.2.3.4", "host:8080",
+        // "user@host", host chứa khoảng trắng/path đều làm
+        // connectionProxyDictionary sai lặng lẽ.
+        let trimmed = host.trimmingCharacters(in: .whitespaces)
+        guard trimmed == host, !host.isEmpty, host.count <= 253,
+              (1...65535).contains(port) else { return false }
+        if host.contains(":") {
+            // IPv6 trần (không ngoặc vuông).
+            return SGProxyProbeBuilder.isPlausibleIP(host)
+        }
+        return host.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_"
+        } && !host.hasPrefix(".") && !host.hasSuffix(".")
+            && !host.contains("..")
     }
 }
 
@@ -214,7 +227,13 @@ public final class SGProxyManager: @unchecked Sendable {
                     incoming.pinnedExitIP = previous.pinnedExitIP
                 }
                 profilesByID[profile.id] = incoming
-                if healthByID[profile.id] == nil {
+                if incoming.pinnedExitIP != previous.pinnedExitIP {
+                    // Ghim IP khác: health cũ đo với IP thoát khác, giữ
+                    // nguyên sẽ cho nick chạy dù IP thoát không khớp pin
+                    // mới. Phải probe lại (fail-closed).
+                    healthByID[profile.id] = SGProxyHealth()
+                    _ = bumpGenerationLocked(profile.id)
+                } else if healthByID[profile.id] == nil {
                     healthByID[profile.id] = SGProxyHealth()
                 }
             } else {
@@ -242,7 +261,10 @@ public final class SGProxyManager: @unchecked Sendable {
         guard !assignment.values.contains(id) else { throw SGProxyError.profileInUse(id) }
         profilesByID.removeValue(forKey: id)
         healthByID.removeValue(forKey: id)
-        generationByID.removeValue(forKey: id)
+        // Giữ thế hệ làm mộ bia: xoá hẳn rồi tạo lại profile cùng id +
+        // probe mới có thể trùng số thế hệ với probe cũ đang bay, kết
+        // quả cũ ghi đè profile mới.
+        _ = bumpGenerationLocked(id)
         persistLocked()
     }
 
@@ -364,6 +386,17 @@ public final class SGProxyManager: @unchecked Sendable {
                     // Profile đã đổi/bị xoá/probe mới hơn đã bắt đầu: bỏ kết
                     // quả cũ, trả trạng thái hiện tại.
                     return healthByID[profileID] ?? SGProxyHealth()
+                }
+                if let exitIP = result.exitIP, !exitIP.isEmpty,
+                   !SGProxyProbeBuilder.isPlausibleIP(exitIP) {
+                    // IP thoát rác không được ghim/coi là healthy.
+                    let health = SGProxyHealth(
+                        status: .failed, exitIP: exitIP,
+                        latencyMs: result.latencyMs, checkedAt: now,
+                        lastError: "invalid-exit-ip")
+                    healthByID[profileID] = health
+                    persistLocked()
+                    return health
                 }
                 if let pinned = current.pinnedExitIP {
                     guard result.exitIP == pinned else {

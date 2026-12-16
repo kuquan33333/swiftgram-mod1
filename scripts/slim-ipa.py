@@ -5,7 +5,10 @@ import os, sys, zipfile, collections
 
 path = sys.argv[1] if len(sys.argv) > 1 else "build/artifacts/Swiftgram.ipa"
 out = path.replace(".ipa", "-slim.ipa")
-drop_ext = ("Watch", "Widget", "Share", "BroadcastUpload", "SiriIntents", "IntentsExtension")
+# GIỮ Share + NotificationService/Content: Share là đường chia sẻ file/tin từ
+# app khác (Files, Safari...) vào Telegram; bỏ nó làm mất gửi file qua share sheet.
+# Chỉ bỏ extension không liên quan chat/file/thông báo.
+drop_ext = ("Watch", "Widget", "BroadcastUpload", "SiriIntents", "IntentsExtension")
 keep_locale = ("vi.lproj", "en.lproj", "Base.lproj")
 
 def keep(name):
@@ -14,8 +17,10 @@ def keep(name):
     parts = name.split("/")
     if len(parts) >= 3 and parts[0] == "Payload" and parts[1].endswith(".app") and parts[2] == "Watch":
         return False
-    if "/PlugIns/" in name and any(e in name for e in drop_ext):
-        return False
+    if "/PlugIns/" in name:
+        appex = next((part[:-6] for part in parts if part.endswith(".appex")), "")
+        if any(appex == e or appex.endswith(e) for e in drop_ext):
+            return False
     if ".lproj/" in name and not any(k in name for k in keep_locale):
         return False
     if name.endswith(".dSYM") or "/dSYMs/" in name:

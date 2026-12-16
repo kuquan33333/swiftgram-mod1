@@ -53,6 +53,7 @@ public final class SGZaloWebListener: @unchecked Sendable {
     private var pingTask: Task<Void, Never>?
     private var cipherKey: String?
     private var stopped = false
+    private var runGeneration: UInt64 = 0
     private var endpointIndex = 0
     private var retryCounts: [Int: Int] = [:]
 
@@ -81,7 +82,16 @@ public final class SGZaloWebListener: @unchecked Sendable {
         lock.lock()
         guard runTask == nil else { lock.unlock(); return }
         stopped = false
-        runTask = Task { [weak self] in await self?.runLoop() }
+        runGeneration &+= 1
+        let generation = runGeneration
+        runTask = Task { [weak self] in
+            await self?.runLoop()
+            // Loop tự kết thúc (proxy lỗi/hết retry): nhả runTask để
+            // start() lại được, nhưng không xoá task của lần start sau.
+            self?.withLock {
+                if self?.runGeneration == generation { self?.runTask = nil }
+            }
+        }
         lock.unlock()
     }
 
@@ -194,8 +204,10 @@ public final class SGZaloWebListener: @unchecked Sendable {
         if kind == .duplicateConnection { return true }
         guard let parsed = SGZaloWebTransport.jsonObject(decoded.payload) else { return false }
         if kind == .cipherKey {
-            if let key = SGZaloWebTransport.stringValue(parsed["key"]) {
-                withLock { cipherKey = key }
+            if let key = SGZaloWebTransport.stringValue(parsed["key"]), !key.isEmpty {
+                // Kết nối khoẻ thật: reset bộ đếm retry, nếu không
+                // retry tích luỹ cả đời listener rồi hết quyền reconnect.
+                withLock { cipherKey = key; retryCounts = [:] }
                 onEvent(.cipherKeyReceived)
                 startPing(connection: connection)
             }
