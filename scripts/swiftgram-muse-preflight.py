@@ -985,6 +985,42 @@ def check(root):
                     f"{src_rel} import {imp} nhưng {build_rel} không khai dep trực tiếp "
                     f"{imp} (dựa transitive qua module khác là mong manh, upstream tỉa dep sẽ gãy)")
 
+    # 9c) Hai lớp lỗi Codemagic 16/12/2026 ở SGBusinessIntegration:
+    # (a) import SwiftSignalKit + Foundation mà dùng tên trần "Timer"
+    #     -> ambiguous (SwiftSignalKit.Timer vs Foundation.Timer),
+    #     phải ghi Foundation.Timer/SwiftSignalKit.Timer;
+    # (b) dùng ChatListFilterPredicate (type Postbox, TelegramCore
+    #     không re-export) mà thiếu import Postbox -> not in scope.
+    # Phạm vi: file overlay 9b + SGSettingsUI/SGProUI (cùng import
+    # SwiftSignalKit), không quét upstream ngoài staging.
+    ambiguous_scope = [src_rel for src_rel, _ in overlay_pairs]
+    for extra_mod in ("SGSettingsUI", "SGProUI"):
+        extra_dir = swiftgram / extra_mod
+        if extra_dir.exists():
+            ambiguous_scope += [
+                p.relative_to(root).as_posix()
+                for p in sorted(extra_dir.rglob("*.swift"))]
+    for src_rel in ambiguous_scope:
+        src = root / src_rel
+        if not src.exists():
+            continue
+        text = src.read_text(errors="ignore")
+        imports = set(import_re.findall(text))
+        clean = strip_comments_and_strings(text)
+        if "SwiftSignalKit" in imports and re.search(
+                r"(?<![A-Za-z0-9_.])Timer(?![A-Za-z0-9_])", clean):
+            errors.append(
+                f"{src_rel} dùng tên trần Timer khi import SwiftSignalKit "
+                f"(ambiguous với Foundation.Timer) — ghi Foundation.Timer "
+                f"hoặc SwiftSignalKit.Timer")
+        if "Postbox" not in imports and re.search(
+                r"\bChatListFilterPredicate\b", clean):
+            errors.append(
+                f"{src_rel} dùng ChatListFilterPredicate nhưng thiếu "
+                f"import Postbox (type của Postbox, TelegramCore không "
+                f"re-export) — thêm import Postbox + khai "
+                f"submodules/Postbox/AllowedImporters.txt")
+
     total_files = sum(len(m["files"]) for m in modules.values())
     return errors, warnings, infos, total_files, min_ios
 
@@ -1358,8 +1394,24 @@ def self_test(root):
         p.write_text("import Postbox\n" + p.read_text())
 
     def mutate_postbox_integration(dst):
+        # Integration nay import Postbox hợp lệ nhờ AllowedImporters;
+        # gỡ khai báo để mô phỏng import chưa khai -> phải FAIL.
         p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
-        p.write_text("import Postbox\n" + p.read_text())
+        if "import Postbox" not in p.read_text():
+            p.write_text("import Postbox\n" + p.read_text())
+        allowed = dst / "submodules/Postbox/AllowedImporters.txt"
+        if allowed.exists():
+            allowed.write_text("\n".join(
+                line for line in allowed.read_text().splitlines()
+                if "SGBusinessIntegration.swift" not in line) + "\n")
+
+    def mutate_bare_timer(dst):
+        p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
+        p.write_text(p.read_text() + "\nprivate var sgBareTimerProbe: Timer?\n")
+
+    def mutate_predicate_no_postbox(dst):
+        p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
+        p.write_text(p.read_text().replace("import Postbox\n", "", 1))
 
     def mutate_postbox_upstream_swiftgram(dst):
         # Module Swiftgram gốc import Postbox là upstream hợp lệ, không flag oan.
@@ -1549,7 +1601,9 @@ def self_test(root):
         ("onChange tra first(where:) lồng ForEach($binding) phải FAIL", mutate_onchange_first_where, 1, "Tra cứu first(where:) trong onChange"),
         ("comment // trong BUILD phải FAIL", mutate_build_slash_comment, 1, "comment //"),
         ("import Postbox trong module Business phải FAIL", mutate_postbox_business_module, 1, "import Postbox (PostboxImportCheck)"),
-        ("import Postbox trong SGBusinessIntegration phải FAIL", mutate_postbox_integration, 1, "SGBusinessIntegration.swift import Postbox"),
+        ("import Postbox trong SGBusinessIntegration chưa khai AllowedImporters phải FAIL", mutate_postbox_integration, 1, "SGBusinessIntegration.swift import Postbox"),
+        ("Timer trần khi import SwiftSignalKit phải FAIL", mutate_bare_timer, 1, "dùng tên trần Timer"),
+        ("ChatListFilterPredicate thiếu import Postbox phải FAIL", mutate_predicate_no_postbox, 1, "thiếu import Postbox"),
         ("import Postbox module Swiftgram gốc phải PASS", mutate_postbox_upstream_swiftgram, 0, "PREFLIGHT OK"),
         ("import Postbox đã khai AllowedImporters phải PASS", mutate_postbox_allowed_importer, 0, "PREFLIGHT OK"),
         ("xcode không nháy (float YAML) phải FAIL", mutate_xcode_unquoted, 1, 'chuỗi "27.1"'),

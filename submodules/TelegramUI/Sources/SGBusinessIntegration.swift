@@ -16,6 +16,13 @@ import SwiftUI
 import Display
 import SwiftSignalKit
 import TelegramCore
+// ChatListFilterPredicate là type của Postbox (Postbox/Sources/
+// ChatListView.swift), TelegramCore không typealias/re-export nên
+// thiếu import này là "not in scope" (Codemagic 16/12/2026). File đã
+// khai trong submodules/Postbox/AllowedImporters.txt cho cổng
+// PostboxImportCheck; dep //submodules/Postbox:Postbox đã có trong
+// BUILD overlay và package_group clients của Postbox gồm TelegramUI.
+import Postbox
 import AccountContext
 import SGBusinessCore
 import SGBusinessApp
@@ -815,7 +822,10 @@ final class SGBusinessIntegration {
     private let inboundListener: SGTelegramInboundListener
     private let model = SGChatTabOverlayModel()
     private var hostingController: UIHostingController<SGChatTabOverlayView>?
-    private var refreshTimer: Timer?
+    // Foundation.Timer: SwiftSignalKit cũng có public class Timer nên
+    // tên trần "Timer" ambiguous khi import cả hai (Codemagic
+    // 16/12/2026); tiền lệ AppDelegate dùng Foundation.Timer.
+    private var refreshTimer: Foundation.Timer?
     private var syncDisposable: Disposable?
     private var chatListDisposable: Disposable?
     /// Baseline diff chat list của nick này (chỉ chạm trên main queue).
@@ -860,7 +870,7 @@ final class SGBusinessIntegration {
         // nhịp 1 giây đọc lại badge gốc, cộng chưa đọc ngoài Telegram
         // qua adapter (không cộng trùng) và làm mới chip/danh sách.
         // Chỉ ghi khi giá trị đổi để không đánh nhau với luồng gốc.
-        self.refreshTimer = Timer.scheduledTimer(
+        self.refreshTimer = Foundation.Timer.scheduledTimer(
             withTimeInterval: 1.0, repeats: true
         ) { [weak self] _ in
             self?.refresh()

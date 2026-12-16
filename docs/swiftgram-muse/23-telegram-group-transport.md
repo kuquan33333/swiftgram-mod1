@@ -51,7 +51,14 @@ Không dùng API nào ngoài bảng này. Định danh như sender: nick
    `activeAccountContexts` như sender, đăng ký/huỷ đăng ký cùng vòng
    đời sender trong `SGBusinessIntegration`. Signal -> async có
    timeout 30 giây -> `.ambiguous`; flood-wait/từ chối -> `.rejected`.
-   Thêm `import Postbox` (dep đã có trong BUILD overlay).
+   Thêm `import Postbox` (dep đã có trong BUILD overlay) — bản đầu
+   thiếu import này nên Codemagic 16/12/2026 chết
+   `ChatListFilterPredicate not in scope` (type Postbox, TelegramCore
+   không re-export) kèm `Timer ambiguous` (Foundation vs
+   SwiftSignalKit) ở `refreshTimer`; đã sửa staging: import Postbox
+   + khai file trong `submodules/Postbox/AllowedImporters.txt`
+   (cổng PostboxImportCheck) + `Foundation.Timer` cả khai báo lẫn
+   `scheduledTimer`. Preflight rule 9c chặn lặp cả hai lớp.
 4. `SGGroupCapabilities.telegram.transportImplemented = true` + note
    giới hạn; UI báo nick chưa sẵn sàng thay vì "chưa nối".
 5. Test mock `TelegramGroupTransportTests` (6 ca): parse link,
