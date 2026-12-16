@@ -862,6 +862,7 @@ public struct SGJobIssuesView: View {
     private func channelTitle(_ channel: SGJobChannel) -> String {
         switch channel {
         case .zaloText: return "Tin Zalo"
+        case .zaloMedia: return "Ảnh/file Zalo"
         case .facebookMessage: return "Tin Fanpage"
         case .facebookPrivateReply: return "Trả lời bình luận"
         case .telegramMessage: return "Tin Telegram"

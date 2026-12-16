@@ -198,9 +198,10 @@ final class ZaloGroupTransportTests: XCTestCase {
 
         var bareSession = makeSession()
         bareSession.serviceMap = [:]
+        let frozenBareSession = bareSession
         let key = secretKey
         let noMap = SGZaloGroupTransport(
-            sessionProvider: { bareSession },
+            sessionProvider: { frozenBareSession },
             secretKeyProvider: { key },
             perform: { _ in throw SGZaloTransportError.rejected("must-not-call") })
         do {

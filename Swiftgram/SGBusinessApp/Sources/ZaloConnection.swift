@@ -92,6 +92,9 @@ extension SGBusinessApp {
                 coordinator.store.upsertAccount(account)
             }
             startZaloListener(key: key, client: client, transport: transport)
+            // Job text/media đang xếp từ trước khi đăng nhập lại
+            // được drain tiếp, không nằm chờ tới lần gửi kế tiếp.
+            drainZaloJobs(key: key)
             return (zaloSummary(key: key, client: client, transport: transport, listening: true), nil)
         }
         return (zaloSummary(key: key, client: client, transport: transport), nil)
@@ -109,6 +112,14 @@ extension SGBusinessApp {
     }
 
     public func deleteZaloAccount(key: SGAccountKey) -> String? {
+        // File media staged của nick không sống lại sau xoá nick.
+        let outbox = SGZaloMediaOutbox()
+        for job in sqliteStore.jobs(account: key, state: nil)
+        where job.payload?.channel == .zaloMedia {
+            if let ref = job.payload?.attachmentRef {
+                outbox.remove(ref: ref)
+            }
+        }
         _ = logoutZalo(key: key)
         proxyManager.unassign(account: key)
         coordinator.store.deleteAccount(key)
@@ -136,6 +147,10 @@ extension SGBusinessApp {
                     let uid = try await transport.restoreSession()
                     _ = client.apply(.authorized(remoteAccountID: uid))
                     self.startZaloListener(key: key, client: client, transport: transport)
+                    // Restart app: job text/media đang xếp gửi tiếp
+                    // qua đúng cổng của nick, job unknown không tự
+                    // gửi lại (chỉ job queued mới được drain).
+                    self.drainZaloJobs(key: key)
                 } catch {
                     if var record = self.coordinator.store.account(for: key) {
                         record.state = .needsLogin
@@ -228,9 +243,24 @@ extension SGBusinessApp {
                   let transport = self.zaloTransports[key],
                   self.coordinator.store.account(for: key)?.state == .active {
                 let queued = self.sqliteStore.jobs(account: key, state: .queued)
-                    .filter { $0.payload?.channel == .zaloText }
+                    .filter {
+                        $0.payload?.channel == .zaloText
+                            || $0.payload?.channel == .zaloMedia
+                    }
                 if queued.isEmpty { break }
-                if await client.processNext(transport: transport) != nil {
+                // Media đi qua transport của đúng nick (chung phiên,
+                // cookie jar, cổng proxy fail-closed, registry
+                // file_done) và cùng cổng spacing/circuit/trần của
+                // client như tin chữ.
+                let mediaTransport = transport.mediaTransport()
+                let processed = await client.processNext(
+                    transport: transport,
+                    mediaSender: { conversationID, isGroup, caption, attachments in
+                        try await mediaTransport.sendMedia(
+                            conversationID: conversationID, isGroup: isGroup,
+                            caption: caption, attachments: attachments)
+                    })
+                if processed != nil {
                     continue
                 }
                 // Chưa gửi được (spacing/circuit/backoff/proxy): chờ ngắn

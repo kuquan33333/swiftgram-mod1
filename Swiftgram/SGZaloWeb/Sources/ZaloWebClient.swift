@@ -124,6 +124,16 @@ public extension SGZaloTransport {
     }
 }
 
+/// Đường gửi media thật do tầng app cấp cho hàng đợi job (thường là
+/// `SGZaloMediaTransport.sendMedia` của đúng nick, chung cổng proxy).
+/// Trả mã tin từng đính kèm; lỗi theo cùng hợp đồng
+/// `SGZaloTransportError`: rejected = chắc chắn chưa gửi,
+/// ambiguous = không rõ đã gửi hay chưa, không tự gửi lại.
+public typealias SGZaloMediaSender = @Sendable (
+    _ conversationID: String, _ isGroup: Bool, _ caption: String,
+    _ attachments: [SGZaloMediaAttachment]
+) async throws -> [String]
+
 /// Client logic cho một nick Zalo: trạng thái QR, chuẩn hoá tin đến,
 /// hàng đợi gửi + giới hạn theo nick. Không chứa giao thức mạng thật.
 public final class SGZaloWebClient: @unchecked Sendable {
@@ -134,6 +144,8 @@ public final class SGZaloWebClient: @unchecked Sendable {
     /// Hàng đợi job bền vững (payload nằm trong job). Tầng app truyền bản
     /// SQLite; nil thì bản bộ nhớ. Restart không mất tin đang xếp.
     public let jobStore: any SGJobStore
+    /// File staged của job media; job chỉ giữ ref trỏ vào đây.
+    public let mediaOutbox: SGZaloMediaOutbox
     private let workerID = "zalo-\(UUID().uuidString)"
     private let lock = NSLock()
     /// Circuit breaker: 3 lỗi gửi liên tiếp thì dừng nick 30 phút.
@@ -183,13 +195,15 @@ public final class SGZaloWebClient: @unchecked Sendable {
         accountKey: SGAccountKey,
         rateLimiter: SGRateLimiter = SGRateLimiter(),
         safetyStore: (any SGSafetyStateStore)? = nil,
-        jobStore: (any SGJobStore)? = nil
+        jobStore: (any SGJobStore)? = nil,
+        mediaOutbox: SGZaloMediaOutbox = SGZaloMediaOutbox()
     ) {
         precondition(accountKey.platform == .zalo, "SGZaloWebClient chỉ dùng cho tài khoản Zalo")
         self.accountKey = accountKey
         self.rateLimiter = rateLimiter
         self.safetyStore = safetyStore
         self.jobStore = jobStore ?? SGInMemoryJobStore()
+        self.mediaOutbox = mediaOutbox
         // Recovery: job running của phiên trước quá hạn lease -> unknown.
         self.jobStore.recoverExpiredJobLeases(now: Date())
         restoreSafetyState()
@@ -405,6 +419,77 @@ public final class SGZaloWebClient: @unchecked Sendable {
         return job
     }
 
+    /// Đưa lô media/file vào cùng hàng đợi bền vững của nick: file
+    /// staged vào outbox theo mã job, payload chỉ giữ ref + chú thích
+    /// + tên file. Restart app job vẫn gửi được; trùng idempotencyKey
+    /// trả nil và không để lại file mồ côi. Kiểm tra giới hạn server
+    /// (số file/dung lượng/đuôi cấm) diễn ra ở transport lúc gửi,
+    /// ở đây chỉ chặn đầu vào chắc chắn hỏng.
+    @discardableResult
+    public func enqueueMediaSend(
+        conversationID: String,
+        isGroup: Bool = false,
+        caption: String = "",
+        attachments: [SGZaloMediaAttachment],
+        priority: SGJobPriority = .automation,
+        idempotencyKey: String,
+        metadata: [String: String] = [:],
+        now: Date = Date()
+    ) -> SGJob? {
+        guard !conversationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !attachments.isEmpty,
+              attachments.allSatisfy({ attachment in
+                  let name = attachment.fileName
+                  let ext = (name as NSString).pathExtension.lowercased()
+                  guard !name.isEmpty, !name.contains("\""), !name.contains("\r"),
+                        !name.contains("\n"), !attachment.data.isEmpty,
+                        !ext.isEmpty else { return false }
+                  if ["jpg", "jpeg", "png", "webp", "gif"].contains(ext) {
+                      return (attachment.imageWidth ?? 0) > 0
+                          && (attachment.imageHeight ?? 0) > 0
+                  }
+                  return true
+              }) else { return nil }
+        // Trùng khoá thì dừng trước khi ghi file staged.
+        guard jobStore.job(idempotencyKey: idempotencyKey) == nil else { return nil }
+        let jobID = UUID()
+        let ref = jobID.uuidString
+        do {
+            try mediaOutbox.stage(ref: ref, attachments: attachments)
+        } catch {
+            return nil
+        }
+        let namesJSON = (try? JSONSerialization.data(
+            withJSONObject: attachments.map(\.fileName)))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        var job = SGJob(
+            id: jobID,
+            idempotencyKey: idempotencyKey,
+            account: accountKey,
+            conversation: SGConversationKey(
+                account: accountKey, remoteConversationID: conversationID),
+            priority: priority,
+            state: .draft,
+            createdAt: now,
+            payload: SGJobPayload(
+                channel: .zaloMedia, recipientID: conversationID,
+                text: caption.isEmpty ? nil : caption,
+                attachmentRef: ref,
+                metadata: metadata.merging([
+                    "isGroup": isGroup ? "1" : "0",
+                    "mediaCount": String(attachments.count),
+                    "mediaNames": namesJSON,
+                ]) { _, system in system })
+        )
+        guard job.transition(to: .validated), job.transition(to: .queued),
+              jobStore.enqueueJob(job) else {
+            // Xếp job hỏng thì file staged không còn chủ: xoá ngay.
+            mediaOutbox.remove(ref: ref)
+            return nil
+        }
+        return job
+    }
+
     /// Gửi tác vụ sẵn sàng tiếp theo qua transport.
     /// Trả về tác vụ đã xử lý, hoặc nil nếu hàng đợi rỗng / chạm giới hạn / chưa đăng nhập.
     private func withLock<T>(_ body: () -> T) -> T {
@@ -420,12 +505,19 @@ public final class SGZaloWebClient: @unchecked Sendable {
         }
     }
 
+    /// Gửi job tới hạn tiếp theo của nick, text và media dùng chung
+    /// một cổng spacing/circuit/trần theo nick. Không cấp
+    /// `mediaSender` thì chỉ claim job text, job media nằm yên trong
+    /// hàng đợi thay vì bị claim rồi đánh hỏng.
     @discardableResult
     public func processNext(
         transport: any SGZaloTransport,
+        mediaSender: SGZaloMediaSender? = nil,
         now: Date = Date(),
         jitterUnit: Double = Double.random(in: 0...1)
     ) async -> SGJob? {
+        let channels: Set<SGJobChannel> = mediaSender == nil
+            ? [.zaloText] : [.zaloText, .zaloMedia]
         var circuitCleared = false
         // Kiểm tra circuit/spacing/authorized/trần trước khi claim để
         // không đốt attempts/lease cho job chưa được phép gửi.
@@ -452,11 +544,25 @@ public final class SGZaloWebClient: @unchecked Sendable {
             if circuitCleared { persistSafetyState(now: now) }
             return nil
         }
+        // Job tới hạn đầu hàng quyết định lease: upload media + chờ
+        // file_done lâu hơn gửi text nhiều, lease ngắn sẽ bị recovery
+        // đánh unknown giữa chừng. Hai worker đua nhau thì lease có
+        // thể lệch một job, nhưng kết quả cuối vẫn ghi được
+        // (unknown -> succeeded/failed) và không bao giờ gửi lại.
+        let readyJobs = jobStore.jobs(account: accountKey, state: .queued)
+            .filter {
+                $0.notBefore <= now
+                    && ($0.payload.map { channels.contains($0.channel) } ?? false)
+            }
+            .sorted {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.createdAt < $1.createdAt
+            }
+        let leaseDuration: TimeInterval =
+            readyJobs.first?.payload?.channel == .zaloMedia ? 900 : 120
         if let safetyStore {
             // Chỉ chiếm suất khi thật sự có job tới hạn, tránh phí trần.
-            let hasReadyJob = jobStore.jobs(account: accountKey, state: .queued)
-                .contains { $0.notBefore <= now && $0.payload?.channel == .zaloText }
-            guard hasReadyJob else {
+            guard !readyJobs.isEmpty else {
                 if circuitCleared { persistSafetyState(now: now) }
                 return nil
             }
@@ -472,12 +578,12 @@ public final class SGZaloWebClient: @unchecked Sendable {
         // Claim nguyên tử từ job store: hai worker/client cùng nick
         // không gửi trùng một job.
         guard var claimedJob = jobStore.claimNextJob(
-            account: accountKey, channels: [.zaloText],
-            owner: workerID, now: now) else { return nil }
-        guard let payload = claimedJob.payload, let text = payload.text,
-              payload.channel == .zaloText,
-              !payload.recipientID.isEmpty,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            account: accountKey, channels: channels,
+            owner: workerID, now: now,
+            leaseDuration: leaseDuration) else { return nil }
+        guard let payload = claimedJob.payload,
+              channels.contains(payload.channel),
+              !payload.recipientID.isEmpty else {
             // Job cũ không payload / kênh lạ / rỗng: không biết gửi gì
             // hoặc không phải việc của Zalo, không đoán gửi bừa.
             _ = claimedJob.transition(to: .unknown)
@@ -486,21 +592,76 @@ public final class SGZaloWebClient: @unchecked Sendable {
             jobStore.updateJob(claimedJob)
             return claimedJob
         }
-        let claimed = (job: claimedJob, conversationID: payload.recipientID, text: text)
+        // Chuẩn bị nội dung gửi trước khi tính trần/spacing: payload
+        // hỏng hoặc file staged mất là lỗi cục bộ chắc chắn chưa chạm
+        // mạng, không đốt suất gửi của nick và không tính circuit.
+        let spacingTextLength: Int
+        let sendAction: () async throws -> Void
+        switch payload.channel {
+        case .zaloText:
+            guard let text = payload.text,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                _ = claimedJob.transition(to: .unknown)
+                claimedJob.lastError = "missing-or-foreign-payload"
+                claimedJob.updatedAt = now
+                jobStore.updateJob(claimedJob)
+                return claimedJob
+            }
+            spacingTextLength = text.count
+            let recipientID = payload.recipientID
+            let isGroup = payload.metadata["isGroup"] == "1"
+            sendAction = {
+                _ = try await transport.sendText(
+                    conversationID: recipientID, isGroup: isGroup, text: text)
+            }
+        case .zaloMedia:
+            guard let mediaSender, let ref = payload.attachmentRef else {
+                _ = claimedJob.transition(to: .unknown)
+                claimedJob.lastError = "missing-or-foreign-payload"
+                claimedJob.updatedAt = now
+                jobStore.updateJob(claimedJob)
+                return claimedJob
+            }
+            let attachments: [SGZaloMediaAttachment]
+            do {
+                attachments = try mediaOutbox.load(ref: ref)
+            } catch {
+                // File staged mất/hỏng: chắc chắn chưa gửi gì, failed
+                // để người dùng chọn lại file, không retry tự động.
+                _ = claimedJob.transition(to: .failed)
+                claimedJob.lastError = "media-outbox-missing"
+                claimedJob.updatedAt = now
+                jobStore.updateJob(claimedJob)
+                return claimedJob
+            }
+            let caption = payload.text ?? ""
+            spacingTextLength = caption.count
+            let recipientID = payload.recipientID
+            let isGroup = payload.metadata["isGroup"] == "1"
+            sendAction = {
+                _ = try await mediaSender(recipientID, isGroup, caption, attachments)
+            }
+        default:
+            _ = claimedJob.transition(to: .unknown)
+            claimedJob.lastError = "missing-or-foreign-payload"
+            claimedJob.updatedAt = now
+            jobStore.updateJob(claimedJob)
+            return claimedJob
+        }
         withLock {
             // Tính trần theo lần THỬ gửi, không chỉ lần thành công.
             rateLimiter.record(account: accountKey, now: now)
             nextAllowedSendAt = now.addingTimeInterval(
-                Self.spacingDelay(textLength: text.count, jitterUnit: jitterUnit)
+                Self.spacingDelay(textLength: spacingTextLength, jitterUnit: jitterUnit)
             )
         }
-        var job = claimed.job
+        var job = claimedJob
         // Trần lần thử + giãn cách đã tính ở bước claim: persist TRƯỚC khi
         // gửi thật, app chết giữa chừng cũng không reset trần/spacing.
         persistSafetyState(now: now)
 
         do {
-            _ = try await transport.sendText(conversationID: claimed.conversationID, isGroup: payload.metadata["isGroup"] == "1", text: claimed.text)
+            try await sendAction()
             withLock {
                 _ = job.transition(to: .succeeded)
                 consecutiveSendFailures = 0
@@ -540,6 +701,13 @@ public final class SGZaloWebClient: @unchecked Sendable {
         }
         job.updatedAt = now
         jobStore.updateJob(job)
+        // Media đã gửi xong thì xoá file staged ngay (riêng tư + dung
+        // lượng). Failed/unknown/dead-letter giữ file: failed để gửi
+        // lại tay, unknown chờ xử lý tay và không tự gửi lại.
+        if job.state == .succeeded, payload.channel == .zaloMedia,
+           let ref = payload.attachmentRef {
+            mediaOutbox.remove(ref: ref)
+        }
         // Bộ đếm lỗi/circuit sau kết quả gửi phải bền qua restart.
         persistSafetyState(now: now)
         return job

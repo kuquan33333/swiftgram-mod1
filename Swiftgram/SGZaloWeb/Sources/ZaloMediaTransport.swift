@@ -241,11 +241,17 @@ public struct SGZaloMediaTransport: Sendable {
         let kinds = try attachments.map { try Self.validate($0, settings: settings) }
         let captionText = caption
         let singleImage = attachments.count == 1 && kinds[0] == .image
+        // Caption đã gửi thành tin riêng thì mọi lỗi sau đó đều không
+        // còn "chắc chắn chưa gửi gì": job retry sẽ gửi trùng caption.
+        // Vì vậy lỗi sau bước này phải là ambiguous, kể cả notConnected
+        // (cổng proxy rớt giữa caption và upload).
+        var captionSentSeparately = false
         if !captionText.isEmpty, !singleImage {
             guard let textSender else {
                 throw SGZaloTransportError.rejected("caption-needs-text-sender")
             }
             _ = try await textSender(cleanID, isGroup, captionText)
+            captionSentSeparately = true
         }
         var messageIDs: [String] = []
         var clientID = Int64(nowProvider().timeIntervalSince1970 * 1000)
@@ -281,20 +287,17 @@ public struct SGZaloMediaTransport: Sendable {
                 }
                 messageIDs.append(messageID)
             } catch let error as SGZaloServerError {
-                // Đã gửi được một phần thì không còn là rejected sạch.
-                if messageIDs.isEmpty { throw sgZaloMapServerError(error) }
+                // Đã gửi được một phần (kể cả caption riêng) thì không
+                // còn là rejected sạch.
+                if messageIDs.isEmpty, !captionSentSeparately {
+                    throw sgZaloMapServerError(error)
+                }
                 throw SGZaloTransportError.ambiguous(
                     "media-partial-\(messageIDs.count)-of-\(attachments.count)")
             } catch let error as SGZaloTransportError {
-                if messageIDs.isEmpty { throw error }
-                switch error {
-                case .notConnected, .sessionExpired:
-                    throw SGZaloTransportError.ambiguous(
-                        "media-partial-\(messageIDs.count)-of-\(attachments.count)")
-                case .rejected, .ambiguous:
-                    throw SGZaloTransportError.ambiguous(
-                        "media-partial-\(messageIDs.count)-of-\(attachments.count)")
-                }
+                if messageIDs.isEmpty, !captionSentSeparately { throw error }
+                throw SGZaloTransportError.ambiguous(
+                    "media-partial-\(messageIDs.count)-of-\(attachments.count)")
             }
         }
         return messageIDs

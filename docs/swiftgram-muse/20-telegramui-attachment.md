@@ -68,7 +68,7 @@ trả rỗng/incomplete nên không dùng làm bằng chứng. Clone cũ
      chặn cuộn danh sách gốc. Chế độ `.unifiedSummary`: mở full vùng an
      toàn, hàng lọc + tìm kiếm phụ + danh sách chung
      (`SGConversationRow`), chạm dòng Telegram mở chat gốc qua
-     `navigateToChat`, Zalo/Facebook mở Business Suite.
+     `navigateToChat`, Zalo/Facebook mở thẳng màn chat của hội thoại đó.
    - Badge: nhịp 1 giây đọc badge gốc (parse số nguyên; dạng rút gọn
      "1K" parse không được thì adapter dùng tổng store), ghi
      `state.tabBadgeValue` chỉ khi đổi — không cộng trùng Telegram.
@@ -125,18 +125,28 @@ link, chỉ là dep trực tiếp cho import.
 
 ## Chưa gắn được / giới hạn thật
 
-- **Tóm tắt hội thoại Telegram vào hộp thư chung**: chưa map
-  `subscribeChatListData`/`EngineChatList` sang
-  `SGTelegramConversationSnapshot` (chưa đọc khai báo EngineChatList
-  trên nhánh đích). Hệ quả: lọc Tất cả/Zalo/Facebook hiện danh sách
-  chung từ store (Zalo/Facebook + tóm tắt đã lưu), dòng Telegram trong
-  danh sách chung chỉ có khi đường đồng bộ khác đã nạp. Lọc Telegram
-  luôn là danh sách gốc nên không mất hội thoại.
+- **Tóm tắt hội thoại Telegram vào hộp thư chung**: đã map
+  `subscribeChatListData(context:location: .chatList(groupId: .root))`
+  (`EngineChatList.Item` → `SGTelegramConversationSnapshot`, khai báo
+  đọc trên nhánh đích) trong `SGBusinessIntegration.subscribeChatList`.
+  Diff qua `SGTelegramChatListSyncState`: cửa sổ đầu 100 item chỉ
+  upsert, chỉ danh sách đầy đủ (không earlier/later/loading) mới xoá
+  dòng đã lưu trữ/xoá; seed baseline từ store bền vững; secret chat và
+  dòng topic forum bị bỏ qua; badge tab vẫn badge gốc + ngoài Telegram
+  (không cộng trùng). Giới hạn: chỉ nick active được đồng bộ liên tục,
+  chip Telegram đếm chưa đọc trong cửa sổ/store nên có thể lệch badge
+  gốc khi >100 hội thoại; chưa build/test iPhone cho đường này.
 - **Tin đến Telegram cho automation**: chưa nối listener; sender đã
   thật nhưng automation Telegram chỉ chạy khi có sự kiện đẩy vào
   executor từ đường khác.
-- **Chạm dòng Zalo/Facebook** mở Business Suite (chưa mở thẳng màn chat
-  của hội thoại đó từ tab Chat; trong Business Suite vẫn mở được).
+- **Chạm dòng Zalo/Facebook** mở thẳng màn chat của đúng hội thoại đó
+  từ tab Chat (`sgExternalChatController(summary:data:actions:
+  presentationData:)` push lên ngăn xếp tab Chat, quay lại một cấp về
+  tab Chat, không qua trang chủ Business Suite/Hộp thư chung; vẫn qua
+  cổng khoá Face ID/mật mã nếu đang bật, đang khoá thì chưa nạp lịch
+  sử/chưa đánh dấu đã đọc). Chưa build/test iPhone: cần kiểm nút quay
+  lại của wrapper không đè header avatar/tên + menu của màn chat,
+  vuốt quay lại, và huỷ xác thực khoá thì quay lại được tab Chat.
 - **Hàng lọc nổi ở đáy** có thể che dòng cuối/compose trên iPhone thật
   và badge dạng rút gọn ("1K") làm badge tab dùng tổng store thay vì
   badge gốc — cần test iPhone: mở lạnh, đổi nick, dark mode, chữ lớn,

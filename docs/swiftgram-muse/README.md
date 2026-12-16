@@ -59,6 +59,9 @@ Một app iPhone duy nhất, nhẹ và mượt, trong đó người dùng:
 20. [Zalo media/danh bạ/kết bạn/typing-seen](20-zalo-media-friends-typing-seen.md)
 21. [Provider tầng app: chat Zalo/Fanpage + Nhóm](21-chat-group-providers.md)
 22. [Quyền riêng tư: khoá Face ID, che đa nhiệm, trần cache, retention, xoá toàn bộ](22-privacy-lock-cache-retention-wipe.md)
+23. [Transport nhóm Telegram qua engine gốc](23-telegram-group-transport.md)
+24. [Listener tin Telegram đến cho automation](24-telegram-inbound-listener.md)
+25. [Nối Zalo media transport vào composer/UI chat](25-zalo-media-composer.md)
 
 ## Ảnh demo giao diện
 

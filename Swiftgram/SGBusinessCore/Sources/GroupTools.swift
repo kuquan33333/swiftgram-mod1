@@ -18,8 +18,8 @@ public struct SGGroupCapabilities: Sendable, Equatable {
                          note: "Zalo Web không chính thức: chỉ thấy thành viên hiển thị, mời hàng loạt có rủi ro hạn chế nick. Transport đã code theo zca-js, chưa kiểm chứng trên iPhone.")
         case .telegram:
             return .init(scanByLink: true, scanJoinedGroups: true, listMembers: true, inviteMembers: true,
-                         transportImplemented: false,
-                         note: "Telegram: chỉ nhóm công khai hoặc nick đã tham gia. Engine gốc chưa có trong staging để xác minh API, transport chưa nối.")
+                         transportImplemented: true,
+                         note: "Telegram: chỉ nhóm công khai hoặc nick đã tham gia, quét tối đa 200 thành viên hiển thị/lượt, link mời chỉ xem trước không tự tham gia. Transport đã code theo API engine gốc, chưa kiểm chứng trên iPhone.")
         case .facebookPage:
             return .init(scanByLink: false, scanJoinedGroups: false, listMembers: false, inviteMembers: false,
                          transportImplemented: false,

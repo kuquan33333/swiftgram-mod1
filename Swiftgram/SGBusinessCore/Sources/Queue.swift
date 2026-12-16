@@ -56,6 +56,9 @@ public enum SGJobPriority: Int, Codable, Sendable, Comparable {
 /// gửi gì, cho ai, qua kênh nào mà không cần bộ nhớ RAM.
 public enum SGJobChannel: String, Codable, Sendable {
     case zaloText
+    /// Media/file Zalo: payload.text là chú thích, attachmentRef trỏ
+    /// thư mục file staged trên máy (không chứa dữ liệu thô trong job).
+    case zaloMedia
     case facebookMessage
     case facebookPrivateReply
     case telegramMessage

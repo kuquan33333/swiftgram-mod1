@@ -177,7 +177,7 @@ public struct SGGroupsView: View {
         }
         guard let transport = transportProvider(account) else {
             message = capabilities.transportImplemented
-                ? "Nick \(account.displayName) chưa kết nối transport nhóm (cần đăng nhập và proxy khoẻ). Chưa quét/mời gì."
+                ? "Nick \(account.displayName) chưa sẵn sàng quét/mời nhóm (cần nick đang hoạt động; Zalo cần thêm proxy khoẻ). Chưa quét/mời gì."
                 : "Transport nhóm \(platformName) chưa nối ở bản này. Chưa quét/mời gì."
             return nil
         }

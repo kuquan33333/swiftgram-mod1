@@ -305,6 +305,33 @@ final class ZaloMediaTransportTests: XCTestCase {
         } catch { XCTFail("sai loại lỗi: \(error)") }
     }
 
+    /// Caption đã gửi thành tin riêng rồi upload lỗi: kết quả phải là
+    /// ambiguous để job không retry gửi trùng caption, kể cả lỗi
+    /// notConnected (cổng proxy rớt giữa caption và upload).
+    func testCaptionSentThenUploadFailsIsAmbiguous() async {
+        let recorder = Recorder()
+        let captionCounter = Recorder()
+        let transport = makeTransport(
+            recorder: recorder, settings: makeSettings(chunkSize: 1024),
+            textSender: { _, _, _ in
+                captionCounter.record(URLRequest(
+                    url: URL(string: "https://caption.example")!))
+                return "m-caption"
+            }) { _ in
+            throw SGZaloTransportError.notConnected
+        }
+        do {
+            _ = try await transport.sendMedia(
+                conversationID: "u1", isGroup: false, caption: "Báo giá",
+                attachments: [SGZaloMediaAttachment(
+                    fileName: "bao-gia.pdf", data: Data([1, 2, 3]))])
+            XCTFail("caption đã gửi + upload lỗi phải ambiguous")
+        } catch let error as SGZaloTransportError {
+            XCTAssertEqual(error, .ambiguous("media-partial-0-of-1"))
+        } catch { XCTFail("sai loại lỗi: \(error)") }
+        XCTAssertEqual(captionCounter.requests.count, 1)
+    }
+
     func testShareFileSettingsParse() {
         let settings: [String: Any] = [
             "features": [

@@ -116,3 +116,126 @@ final class TelegramInboxAdapterTests: XCTestCase {
         XCTAssertNil(container.account)
     }
 }
+
+extension TelegramInboxAdapterTests {
+    private func snap(
+        _ peerID: Int64,
+        accountID: String = "acc-1",
+        title: String = "Khách",
+        unread: Int = 0
+    ) -> SGTelegramConversationSnapshot {
+        SGTelegramConversationSnapshot(
+            accountID: accountID,
+            peerID: peerID,
+            title: title,
+            lastMessageAt: now,
+            unreadCount: unread
+        )
+    }
+
+    func testSyncStateWindowDoesNotRemoveAbsentItems() {
+        var state = SGTelegramChatListSyncState()
+        let first = state.changes(
+            accountID: "acc-1",
+            current: [snap(1), snap(2), snap(3)],
+            isComplete: false
+        )
+        XCTAssertEqual(first.count, 3)
+
+        // Item 2,3 bị đẩy khỏi cửa sổ 100: không được xoá khỏi hộp thư.
+        let windowed = state.changes(
+            accountID: "acc-1",
+            current: [snap(1), snap(4)],
+            isComplete: false
+        )
+        XCTAssertEqual(windowed.count, 1)
+        XCTAssertTrue(windowed.allSatisfy {
+            if case .upsert = $0 { return true }
+            return false
+        })
+        XCTAssertEqual(state.trackedCount, 4)
+
+        // Phát lại giống hệt: rỗng, không vòng lặp ghi/reload.
+        XCTAssertTrue(state.changes(
+            accountID: "acc-1",
+            current: [snap(1), snap(4)],
+            isComplete: false
+        ).isEmpty)
+    }
+
+    func testSyncStateCompleteListRemovesArchivedAndDeleted() {
+        var state = SGTelegramChatListSyncState()
+        _ = state.changes(
+            accountID: "acc-1",
+            current: [snap(1), snap(2), snap(3)],
+            isComplete: false
+        )
+        // Danh sách đầy đủ chỉ còn 1: 2,3 đã lưu trữ/xoá khỏi root.
+        let changes = state.changes(
+            accountID: "acc-1",
+            current: [snap(1)],
+            isComplete: true
+        )
+        XCTAssertEqual(changes.count, 2)
+        XCTAssertTrue(changes.allSatisfy {
+            if case .remove = $0 { return true }
+            return false
+        })
+        XCTAssertEqual(state.trackedCount, 1)
+        // Lần đầy đủ tiếp theo không đổi: không phát lại remove.
+        XCTAssertTrue(state.changes(
+            accountID: "acc-1",
+            current: [snap(1)],
+            isComplete: true
+        ).isEmpty)
+    }
+
+    func testSyncStateSeededFromStoreRemovesStaleOnFirstComplete() {
+        let stale = SGTelegramInboxAdapter.summary(from: snap(9))!
+        let kept = SGTelegramInboxAdapter.summary(from: snap(1))!
+        var state = SGTelegramChatListSyncState(previous: [stale, kept])
+        let changes = state.changes(
+            accountID: "acc-1",
+            current: [snap(1)],
+            isComplete: true
+        )
+        XCTAssertEqual(changes, [.remove(stale.key)])
+    }
+
+    func testSyncStatePreservesCustomerAndTagsAndIgnoresOtherAccount() {
+        let customerID = UUID()
+        var previous = SGTelegramInboxAdapter.summary(from: snap(1))!
+        previous.customerID = customerID
+        previous.tags = ["vip"]
+        var state = SGTelegramChatListSyncState(previous: [previous])
+
+        // Snapshot engine không có customer/tags: upsert vẫn giữ nguyên,
+        // và snapshot nick khác lọt vào bị bỏ qua hoàn toàn.
+        let changes = state.changes(
+            accountID: "acc-1",
+            current: [
+                snap(1, title: "Tên mới", unread: 5),
+                snap(2, accountID: "acc-2"),
+            ],
+            isComplete: true
+        )
+        XCTAssertEqual(changes.count, 1)
+        guard case let .upsert(summary) = changes[0] else {
+            return XCTFail("expected upsert")
+        }
+        XCTAssertEqual(summary.customerID, customerID)
+        XCTAssertEqual(summary.tags, ["vip"])
+        XCTAssertEqual(summary.unreadCount, 5)
+        XCTAssertEqual(state.trackedCount, 1)
+    }
+
+    func testSyncStateInvalidAccountIsNoOp() {
+        var state = SGTelegramChatListSyncState()
+        XCTAssertTrue(state.changes(
+            accountID: "  ",
+            current: [snap(1)],
+            isComplete: true
+        ).isEmpty)
+        XCTAssertEqual(state.trackedCount, 0)
+    }
+}

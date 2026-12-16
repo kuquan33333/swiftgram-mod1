@@ -51,7 +51,9 @@ final class GroupToolsTests: XCTestCase {
         XCTAssertNil(SGGroupInvitePlanner.validatedGroupLink("https://t.me/+abc", platform: .zalo))
         XCTAssertFalse(SGGroupCapabilities.forPlatform(.facebookPage).inviteMembers)
         XCTAssertTrue(SGGroupCapabilities.forPlatform(.zalo).transportImplemented)
-        XCTAssertFalse(SGGroupCapabilities.forPlatform(.telegram).transportImplemented)
+        // Telegram đã có transport engine gốc (doc 23); Fanpage thì không.
+        XCTAssertTrue(SGGroupCapabilities.forPlatform(.telegram).transportImplemented)
+        XCTAssertFalse(SGGroupCapabilities.forPlatform(.facebookPage).transportImplemented)
     }
 
     func testConsentGrantedUsesGroupInvitePurposeOnly() {

@@ -1,4 +1,5 @@
 import XCTest
+import SGBusinessCore
 @testable import SGBusinessApp
 
 final class ProviderWiringTests: XCTestCase {
@@ -22,5 +23,45 @@ final class ProviderWiringTests: XCTestCase {
         let mixed = SGBusinessApp.chatContent(fromIncomingText: "Giá [image] này bao nhiêu?")
         XCTAssertEqual(mixed.text, "Giá [image] này bao nhiêu?")
         XCTAssertEqual(String(describing: mixed.kind), "text")
+    }
+
+    func testChatMediaLabel() {
+        XCTAssertEqual(
+            SGBusinessApp.chatMediaLabel(fileNames: ["anh.jpg"]), "Ảnh")
+        XCTAssertEqual(
+            SGBusinessApp.chatMediaLabel(fileNames: ["clip.mp4"]), "Video")
+        XCTAssertEqual(
+            SGBusinessApp.chatMediaLabel(fileNames: ["bao-gia.pdf"]), "File")
+        XCTAssertEqual(
+            SGBusinessApp.chatMediaLabel(fileNames: ["anh.jpg", "bao-gia.pdf"]),
+            "Đính kèm")
+    }
+
+    /// Bong bóng failed/unknown hiện lý do cụ thể từ lỗi job; unknown
+    /// luôn kèm cảnh báo không gửi lại.
+    func testChatStateDetailFromJobError() {
+        let account = SGAccountKey(platform: .zalo, localAccountID: "shop1")
+        func job(state: SGJobState, error: String?) -> SGJob {
+            SGJob(
+                idempotencyKey: "k-\(state.rawValue)-\(error ?? "nil")",
+                account: account, state: state, createdAt: Date(),
+                lastError: error)
+        }
+        XCTAssertTrue(SGBusinessApp.chatStateDetail(
+            for: job(state: .failed, error: "exceed-max-size-100mb"))?
+            .contains("100 MB") ?? false)
+        XCTAssertTrue(SGBusinessApp.chatStateDetail(
+            for: job(state: .failed, error: "restricted-extension-exe"))?
+            .contains(".exe") ?? false)
+        XCTAssertTrue(SGBusinessApp.chatStateDetail(
+            for: job(state: .failed, error: "media-outbox-missing"))?
+            .contains("Chọn lại") ?? false)
+        XCTAssertTrue(SGBusinessApp.chatStateDetail(
+            for: job(state: .unknown, error: "media-partial-1-of-3"))?
+            .contains("đừng gửi lại") ?? false)
+        XCTAssertNil(SGBusinessApp.chatStateDetail(
+            for: job(state: .succeeded, error: nil)))
+        XCTAssertNil(SGBusinessApp.chatStateDetail(
+            for: job(state: .queued, error: nil)))
     }
 }

@@ -39,7 +39,7 @@ SYSTEM_MODULES = {
     "CryptoKit", "Network", "Darwin", "Dispatch", "Observation", "os",
     "CoreGraphics", "CoreImage", "CoreLocation", "MapKit", "StoreKit", "AuthenticationServices",
     "UniformTypeIdentifiers", "QuickLook", "SafariServices", "Intents",
-    "LocalAuthentication", "LocalAuthentication",
+    "LocalAuthentication",
     "WidgetKit", "ActivityKit", "SwiftData", "CoreData", "BackgroundTasks",
 }
 
@@ -228,6 +228,43 @@ def check(root):
             if re.search(r"^(<{7}|={7}|>{7}) ", text, re.M):
                 errors.append(f"Dấu vết merge conflict chưa giải quyết trong {name}/{rel}")
 
+    # 6b) NSLock.lock()/unlock() trực tiếp trong thân async func: Swift
+    # báo 'unavailable from asynchronous contexts', warnings-as-errors
+    # biến thành lỗi biên dịch (đã dính PrivacyApp/ProviderWiring).
+    # Chỉ bắt câu lệnh trực tiếp ở mức thụt thân hàm (closure đồng bộ
+    # lồng bên trong thụt sâu hơn nên không dính false-positive).
+    for name in MUSE_MODULES:
+        if name not in modules:
+            continue
+        for rel, text in modules[name]["files"].items():
+            lines = text.splitlines()
+            for idx, line in enumerate(lines):
+                if not re.search(r"\bfunc\b", line):
+                    continue
+                decl, j = line, idx
+                while "{" not in decl and j + 1 < len(lines) and j - idx < 6:
+                    j += 1
+                    decl += " " + lines[j]
+                if not (re.search(r"\)\s*async\b", decl) and "{" in decl):
+                    continue
+                indent = len(line) - len(line.lstrip())
+                depth, started = 0, False
+                for k in range(idx, len(lines)):
+                    depth += lines[k].count("{") - lines[k].count("}")
+                    if "{" in lines[k]:
+                        started = True
+                    if started and k > idx:
+                        stmt = lines[k]
+                        if (len(stmt) - len(stmt.lstrip()) == indent + 4
+                                and not stmt.lstrip().startswith("//")
+                                and re.search(r"\.(?:lock|unlock)\(\)", stmt)):
+                            errors.append(
+                                f"NSLock trực tiếp trong async func ở {name}/{rel}:{k + 1} "
+                                f"('{stmt.strip()}') — Swift cấm lock/unlock trong ngữ cảnh async, "
+                                f"warnings-as-errors sẽ chết biên dịch; khoá trong closure đồng bộ/helper")
+                    if started and depth <= 0:
+                        break
+
     # 7) Cảnh báo heuristic: private top-level bị file khác cùng module nhắc tới
     for name in MUSE_MODULES:
         if name not in modules:
@@ -263,6 +300,24 @@ def check(root):
 
     if not (root / "scripts" / "slim-ipa.py").exists():
         errors.append("Thiếu scripts/slim-ipa.py — bước rút gọn IPA trong codemagic.yaml sẽ chết sau build dài")
+
+    # 8b) Face ID: PrivacyApp dùng LAContext nhưng staging/repo không có
+    # Info.plist overlay của app gốc để khai NSFaceIDUsageDescription.
+    # Điểm chèn chắc chắn là scripts/inject-alternate-icons.py (hậu xử lý
+    # IPA, trước slim): thiếu khoá này iOS không hiện Face ID. Cổng này
+    # chặn việc script bị sửa mất phần chèn/verify hoặc codemagic bỏ bước.
+    inject_path = root / "scripts" / "inject-alternate-icons.py"
+    if not inject_path.exists():
+        errors.append("Thiếu scripts/inject-alternate-icons.py — không có điểm chèn "
+                      "NSFaceIDUsageDescription/CFBundleAlternateIcons vào Info.plist IPA")
+    else:
+        inject_text = inject_path.read_text(errors="ignore")
+        if "NSFaceIDUsageDescription" not in inject_text:
+            errors.append("scripts/inject-alternate-icons.py thiếu NSFaceIDUsageDescription — "
+                          "Face ID khoá Business Suite (LAContext) sẽ không hiện nếu Info.plist gốc thiếu khoá")
+        if "FACE_ID_KEY" not in inject_text or "sys.exit" not in inject_text:
+            errors.append("scripts/inject-alternate-icons.py thiếu verify read-back + sys.exit cho "
+                          "NSFaceIDUsageDescription — chèn hỏng sẽ lặng lẽ giao IPA thiếu khoá Face ID")
 
     # 9) Path thuộc repo gốc: có thì kiểm, không có (staging) thì ghi rõ
     for rel in ("versions.json", "build_number_offset",
@@ -405,6 +460,7 @@ def check_codemagic(yaml_text, warnings):
         ("metal --version", "fail-fast nếu Metal Toolchain chưa sẵn sàng"),
         ("/usr/local/bin/ccache", "shim ccache cho genrule td (PATH hẹp, lỗi build ecd2404)"),
         ("/usr/local/bin/sysctl", "shim sysctl cho genrule td (PATH hẹp, lỗi build ecd2404)"),
+        ("scripts/inject-alternate-icons.py", "chèn CFBundleAlternateIcons + NSFaceIDUsageDescription vào Info.plist IPA trước slim"),
         ("scripts/slim-ipa.py", "chạy bước rút gọn IPA sau build"),
         ("Swiftgram-slim.ipa", "liệt kê IPA rút gọn trong artifacts"),
         ("CFBundleIcons~iphone", "cổng biểu tượng gộp cả khoá CFBundleIcons~iphone, không chỉ CFBundleIcons"),
@@ -414,6 +470,14 @@ def check_codemagic(yaml_text, warnings):
             errors.append(f"codemagic.yaml thiếu '{needle}' — cần để {why}")
     if re.search(r"slim-ipa\.py[^\n]*\|\|\s*true", yaml_text):
         errors.append("codemagic.yaml: bước slim-ipa.py còn '|| true' nuốt lỗi — slim hỏng sẽ lặng lẽ mất IPA rút gọn")
+    if re.search(r"inject-alternate-icons\.py[^\n]*\|\|\s*true", yaml_text):
+        errors.append("codemagic.yaml: bước inject-alternate-icons.py còn '|| true' nuốt lỗi — "
+                      "IPA thiếu NSFaceIDUsageDescription/biểu tượng sẽ lặng lẽ được giao")
+    inject_at = yaml_text.find("scripts/inject-alternate-icons.py")
+    slim_at = yaml_text.find("scripts/slim-ipa.py")
+    if inject_at != -1 and slim_at != -1 and inject_at > slim_at:
+        errors.append("codemagic.yaml: inject-alternate-icons.py phải chạy TRƯỚC slim-ipa.py "
+                      "(slim tạo IPA từ bản đã chèn NSFaceIDUsageDescription/biểu tượng)")
     if yaml_text.count("exit 1") < 3:
         errors.append("codemagic.yaml: các cổng fail-fast (secrets/Xcode/nhánh) phải exit 1 rõ ràng, không chạy tiếp build dài")
     return errors
@@ -432,7 +496,7 @@ def run(root):
         return 1
     print(f"PREFLIGHT OK: {total_files} file Swift trong {len(MUSE_MODULES) + len(LINK_ONLY_MODULES)} module "
           f"(deployment target iOS {min_ios:g}), không trùng khai báo cùng module, import đều có dep, "
-          f"glob bao phủ đủ, không bí mật ghi cứng, codemagic.yaml đủ cổng fail-fast.")
+          f"glob bao phủ đủ, không bí mật ghi cứng, cổng NSFaceIDUsageDescription + codemagic.yaml đủ cổng fail-fast.")
     if warnings:
         print(f"({len(warnings)} cảnh báo heuristic ở trên — kiểm tra tay, không chặn build.)")
     return 0
@@ -471,6 +535,27 @@ def self_test(root):
         p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
         p.write_text(p.read_text() + '\nlet sgDeprecatedProbe = Text("").autocapitalization(.none)\n')
 
+    def mutate_no_face_id(dst):
+        p = dst / "scripts/inject-alternate-icons.py"
+        p.write_text(p.read_text().replace("NSFaceIDUsageDescription", "NSFaceIDDaGoBo"))
+
+    def mutate_no_inject_step(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "python3 scripts/inject-alternate-icons.py build/artifacts/Swiftgram.ipa",
+            "echo bo qua inject"))
+
+    def mutate_nslock_async(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text(p.read_text() + (
+            "\npublic final class SGNSLockAsyncProbe: @unchecked Sendable {\n"
+            "    private let lock = NSLock()\n"
+            "    public func probe() async {\n"
+            "        lock.lock()\n"
+            "        lock.unlock()\n"
+            "    }\n"
+            "}\n"))
+
     cases = [
         ("bản sạch phải PASS", mutate_clean, 0, "PREFLIGHT OK"),
         ("trùng khai báo cùng module phải FAIL", mutate_dup, 1, "Trùng khai báo SGPlatform"),
@@ -480,6 +565,9 @@ def self_test(root):
         ("file Swift ngoài glob phải FAIL", mutate_glob_gap, 1, "ngoài Sources/Tests"),
         ("thiếu bước Metal Toolchain phải FAIL", mutate_no_metal, 1, "MetalToolchain"),
         ("API deprecated autocapitalization phải FAIL", mutate_deprecated_api, 1, "API deprecated"),
+        ("mất NSFaceIDUsageDescription trong inject phải FAIL", mutate_no_face_id, 1, "NSFaceIDUsageDescription"),
+        ("codemagic bỏ bước inject Face ID/biểu tượng phải FAIL", mutate_no_inject_step, 1, "inject-alternate-icons.py"),
+        ("NSLock trực tiếp trong async func phải FAIL", mutate_nslock_async, 1, "NSLock trực tiếp trong async func"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="sg-preflight-selftest-") as tmp:
@@ -492,6 +580,9 @@ def self_test(root):
             shutil.copy2(root / "codemagic.yaml", dst / "codemagic.yaml")
             if (root / "scripts/slim-ipa.py").exists():
                 shutil.copy2(root / "scripts/slim-ipa.py", dst / "scripts/slim-ipa.py")
+            if (root / "scripts/inject-alternate-icons.py").exists():
+                shutil.copy2(root / "scripts/inject-alternate-icons.py",
+                             dst / "scripts/inject-alternate-icons.py")
             shutil.copy2(pathlib.Path(__file__).resolve(), dst / "scripts/swiftgram-muse-preflight.py")
             mutate(dst)
             proc = subprocess.run(

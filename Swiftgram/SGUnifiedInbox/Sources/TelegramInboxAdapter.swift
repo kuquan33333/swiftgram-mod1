@@ -141,3 +141,77 @@ public enum SGTelegramInboxAdapter {
         return result.sorted { $0.key.description < $1.key.description }
     }
 }
+
+/// Trạng thái diff cho một nick Telegram nhận `EngineChatList` liên tục.
+///
+/// `subscribeChatListData` chỉ phát cửa sổ đầu danh sách (initial count 100
+/// ở SharedAccountContext), nên item vắng mặt trong một lần phát CHƯA chắc
+/// đã bị xoá/lưu trữ — nó có thể chỉ bị đẩy khỏi cửa sổ. Vì vậy:
+/// - Lần phát chưa đầy đủ (`isComplete == false`): chỉ upsert item đổi,
+///   không bao giờ remove; baseline giữ cả item ngoài cửa sổ để lần phát
+///   đầy đủ sau còn biết đường xoá đúng và item quay lại không bị upsert thừa.
+/// - Lần phát đầy đủ (không còn earlier/later, không loading): item vắng
+///   mặt mới thật sự rời root (xoá/lưu trữ) nên phát `.remove`.
+/// - Lần phát giống hệt lần trước cho ra `[]`: không ghi store, không
+///   reload hộp thư, không vòng lặp với badge gốc.
+/// - `customerID`/`tags` do CRM gắn không bị snapshot engine (không có
+///   hai trường này) xoá mất khi upsert.
+public struct SGTelegramChatListSyncState: Sendable {
+    private var previousByKey: [SGConversationKey: SGConversationSummary]
+
+    /// Seed từ tóm tắt đã lưu bền vững của đúng nick này để lần phát đầy
+    /// đủ đầu tiên sau khi mở lại app xoá được dòng đã lưu trữ từ phiên
+    /// trước, thay vì để dòng cũ sống mãi trong hộp thư chung.
+    public init(previous: [SGConversationSummary] = []) {
+        self.previousByKey = Dictionary(
+            previous
+                .filter { $0.key.account.platform == .telegram }
+                .map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+    }
+
+    public var trackedCount: Int { previousByKey.count }
+
+    public mutating func changes(
+        accountID: String,
+        current snapshots: [SGTelegramConversationSnapshot],
+        isComplete: Bool
+    ) -> [SGInboxChange] {
+        guard let account = SGTelegramInboxAdapter.accountKey(accountID: accountID) else {
+            return []
+        }
+        // Chỉ nhận snapshot của đúng nick này; snapshot nick khác lọt vào
+        // (đổi nick giữa chừng) không được ghi đè/xoá dữ liệu nick này.
+        var currentByKey: [SGConversationKey: SGConversationSummary] = [:]
+        for snapshot in snapshots where snapshot.accountID
+            .trimmingCharacters(in: .whitespacesAndNewlines) == account.localAccountID {
+            guard var summary = SGTelegramInboxAdapter.summary(from: snapshot) else {
+                continue
+            }
+            if let previous = previousByKey[summary.key] {
+                if summary.customerID == nil { summary.customerID = previous.customerID }
+                if summary.tags.isEmpty { summary.tags = previous.tags }
+            }
+            currentByKey[summary.key] = summary
+        }
+
+        var result: [SGInboxChange] = []
+        for (key, summary) in currentByKey where previousByKey[key] != summary {
+            result.append(.upsert(summary))
+        }
+        if isComplete {
+            for key in previousByKey.keys
+            where key.account == account && currentByKey[key] == nil {
+                result.append(.remove(key))
+            }
+            // Baseline đầy đủ: thay hẳn, nhưng giữ nguyên mục của nick
+            // khác nếu seed lỡ chứa (init đã lọc Telegram, chưa lọc nick).
+            previousByKey = previousByKey.filter { $0.key.account != account }
+            for (key, summary) in currentByKey { previousByKey[key] = summary }
+        } else {
+            for (key, summary) in currentByKey { previousByKey[key] = summary }
+        }
+        return result.sorted { $0.key.description < $1.key.description }
+    }
+}

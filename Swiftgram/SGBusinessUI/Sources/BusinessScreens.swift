@@ -647,33 +647,146 @@ public struct SGBusinessSuiteHomeView: View {
 
 /// Bản bọc có điều hướng riêng, tiện cho xem trước và nhúng từ UIKit.
 ///
-/// Cổng khoá Business Suite nằm ở đây: bật khoá Face ID/mật mã thì mở
-/// Business Suite (từ Cài đặt hoặc tab CRM) phải xác thực trước khi
-/// thấy dữ liệu; rời app quá thời gian ân hạn cũng khoá lại. Khi app
-/// không còn ở tiền cảnh, lớp che phủ kín nội dung để ảnh màn hình đa
-/// nhiệm không lộ CRM (tầng app còn một lớp phủ UIKit trên toàn cửa
-/// sổ cho cả phần ngoài Business Suite).
+/// Cổng khoá Business Suite nằm ở `SGBusinessLockGateView`: bật khoá
+/// Face ID/mật mã thì mở Business Suite (từ Cài đặt hoặc tab CRM) phải
+/// xác thực trước khi thấy dữ liệu; rời app quá thời gian ân hạn cũng
+/// khoá lại. Khi app không còn ở tiền cảnh, lớp che phủ kín nội dung
+/// để ảnh màn hình đa nhiệm không lộ CRM (tầng app còn một lớp phủ
+/// UIKit trên toàn cửa sổ cho cả phần ngoài Business Suite).
 public struct SGBusinessSuiteRootView: View {
     public let data: SGBusinessHomeData
     public let actions: SGBusinessUIActions
     public weak var wrapperController: LegacyController?
 
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var isLocked: Bool
     @State private var privacySettings: SGPrivacySettings
-    @State private var isUnlocking = false
-    @State private var unlockError: String?
-    @State private var backgroundedAt: Date?
 
     public init(data: SGBusinessHomeData, actions: SGBusinessUIActions = SGBusinessUIActions(), wrapperController: LegacyController? = nil) {
         self.data = data
         self.actions = actions
         self.wrapperController = wrapperController
-        _isLocked = State(initialValue: data.privacy.lockRequiredAtEntry)
         _privacySettings = State(initialValue: data.privacy.settings)
     }
 
-    private var settings: SGPrivacySettings { privacySettings }
+    public var body: some View {
+        SGBusinessLockGateView(
+            privacy: data.privacy,
+            settings: privacySettings,
+            onUnlock: actions.onUnlockBusinessSuite
+        ) { _ in
+            NavigationView {
+                SGBusinessSuiteHomeView(data: data, actions: actions, wrapperController: wrapperController) { summary in
+                    privacySettings = summary.settings
+                }
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
+/// Gốc màn chat mở thẳng từ tab Chat (chạm dòng Zalo/Facebook): vào
+/// đúng hội thoại đó, KHÔNG qua trang chủ Business Suite/Hộp thư
+/// chung. Quay lại một cấp là về tab Chat vì controller này được push
+/// thẳng lên ngăn xếp của tab Chat và nút quay lại của wrapper
+/// (`tgNavigationBackButton`, cùng cơ chế trang chủ Business Suite)
+/// pop đúng controller này; không có cấp trung gian nào để lùi nhầm.
+///
+/// Vẫn qua cổng khoá như Business Suite: bật khoá Face ID/mật mã thì
+/// phải xác thực trước khi thấy lịch sử/gửi tin, mở thẳng từ tab Chat
+/// không vòng qua khoá. Đang khoá lúc mới mở thì chưa dựng màn chat
+/// (chưa nạp lịch sử, chưa đánh dấu đã đọc); đã mở rồi mà khoá lại
+/// khi rời app thì giữ nguyên màn chat dưới lớp khoá để không mất
+/// nội dung đang soạn.
+public struct SGExternalChatRootView: View {
+    public let summary: SGConversationSummary
+    public let data: SGBusinessHomeData
+    public let actions: SGBusinessUIActions
+    public weak var wrapperController: LegacyController?
+
+    @State private var hasOpenedChat: Bool
+
+    public init(
+        summary: SGConversationSummary,
+        data: SGBusinessHomeData = SGBusinessHomeData(),
+        actions: SGBusinessUIActions = SGBusinessUIActions(),
+        wrapperController: LegacyController? = nil
+    ) {
+        // Tóm tắt mới nhất trong dữ liệu (nếu còn) thắng bản chụp ở
+        // dòng vừa chạm: tên/chưa đọc/cần trả lời không bị cũ.
+        self.summary = data.conversations.first(where: { $0.key == summary.key }) ?? summary
+        self.data = data
+        self.actions = actions
+        self.wrapperController = wrapperController
+        _hasOpenedChat = State(initialValue: !data.privacy.lockRequiredAtEntry)
+    }
+
+    public var body: some View {
+        SGBusinessLockGateView(
+            privacy: data.privacy,
+            settings: data.privacy.settings,
+            onUnlock: actions.onUnlockBusinessSuite
+        ) { isLocked in
+            Group {
+                if isLocked && !hasOpenedChat {
+                    Color(UIColor.systemBackground)
+                        .ignoresSafeArea()
+                } else {
+                    NavigationView {
+                        SGExternalChatView(
+                            summary: summary,
+                            accountName: data.accounts
+                                .first(where: { $0.key == summary.key.account })?.displayName,
+                            actions: actions.chatActions ?? SGChatActions(),
+                            quickReplies: SGChatQuickReply.from(rules: data.rules),
+                            sendBlockedReason: actions.chatSendBlockedReason?(summary),
+                            avatarImageProvider: actions.avatarImageDataProvider.map { provider in
+                                { key in provider(key).flatMap { UIImage(data: $0) } }
+                            },
+                            // Push thẳng từ tab Chat: không nút Đóng của
+                            // sheet, quay lại bằng nút của wrapper.
+                            onCancel: nil
+                        )
+                        .tgNavigationBackButton(wrapperController: wrapperController)
+                    }
+                    .navigationViewStyle(.stack)
+                }
+            }
+            .onChange(of: isLocked) { locked in
+                if !locked { hasOpenedChat = true }
+            }
+        }
+    }
+}
+
+/// Cổng khoá dùng chung cho trang chủ Business Suite và màn chat mở
+/// thẳng từ tab Chat. Nội dung nhận trạng thái khoá hiện tại để tự
+/// quyết định dựng sớm hay chờ mở khoá; cổng tự che + khoá chạm/
+/// VoiceOver, tự xin xác thực khi mở và khi quay lại tiền cảnh quá
+/// thời gian ân hạn, và tự mở khi người dùng tắt khoá trong cài đặt
+/// quyền riêng tư (settings mới truyền vào qua `settings`).
+struct SGBusinessLockGateView<Content: View>: View {
+    let privacy: SGPrivacySummary
+    let settings: SGPrivacySettings
+    let onUnlock: (() async -> String?)?
+    @ViewBuilder let content: (Bool) -> Content
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isLocked: Bool
+    @State private var isUnlocking = false
+    @State private var unlockError: String?
+    @State private var backgroundedAt: Date?
+
+    init(
+        privacy: SGPrivacySummary,
+        settings: SGPrivacySettings,
+        onUnlock: (() async -> String?)?,
+        @ViewBuilder content: @escaping (Bool) -> Content
+    ) {
+        self.privacy = privacy
+        self.settings = settings
+        self.onUnlock = onUnlock
+        self.content = content
+        _isLocked = State(initialValue: privacy.lockRequiredAtEntry)
+    }
 
     private var shouldCover: Bool {
         let visibility: SGAppVisibility
@@ -687,22 +800,13 @@ public struct SGBusinessSuiteRootView: View {
             settings: settings, visibility: visibility, isLocked: isLocked)
     }
 
-    public var body: some View {
+    var body: some View {
         ZStack {
-            NavigationView {
-                SGBusinessSuiteHomeView(data: data, actions: actions, wrapperController: wrapperController) { summary in
-                    privacySettings = summary.settings
-                    if !summary.settings.appLockEnabled {
-                        isLocked = false
-                        backgroundedAt = nil
-                    }
-                }
-            }
-            .navigationViewStyle(.stack)
-            // Đang khoá thì nội dung dưới không nhận chạm và không đọc
-            // được bằng VoiceOver qua lớp khoá.
-            .disabled(isLocked)
-            .accessibilityHidden(isLocked)
+            content(isLocked)
+                // Đang khoá thì nội dung dưới không nhận chạm và không
+                // đọc được bằng VoiceOver qua lớp khoá.
+                .disabled(isLocked)
+                .accessibilityHidden(isLocked)
 
             if isLocked {
                 lockScreen
@@ -713,6 +817,12 @@ public struct SGBusinessSuiteRootView: View {
         }
         .onAppear {
             if isLocked { unlock() }
+        }
+        .onChange(of: settings.appLockEnabled) { enabled in
+            if !enabled {
+                isLocked = false
+                backgroundedAt = nil
+            }
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -744,7 +854,7 @@ public struct SGBusinessSuiteRootView: View {
 
     private func unlock() {
         guard !isUnlocking else { return }
-        guard let onUnlock = actions.onUnlockBusinessSuite else {
+        guard let onUnlock else {
             unlockError = "Chưa nối xác thực nên chưa mở khoá được. Cập nhật ứng dụng rồi thử lại."
             return
         }
@@ -770,7 +880,7 @@ public struct SGBusinessSuiteRootView: View {
                 .accessibilityHidden(true)
             Text("Business Suite đã khoá")
                 .font(.headline)
-            Text("Xác thực bằng \(data.privacy.authenticationLabel ?? "Face ID hoặc mật mã máy") để xem dữ liệu khách hàng.")
+            Text("Xác thực bằng \(privacy.authenticationLabel ?? "Face ID hoặc mật mã máy") để xem dữ liệu khách hàng.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

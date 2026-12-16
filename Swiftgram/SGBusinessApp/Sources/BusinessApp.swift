@@ -49,6 +49,7 @@ public final class SGBusinessApp: @unchecked Sendable {
     final class SGTelegramRuntime: @unchecked Sendable {
         private let lock = NSLock()
         private var _sender: (any SGTelegramMessageSender)?
+        private var _groupEngine: (any SGTelegramGroupEngine)?
         private var _drainer: SGTelegramJobDrainer?
         var sender: (any SGTelegramMessageSender)? {
             lock.lock(); defer { lock.unlock() }
@@ -57,6 +58,14 @@ public final class SGBusinessApp: @unchecked Sendable {
         func setSender(_ sender: (any SGTelegramMessageSender)?) {
             lock.lock(); defer { lock.unlock() }
             _sender = sender
+        }
+        var groupEngine: (any SGTelegramGroupEngine)? {
+            lock.lock(); defer { lock.unlock() }
+            return _groupEngine
+        }
+        func setGroupEngine(_ engine: (any SGTelegramGroupEngine)?) {
+            lock.lock(); defer { lock.unlock() }
+            _groupEngine = engine
         }
         func drainer(
             jobStore: any SGJobStore,
@@ -922,11 +931,17 @@ public final class SGBusinessApp: @unchecked Sendable {
                 guard var job = issues.first(where: { $0.id == jobID }) else {
                     return "Tác vụ không còn trong danh sách cần xử lý."
                 }
+                // File media staged: đánh dấu đã gửi/xoá tác vụ thì
+                // xoá file; đánh dấu chưa gửi giữ file để gửi lại tay
+                // từ bong bóng chat; xếp lại chuyển ref sang job mới.
+                let mediaRef = job.payload?.channel == .zaloMedia
+                    ? job.payload?.attachmentRef : nil
                 switch resolution {
                 case .markSent:
                     guard job.transition(to: .succeeded) else { return "Tác vụ này không đánh dấu đã gửi được." }
                     job.updatedAt = Date()
                     self.sqliteStore.upsertJob(job)
+                    if let mediaRef { SGZaloMediaOutbox().remove(ref: mediaRef) }
                 case .markFailed:
                     guard job.transition(to: .failed) else { return "Tác vụ này không đánh dấu chưa gửi được." }
                     job.updatedAt = Date()
@@ -949,8 +964,12 @@ public final class SGBusinessApp: @unchecked Sendable {
                         return "Không xếp lại được tác vụ."
                     }
                     self.sqliteStore.deleteJob(id: job.id)
+                    if job.account.platform == .zalo {
+                        self.drainZaloJobs(key: job.account)
+                    }
                 case .delete:
                     self.sqliteStore.deleteJob(id: job.id)
+                    if let mediaRef { SGZaloMediaOutbox().remove(ref: mediaRef) }
                 }
                 return nil
             },

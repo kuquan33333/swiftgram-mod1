@@ -41,6 +41,7 @@ swift_library(
     deps = [
         ":SGBusinessApp",
         "//Swiftgram/SGBusinessCore:SGBusinessCore",
+        "//Swiftgram/SGUnifiedInbox:SGUnifiedInbox",
         "//Swiftgram/SGFacebookPage:SGFacebookPage",
         "//Swiftgram/SGAIEngine:SGAIEngine",
     ],

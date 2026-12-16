@@ -12,6 +12,7 @@ import SGBusinessCore
 import SGBusinessStorage
 import SGBusinessUI
 import SGUnifiedInbox
+import SGZaloWeb
 
 /// Quản lý quyền riêng tư Business Suite ở tầng app: cài đặt bền vững,
 /// xác thực Face ID/Touch ID/mật mã (LocalAuthentication), che màn hình
@@ -190,9 +191,14 @@ public final class SGBusinessPrivacyManager: @unchecked Sendable {
                 : "Xác thực để tắt khoá Business Suite") {
             return error
         }
-        lock.lock()
-        _settings.appLockEnabled = enabled
-        lock.unlock()
+        // NSLock.lock() không dùng trực tiếp trong ngữ cảnh async
+        // (lỗi biên dịch warnings-as-errors): khoá trong closure đồng bộ.
+        let applyLockState: () -> Void = {
+            lock.lock()
+            defer { lock.unlock() }
+            _settings.appLockEnabled = enabled
+        }
+        applyLockState()
         persist()
         refreshCover()
         return nil
@@ -486,6 +492,8 @@ extension SGBusinessApp {
         }
         SGBusinessKeychain().deleteAll()
         mediaCache.clearAll()
+        // File media staged chờ gửi cũng là dữ liệu Business trên máy.
+        SGZaloMediaOutbox().removeAll()
 
         // Trạng thái trong bộ nhớ về như mới: không để khách/hội thoại
         // cũ hiện tiếp từ RAM sau khi đĩa đã sạch.

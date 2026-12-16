@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import SGBusinessCore
 
 // MARK: - Mô hình tin nhắn cho màn chat Zalo/Facebook
@@ -11,6 +12,9 @@ import SGBusinessCore
 // Fanpage (`SGFacebookPageTransport.sendMessage`) chỉ gửi được tin chữ.
 // Vì vậy màn hình này nhận dữ liệu qua `SGChatActions` do tầng app cấp,
 // thiếu action nào thì hiện rõ "chưa nối/chưa hỗ trợ", không giả vờ đã gửi.
+// Vòng media: composer chọn ảnh/video (PHPicker, không xin quyền thư
+// viện ảnh) + file (Files), xem trước, chú thích, gửi qua action media
+// của tầng app (job Zalo); nền tảng chưa nối media vẫn báo chưa hỗ trợ.
 
 public enum SGChatMessageState: String, Equatable, Sendable {
     /// Đang gọi action gửi, chưa có kết quả.
@@ -26,8 +30,11 @@ public enum SGChatMessageState: String, Equatable, Sendable {
 
 public enum SGChatMessageKind: Equatable, Sendable {
     case text
-    /// Tin đính kèm (ảnh/file/ghi âm/sticker...) mà bản này chưa hiển thị
-    /// được. Nhãn kèm theo để hiện rõ, không vẽ khung giả.
+    /// Media/file mình gửi qua hàng đợi job (hiện nhãn + tên file +
+    /// chú thích; bản này chưa xem lại được nội dung đã gửi trong app).
+    case media(label: String, fileNames: [String])
+    /// Tin đính kèm đến (ảnh/file/ghi âm/sticker...) mà bản này chưa
+    /// hiển thị được. Nhãn kèm theo để hiện rõ, không vẽ khung giả.
     case unsupported(label: String)
 }
 
@@ -40,6 +47,10 @@ public struct SGChatMessage: Identifiable, Equatable, Sendable {
     public var sentAt: Date
     public var state: SGChatMessageState
     public var kind: SGChatMessageKind
+    /// Lý do cụ thể khi failed/unknown (file quá lớn, đuôi bị cấm,
+    /// phiên hết hạn...), do tầng app dịch từ lỗi job. Nil thì UI
+    /// hiện câu mặc định theo trạng thái.
+    public var stateDetail: String?
 
     public init(
         id: String,
@@ -48,7 +59,8 @@ public struct SGChatMessage: Identifiable, Equatable, Sendable {
         senderName: String? = nil,
         sentAt: Date,
         state: SGChatMessageState = .sent,
-        kind: SGChatMessageKind = .text
+        kind: SGChatMessageKind = .text,
+        stateDetail: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -57,6 +69,12 @@ public struct SGChatMessage: Identifiable, Equatable, Sendable {
         self.sentAt = sentAt
         self.state = state
         self.kind = kind
+        self.stateDetail = stateDetail
+    }
+
+    public var isMedia: Bool {
+        if case .media = kind { return true }
+        return false
     }
 
     /// Bong bóng lạc quan do màn hình tự tạo trước khi có kết quả gửi.
@@ -129,8 +147,18 @@ public struct SGChatActions {
     /// trả ([], nil) khi hội thoại thật sự chưa có tin hiển thị được.
     public var onLoadMessages: ((SGConversationSummary) async -> ([SGChatMessage]?, String?))?
     /// Gửi tin chữ qua đúng nick/Page của hội thoại (xếp job + drain ở
-    /// tầng app). Chỉ tin chữ: transport hiện tại chưa gửi được media.
+    /// tầng app).
     public var onSendText: ((SGConversationSummary, String) async -> (SGChatMessage?, String?))?
+    /// Gửi media/file + chú thích qua hàng đợi job của nick Zalo.
+    /// Cùng hợp đồng kết quả như gửi chữ: trả lỗi = chắc chắn chưa
+    /// xếp/gửi, trả (nil, nil) hoặc tin `.unknown` = không rõ, UI
+    /// không cho gửi lại để tránh trùng. Nil action = nền tảng này
+    /// chưa gửi media trong app, composer báo rõ chưa hỗ trợ.
+    public var onSendMedia: ((SGConversationSummary, String, [SGMediaAttachmentDraft]) async -> (SGChatMessage?, String?))?
+    /// Gửi lại tay một bong bóng media `failed` sau khi mở lại app:
+    /// tầng app lấy file staged của job cũ xếp job mới. Chỉ gọi cho
+    /// tin failed; tin unknown không bao giờ đi đường này.
+    public var onRetryMedia: ((SGConversationSummary, SGChatMessage) async -> (SGChatMessage?, String?))?
     /// AI gợi ý câu trả lời dựa trên các tin đang hiển thị.
     public var onSuggestReply: ((SGConversationSummary, [SGChatMessage]) async -> (SGChatSuggestion?, String?))?
     /// Đánh dấu đã đọc khi mở hội thoại.
@@ -139,16 +167,21 @@ public struct SGChatActions {
     public init(
         onLoadMessages: ((SGConversationSummary) async -> ([SGChatMessage]?, String?))? = nil,
         onSendText: ((SGConversationSummary, String) async -> (SGChatMessage?, String?))? = nil,
+        onSendMedia: ((SGConversationSummary, String, [SGMediaAttachmentDraft]) async -> (SGChatMessage?, String?))? = nil,
+        onRetryMedia: ((SGConversationSummary, SGChatMessage) async -> (SGChatMessage?, String?))? = nil,
         onSuggestReply: ((SGConversationSummary, [SGChatMessage]) async -> (SGChatSuggestion?, String?))? = nil,
         onMarkRead: ((SGConversationSummary) -> Void)? = nil
     ) {
         self.onLoadMessages = onLoadMessages
         self.onSendText = onSendText
+        self.onSendMedia = onSendMedia
+        self.onRetryMedia = onRetryMedia
         self.onSuggestReply = onSuggestReply
         self.onMarkRead = onMarkRead
     }
 
     public var canSendText: Bool { onSendText != nil }
+    public var canSendMedia: Bool { onSendMedia != nil }
     public var canSuggestReply: Bool { onSuggestReply != nil }
 }
 
@@ -192,6 +225,14 @@ public struct SGExternalChatView: View {
     @State private var didReplySuccessfully = false
     @State private var didMarkRead = false
     @State private var focusToken = 0
+    /// Đính kèm đã chọn, đang xem trước trong composer, chưa gửi.
+    @State private var pendingAttachments: [SGMediaAttachmentDraft] = []
+    @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
+    @State private var isLoadingAttachments = false
+    /// File của bong bóng media failed trong phiên này, giữ để gửi
+    /// lại tay ngay; mở lại app thì gửi lại qua file staged của job.
+    @State private var retainedMediaDrafts: [String: [SGMediaAttachmentDraft]] = [:]
 
     private enum LoadState: Equatable {
         case loading
@@ -241,6 +282,19 @@ public struct SGExternalChatView: View {
         return nil
     }
     private var canSendNow: Bool { sendNotice == nil }
+    /// Gửi media được khi nick không bị khoá gửi và tầng app đã nối
+    /// action media cho hội thoại này (hiện chỉ Zalo).
+    private var mediaSendNotice: String? {
+        if platform != .zalo || !actions.canSendMedia {
+            return "Gửi ảnh/file chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được qua Zalo đã kết nối; mở app gốc để gửi ảnh/file."
+        }
+        if let sendBlockedReason, !sendBlockedReason.isEmpty { return sendBlockedReason }
+        return nil
+    }
+    private var canSendMediaNow: Bool { mediaSendNotice == nil }
+    private var hasComposerContent: Bool {
+        !trimmedDraft.isEmpty || !pendingAttachments.isEmpty
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -260,14 +314,14 @@ public struct SGExternalChatView: View {
         .background(Color(UIColor.systemGroupedBackground))
         // Đang soạn dở thì không cho vuốt đóng sheet làm mất nội dung;
         // nút Đóng sẽ hỏi xác nhận, Huỷ ở lại màn chat.
-        .interactiveDismissDisabled(!trimmedDraft.isEmpty)
+        .interactiveDismissDisabled(hasComposerContent)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let onCancel {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Đóng") {
-                        if trimmedDraft.isEmpty {
+                        if !hasComposerContent {
                             onCancel()
                         } else {
                             confirmingClose = true
@@ -286,7 +340,7 @@ public struct SGExternalChatView: View {
             Button("Bỏ và đóng", role: .destructive) { onCancel?() }
             Button("Huỷ", role: .cancel) {}
         } message: {
-            Text("Nội dung trong ô nhập chưa được gửi và sẽ mất khi đóng hội thoại.")
+            Text("Nội dung và ảnh/file đang chọn chưa được gửi và sẽ mất khi đóng hội thoại.")
         }
         .alert(
             "Chưa hỗ trợ",
@@ -312,6 +366,29 @@ public struct SGExternalChatView: View {
                 )
             }
             .navigationViewStyle(.stack)
+        }
+        // PHPicker chạy ngoài tiến trình: người dùng tự chọn ảnh/video,
+        // app không xin quyền thư viện ảnh và không thấy ảnh chưa chọn.
+        .sheet(isPresented: $showingPhotoPicker) {
+            SGChatPhotoPicker(
+                selectionLimit: max(
+                    1, SGMediaAttachmentDraft.maxBatchCount - pendingAttachments.count),
+                onFinish: { drafts, error in
+                    showingPhotoPicker = false
+                    addPendingAttachments(drafts, loadError: error)
+                },
+                onCancel: { showingPhotoPicker = false }
+            )
+            .ignoresSafeArea()
+        }
+        // Files: hệ thống cấp quyền đọc đúng file đã chọn qua
+        // security-scoped URL, không cần quyền thư mục.
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            importFiles(result)
         }
         .task {
             await loadMessages()
@@ -593,16 +670,30 @@ public struct SGExternalChatView: View {
 
     private var composerBar: some View {
         VStack(spacing: 6) {
-            if let sendNotice {
+            // Đang chọn đính kèm thì lý do khoá gửi media là lý do
+            // hiện; còn lại hiện lý do khoá gửi chữ như trước.
+            if let notice = pendingAttachments.isEmpty ? sendNotice : mediaSendNotice {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "pause.circle.fill")
                         .foregroundColor(.orange)
                         .accessibilityHidden(true)
-                    Text(sendNotice)
+                    Text(notice)
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer(minLength: 0)
                 }
+            }
+            if isLoadingAttachments {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Đang đọc ảnh/file đã chọn…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 0)
+                }
+            }
+            if !pendingAttachments.isEmpty {
+                pendingAttachmentPreview
             }
             if !quickReplies.isEmpty || actions.canSuggestReply {
                 HStack(spacing: 8) {
@@ -626,7 +717,7 @@ public struct SGExternalChatView: View {
                     RoundedRectangle(cornerRadius: 18)
                         .fill(Color(UIColor.secondarySystemBackground))
                     if draft.isEmpty {
-                        Text("Nhắn tin…")
+                        Text(pendingAttachments.isEmpty ? "Nhắn tin…" : "Thêm chú thích…")
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 10)
@@ -637,9 +728,9 @@ public struct SGExternalChatView: View {
                         .frame(height: composerHeight)
                         .padding(.horizontal, 4)
                 }
-                if trimmedDraft.isEmpty {
+                if !hasComposerContent {
                     Button {
-                        unsupportedNotice = "Ghi âm chưa hỗ trợ gửi qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được tin chữ."
+                        unsupportedNotice = "Ghi âm chưa hỗ trợ gửi qua \(SGPlatformBadge.name(platform)) trong app ở bản này."
                     } label: {
                         Image(systemName: "mic.fill")
                             .font(.title3)
@@ -648,16 +739,21 @@ public struct SGExternalChatView: View {
                     }
                     .accessibilityLabel("Ghi âm, chưa hỗ trợ")
                 } else {
+                    // Có đính kèm thì nút gửi theo cổng media, chữ
+                    // trong ô nhập thành chú thích của lô file.
+                    let sendEnabled = pendingAttachments.isEmpty
+                        ? canSendNow : canSendMediaNow
                     Button {
                         sendDraft()
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundColor(canSendNow ? .accentColor : .secondary)
+                            .foregroundColor(sendEnabled ? .accentColor : .secondary)
                             .frame(width: 44, height: 44)
                     }
-                    .disabled(!canSendNow)
-                    .accessibilityLabel("Gửi tin")
+                    .disabled(!sendEnabled || isLoadingAttachments)
+                    .accessibilityLabel(
+                        pendingAttachments.isEmpty ? "Gửi tin" : "Gửi ảnh/file đã chọn")
                 }
             }
         }
@@ -687,6 +783,118 @@ public struct SGExternalChatView: View {
         .buttonStyle(.plain)
     }
 
+    /// Xem trước đính kèm đã chọn: ảnh hiện thumbnail, file/video
+    /// hiện biểu tượng + tên + dung lượng; xoá từng file trước khi gửi.
+    private var pendingAttachmentPreview: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(pendingAttachments) { attachment in
+                        VStack(spacing: 3) {
+                            ZStack(alignment: .topTrailing) {
+                                attachmentThumbnail(attachment)
+                                Button {
+                                    pendingAttachments.removeAll { $0.id == attachment.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.white)
+                                        .background(Circle().fill(Color.black.opacity(0.55)))
+                                        .frame(width: 28, height: 28)
+                                }
+                                .accessibilityLabel("Bỏ \(attachment.fileName)")
+                            }
+                            Text(attachment.fileName)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .frame(width: 72)
+                            Text(SGMediaAttachmentDraft.sizeText(attachment.data.count))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            Text("\(pendingAttachments.count) file · \(SGMediaAttachmentDraft.sizeText(pendingAttachments.reduce(0) { $0 + $1.data.count })) · chữ trong ô nhập sẽ là chú thích")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentThumbnail(_ attachment: SGMediaAttachmentDraft) -> some View {
+        if attachment.isImage, let image = UIImage(data: attachment.data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 72, height: 72)
+                .clipped()
+                .cornerRadius(10)
+                .accessibilityLabel("Ảnh \(attachment.fileName)")
+        } else {
+            VStack(spacing: 4) {
+                Image(systemName: attachment.isVideo ? "video.fill" : "doc.fill")
+                    .font(.title2)
+                Text(attachment.kindLabel)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundColor(.secondary)
+            .frame(width: 72, height: 72)
+            .background(Color(UIColor.secondarySystemBackground))
+            .cornerRadius(10)
+            .accessibilityLabel("\(attachment.kindLabel) \(attachment.fileName)")
+        }
+    }
+
+    /// Nhận đính kèm từ trình chọn: kiểm tra cả lô (số lượng, dung
+    /// lượng, kích thước ảnh) trước khi đưa vào preview; file hỏng
+    /// bị loại kèm lý do, file tốt vẫn giữ.
+    private func addPendingAttachments(
+        _ drafts: [SGMediaAttachmentDraft], loadError: String?
+    ) {
+        isLoadingAttachments = false
+        var accepted: [SGMediaAttachmentDraft] = []
+        var problems: [String] = []
+        if let loadError, !loadError.isEmpty { problems.append(loadError) }
+        for draft in drafts {
+            if let error = draft.validationError {
+                problems.append(error)
+            } else {
+                accepted.append(draft)
+            }
+        }
+        let combined = pendingAttachments + accepted
+        if let batchError = SGMediaAttachmentDraft.batchValidationError(combined),
+           !accepted.isEmpty {
+            // Lô vượt trần: giữ nguyên preview cũ, báo rõ để bỏ bớt.
+            bannerError = batchError
+            return
+        }
+        pendingAttachments = combined
+        bannerError = problems.isEmpty ? nil : problems.joined(separator: "\n")
+        if !accepted.isEmpty { focusToken += 1 }
+    }
+
+    private func importFiles(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            // Huỷ chọn file không phải lỗi, không xoá preview đang có.
+            if (error as? CocoaError)?.code == .userCancelled { return }
+            bannerError = "Không đọc được file đã chọn: \(error.localizedDescription)"
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            isLoadingAttachments = true
+            Task {
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    SGChatAttachmentLoader.loadFiles(urls: urls)
+                }.value
+                await MainActor.run {
+                    addPendingAttachments(loaded.drafts, loadError: loaded.error)
+                }
+            }
+        }
+    }
+
     private var attachmentMenu: some View {
         Menu {
             Button {
@@ -702,20 +910,37 @@ public struct SGExternalChatView: View {
                 }
                 .disabled(isSuggesting)
             }
-            // Transport hiện tại chỉ gửi tin chữ: hiện rõ chưa hỗ trợ,
-            // không mở trình chọn ảnh/file rồi bỏ đó.
-            Button {
-                unsupportedNotice = "Gửi ảnh chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được tin chữ; mở app gốc để gửi ảnh."
-            } label: {
-                Label("Ảnh (chưa hỗ trợ)", systemImage: "photo")
+            if actions.canSendMedia, platform == .zalo {
+                // Chọn xong mới xem trước + thêm chú thích, chưa gửi
+                // ngay; nick đang bị khoá gửi thì nút gửi khoá kèm lý do.
+                Button {
+                    showingPhotoPicker = true
+                } label: {
+                    Label("Ảnh hoặc video", systemImage: "photo")
+                }
+                .disabled(isLoadingAttachments)
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    Label("File", systemImage: "doc")
+                }
+                .disabled(isLoadingAttachments)
+            } else {
+                // Nền tảng chưa nối media: hiện rõ chưa hỗ trợ, không
+                // mở trình chọn ảnh/file rồi bỏ đó.
+                Button {
+                    unsupportedNotice = mediaSendNotice
+                } label: {
+                    Label("Ảnh (chưa hỗ trợ)", systemImage: "photo")
+                }
+                Button {
+                    unsupportedNotice = mediaSendNotice
+                } label: {
+                    Label("File (chưa hỗ trợ)", systemImage: "doc")
+                }
             }
             Button {
-                unsupportedNotice = "Gửi file chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được tin chữ; mở app gốc để gửi file."
-            } label: {
-                Label("File (chưa hỗ trợ)", systemImage: "doc")
-            }
-            Button {
-                unsupportedNotice = "Ghi âm chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này. Hiện chỉ gửi được tin chữ."
+                unsupportedNotice = "Ghi âm chưa hỗ trợ qua \(SGPlatformBadge.name(platform)) trong app ở bản này."
             } label: {
                 Label("Ghi âm (chưa hỗ trợ)", systemImage: "mic")
             }
@@ -741,6 +966,11 @@ public struct SGExternalChatView: View {
         if let loaded {
             let merged = Self.merged(loaded: loaded, current: messages)
             if merged != messages { messages = merged }
+            // Tin media đã gửi hoặc chưa rõ kết quả thì không còn
+            // đường gửi lại trong phiên: bỏ dữ liệu file đang giữ tạm.
+            for message in merged where message.state == .sent || message.state == .unknown {
+                retainedMediaDrafts.removeValue(forKey: message.id)
+            }
             loadState = .loaded
             // Nạp lặng không xoá banner lỗi gửi đang hiện, cũng không
             // bật banner mới chỉ vì một vòng poll.
@@ -758,9 +988,27 @@ public struct SGExternalChatView: View {
         return (loaded + localOnly).sorted { $0.sentAt < $1.sentAt }
     }
 
-    // MARK: Gửi tin chữ
+    // MARK: Gửi tin chữ / media
 
     private func sendDraft() {
+        if !pendingAttachments.isEmpty {
+            guard canSendMediaNow else {
+                bannerError = mediaSendNotice
+                return
+            }
+            if let batchError = SGMediaAttachmentDraft.batchValidationError(
+                pendingAttachments) {
+                bannerError = batchError
+                return
+            }
+            let caption = trimmedDraft
+            let attachments = pendingAttachments
+            draft = ""
+            pendingAttachments = []
+            suggestion = nil
+            enqueueMediaSend(caption: caption, attachments: attachments)
+            return
+        }
         let text = trimmedDraft
         guard !text.isEmpty else { return }
         guard canSendNow else {
@@ -769,6 +1017,68 @@ public struct SGExternalChatView: View {
         }
         draft = ""
         enqueueSend(text: text)
+    }
+
+    private func enqueueMediaSend(
+        caption: String, attachments: [SGMediaAttachmentDraft]
+    ) {
+        let local = SGChatMessage(
+            id: "local-\(UUID().uuidString)",
+            text: caption,
+            isOutgoing: true,
+            sentAt: Date(),
+            state: .sending,
+            kind: .media(
+                label: SGMediaAttachmentDraft.batchLabel(attachments),
+                fileNames: attachments.map(\.fileName))
+        )
+        messages.append(local)
+        retainedMediaDrafts[local.id] = attachments
+        Task {
+            await performMediaSend(
+                localID: local.id, caption: caption, attachments: attachments)
+        }
+    }
+
+    private func performMediaSend(
+        localID: String, caption: String,
+        attachments: [SGMediaAttachmentDraft]
+    ) async {
+        guard let onSendMedia = actions.onSendMedia else {
+            updateMessage(id: localID) { $0.state = .failed }
+            if !didReplySuccessfully { needsReply = summary.needsReply }
+            bannerError = mediaSendNotice
+            return
+        }
+        let (sent, error) = await onSendMedia(summary, caption, attachments)
+        if let sent {
+            replaceLocalBubble(id: localID, with: sent)
+            // Job đã xếp: giữ file theo mã job để job failed sau đó
+            // còn gửi lại tay được trong phiên này.
+            retainedMediaDrafts.removeValue(forKey: localID)
+            if sent.state == .queued || sent.state == .sending
+                || sent.state == .failed {
+                retainedMediaDrafts[sent.id] = attachments
+            }
+            didReplySuccessfully = true
+            needsReply = false
+            bannerError = error
+        } else if let error {
+            // Lỗi rõ ràng, chắc chắn chưa xếp/gửi: bong bóng failed
+            // kèm nút gửi lại, file vẫn giữ trong phiên.
+            updateMessage(id: localID) {
+                $0.state = .failed
+                $0.stateDetail = error
+            }
+            if !didReplySuccessfully { needsReply = summary.needsReply }
+            bannerError = error
+        } else {
+            // Không rõ kết quả: không gửi lại, bỏ file giữ tạm.
+            updateMessage(id: localID) { $0.state = .unknown }
+            retainedMediaDrafts.removeValue(forKey: localID)
+            if !didReplySuccessfully { needsReply = summary.needsReply }
+            bannerError = "Chưa rõ ảnh/file đã gửi hay chưa. Kiểm tra trên \(SGPlatformBadge.name(platform)) trước, đừng gửi lại vội để tránh trùng tin cho khách."
+        }
     }
 
     private func sendSuggestion(_ suggestion: SGChatSuggestion) {
@@ -793,12 +1103,63 @@ public struct SGExternalChatView: View {
     }
 
     private func retry(_ message: SGChatMessage) {
+        // Chỉ tin failed (chắc chắn chưa gửi) mới gửi lại được. Tin
+        // unknown không có nút gửi lại ở UI và cũng chặn ở đây.
         guard message.state == .failed else { return }
+        if message.isMedia {
+            guard canSendMediaNow else {
+                bannerError = mediaSendNotice
+                return
+            }
+            if let attachments = retainedMediaDrafts[message.id],
+               !attachments.isEmpty {
+                updateMessage(id: message.id) {
+                    $0.state = .sending
+                    $0.stateDetail = nil
+                }
+                Task {
+                    await performMediaSend(
+                        localID: message.id, caption: message.text,
+                        attachments: attachments)
+                }
+            } else if let onRetryMedia = actions.onRetryMedia {
+                // Mở lại app: file nằm ở outbox của job cũ, tầng app
+                // xếp job mới từ file staged đó.
+                updateMessage(id: message.id) {
+                    $0.state = .sending
+                    $0.stateDetail = nil
+                }
+                Task {
+                    let (sent, error) = await onRetryMedia(summary, message)
+                    if let sent {
+                        replaceLocalBubble(id: message.id, with: sent)
+                        didReplySuccessfully = true
+                        needsReply = false
+                        bannerError = error
+                    } else if let error {
+                        updateMessage(id: message.id) {
+                            $0.state = .failed
+                            $0.stateDetail = error
+                        }
+                        bannerError = error
+                    } else {
+                        updateMessage(id: message.id) { $0.state = .unknown }
+                        bannerError = "Chưa rõ ảnh/file đã gửi hay chưa. Kiểm tra trên \(SGPlatformBadge.name(platform)) trước, đừng gửi lại vội để tránh trùng tin cho khách."
+                    }
+                }
+            } else {
+                bannerError = "Không còn file của tin này trên máy. Chọn lại ảnh/file rồi gửi."
+            }
+            return
+        }
         guard canSendNow else {
             bannerError = sendNotice
             return
         }
-        updateMessage(id: message.id) { $0.state = .sending }
+        updateMessage(id: message.id) {
+            $0.state = .sending
+            $0.stateDetail = nil
+        }
         Task { await performSend(localID: message.id, text: message.text) }
     }
 
@@ -951,6 +1312,28 @@ struct SGChatBubbleView: View {
                 Text(message.text)
                     .font(.body)
                     .foregroundColor(message.isOutgoing ? .white : .primary)
+            case .media(let label, let fileNames):
+                Label(
+                    fileNames.count > 1
+                        ? "\(label) · \(fileNames.count) file"
+                        : "\(label) · \(fileNames.first ?? "")",
+                    systemImage: Self.mediaIcon(label: label)
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(message.isOutgoing ? .white : .primary)
+                .lineLimit(2)
+                if fileNames.count > 1 {
+                    Text(fileNames.joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundColor(
+                            message.isOutgoing ? Color.white.opacity(0.85) : .secondary)
+                        .lineLimit(3)
+                }
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundColor(message.isOutgoing ? .white : .primary)
+                }
             case .unsupported(let label):
                 Label(
                     "\(label) chưa hiển thị được trong app. Mở \(platformName) để xem.",
@@ -1005,19 +1388,33 @@ struct SGChatBubbleView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             case .failed:
-                Button {
-                    onRetry?()
-                } label: {
-                    Label("Chưa gửi được · Gửi lại", systemImage: "exclamationmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.red)
-                        .frame(minHeight: 32)
+                VStack(alignment: .trailing, spacing: 1) {
+                    if let detail = message.stateDetail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundColor(.red)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Button {
+                        onRetry?()
+                    } label: {
+                        Label("Chưa gửi được · Gửi lại", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.red)
+                            .frame(minHeight: 32)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             case .unknown:
-                Label("Chưa rõ đã gửi hay chưa, kiểm tra trên \(platformName)", systemImage: "questionmark.circle.fill")
+                // Không có nút gửi lại: có thể đã tới khách, gửi nữa
+                // sẽ trùng tin.
+                Label(
+                    message.stateDetail
+                        ?? "Chưa rõ đã gửi hay chưa, kiểm tra trên \(platformName)",
+                    systemImage: "questionmark.circle.fill")
                     .font(.caption2)
                     .foregroundColor(.orange)
+                    .multilineTextAlignment(.trailing)
             case .sent:
                 EmptyView()
             }
@@ -1040,7 +1437,14 @@ struct SGChatBubbleView: View {
         }
         switch message.kind {
         case .text: parts.append(message.text)
+        case .media(let label, let fileNames):
+            parts.append("\(label) \(fileNames.joined(separator: ", "))")
+            if !message.text.isEmpty { parts.append(message.text) }
         case .unsupported(let label): parts.append("\(label) chưa hiển thị được")
+        }
+        if let detail = message.stateDetail, !detail.isEmpty,
+           message.state == .failed || message.state == .unknown {
+            parts.append(detail)
         }
         parts.append(Self.timeText(message.sentAt))
         if message.isOutgoing {
@@ -1053,6 +1457,14 @@ struct SGChatBubbleView: View {
             }
         }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    static func mediaIcon(label: String) -> String {
+        switch label {
+        case "Ảnh", "GIF": return "photo.fill"
+        case "Video": return "video.fill"
+        default: return "doc.fill"
+        }
     }
 
     static func timeText(_ date: Date) -> String {

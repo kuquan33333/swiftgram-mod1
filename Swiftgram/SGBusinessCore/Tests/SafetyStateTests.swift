@@ -136,9 +136,10 @@ final class SafetyStateTests: XCTestCase {
         XCTAssertEqual(claims.value, 1)
 
         let slots = Counter()
+        let rateAccount = account
         DispatchQueue.concurrentPerform(iterations: 50) { _ in
             if safety.acquireRateLimitSlot(
-                scope: "test", account: account, perMinute: 3, perDay: 100, now: now) {
+                scope: "test", account: rateAccount, perMinute: 3, perDay: 100, now: now) {
                 slots.increment()
             }
         }

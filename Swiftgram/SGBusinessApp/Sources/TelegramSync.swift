@@ -50,13 +50,46 @@ public extension SGBusinessApp {
 
     /// Đổ tóm tắt hội thoại Telegram vào hộp thư chung + lưu bền vững.
     /// Không sao chép lịch sử tin nhắn, không chèn peer giả vào Postbox.
+    /// Đường một lần (danh sách từng phần): chỉ upsert, không suy ra xoá
+    /// từ việc vắng mặt. Đồng bộ liên tục dùng `applyTelegramChatListChanges`.
     @discardableResult
     func syncTelegramConversations(_ snapshots: [SGTelegramConversationSnapshot]) -> Int {
         let summaries = SGTelegramInboxAdapter.summaries(from: snapshots)
-        for summary in summaries {
-            applyInboxUpsert(summary)
-            coordinator.store.upsertConversation(summary)
-        }
+        applyTelegramChatListChanges(summaries.map(SGInboxChange.upsert))
         return summaries.count
+    }
+
+    /// Baseline diff cho một nick, seed từ tóm tắt Telegram đã lưu bền
+    /// vững của đúng nick đó. Nhờ vậy lần phát đầy đủ đầu tiên sau khi
+    /// mở lại app xoá được hội thoại đã lưu trữ/xoá từ phiên trước.
+    func telegramChatListSyncState(accountID: String) -> SGTelegramChatListSyncState {
+        guard let account = SGTelegramInboxAdapter.accountKey(accountID: accountID) else {
+            return SGTelegramChatListSyncState()
+        }
+        let previous = coordinator.store.conversations(platform: .telegram)
+            .filter { $0.key.account == account }
+        return SGTelegramChatListSyncState(previous: previous)
+    }
+
+    /// Áp một lô diff chat list Telegram: lưu bền vững từng thay đổi rồi
+    /// cập nhật hộp thư chung đúng một lần cho cả lô (tránh reload/badge
+    /// nhấp nháy theo từng dòng). Lô rỗng là no-op thật: engine phát lại
+    /// danh sách không đổi không gây ghi DB hay vòng lặp giao diện.
+    /// Chỉ nhận khoá Telegram; khoá Zalo/Facebook lọt vào bị bỏ qua để
+    /// đường đồng bộ này không bao giờ xoá dữ liệu nền tảng khác.
+    @discardableResult
+    func applyTelegramChatListChanges(_ changes: [SGInboxChange]) -> Int {
+        let telegramChanges = changes.filter { $0.key.account.platform == .telegram }
+        guard !telegramChanges.isEmpty else { return 0 }
+        for change in telegramChanges {
+            switch change {
+            case .upsert(let summary):
+                coordinator.store.upsertConversation(summary)
+            case .remove(let key):
+                coordinator.store.deleteConversation(key)
+            }
+        }
+        applyInboxChanges(telegramChanges)
+        return telegramChanges.count
     }
 }

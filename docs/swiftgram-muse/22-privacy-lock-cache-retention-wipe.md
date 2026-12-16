@@ -60,9 +60,12 @@ Bổ sung ở staging, chưa push/build IPA, chưa test iPhone.
 
 ## Cần kiểm chứng khi build/iPhone
 
-- Info.plist của app gốc phải có `NSFaceIDUsageDescription` (Telegram
-  có khoá ứng dụng bằng Face ID nên gần như chắc chắn đã có; vẫn phải
-  kiểm tra trên bản build thật — thiếu khoá này iOS không hiện Face ID).
+- `NSFaceIDUsageDescription`: staging không có Info.plist overlay của
+  app gốc, nên `scripts/inject-alternate-icons.py` (hậu xử lý IPA trong
+  codemagic, trước slim) bổ sung khoá này vào Info.plist app chính khi
+  thiếu/rỗng, giữ nguyên giá trị gốc nếu Telegram đã có, verify read-back
+  và fail build nếu vẫn thiếu. Preflight chặn việc gỡ script/bước này.
+  Vẫn phải kiểm chứng prompt Face ID thật trên iPhone ở bản build thật.
 - Face ID/mật mã, lớp che đa nhiệm và cổng khoá chỉ chứng minh được
   trên iPhone thật; Linux chỉ chứng minh logic quyết định + lưu trữ.
 - Lớp vỏ tab Chat (TelegramUI) muốn avatar dùng cache có trần thì cấp
