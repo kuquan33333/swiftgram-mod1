@@ -120,6 +120,25 @@ minh preflight fail đúng; chạy lại mỗi khi sửa preflight.
     Muse/SGSettingsUI. Self-test có ca mô phỏng cả ba chiều
     sdk_frameworks + import-che-target + cycle + module_name.
 
+20. **`mapError` trên `NoError` + cache Bazel sai đường** (Codemagic
+    16/12/2026): `NoError` là enum rỗng nên closure
+    `mapError { (_: NoError) -> ... }` không bao giờ chạy — Swift cảnh
+    báo "will never be executed", warnings-as-errors thành lỗi ở
+    `SGBusinessIntegration.swift:215`. Nâng `Signal<T, NoError>` lên
+    kênh lỗi khác phải chuyển tiếp next/completed qua
+    `Signal { subscriber in ... }` + `putNext`/`putCompletion`.
+    Cache cũ khai `$HOME/.cache/bazel` (đường Linux) +
+    `/private/var/tmp/_bazel_containerhost` (Bazel ≤8, sai user) trong
+    khi Bazel 9 macOS để output base ở
+    `~/Library/Caches/bazel/_bazel_builder/<hash>` nên cache không bao
+    giờ ăn. Không cache output base (symlink/trạng thái server, vượt
+    giới hạn Codemagic 3GB cá nhân/10GB team, giữ 14 ngày, chỉ sinh từ
+    build thành công đầu tiên): chỉ cache `disk_cache` (cap GC 2G) +
+    `repository_cache` (tỉa ≤768MB) ở đường ổn định
+    `~/Library/Caches/swiftgram-bazel/…`, cờ `.bazelrc` khớp đúng
+    `cache_paths`, log restore/size trước build và `disk cache hit`
+    trong tổng kết processes sau build. Preflight chặn cả hai lớp.
+
 ## Giới hạn của preflight (không hứa quá)
 
 Preflight là kiểm tra tĩnh bằng pattern trên các module Muse, không thay

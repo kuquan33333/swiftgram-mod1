@@ -18,10 +18,22 @@ workflows:
         - telegram_api
       vars:
         BUILD_CONFIG: release_arm64
+    # Cache Bazel: CHỈ disk_cache + repository_cache ở đường ổn định do
+    # workflow tự đặt (cờ tương ứng ghi vào .bazelrc ở bước Build IPA,
+    # preflight chặn lệch đường). KHÔNG cache output base: Bazel 9 trên
+    # macOS để output base ở ~/Library/Caches/bazel/_bazel_builder/<hash>
+    # (log thật 16/12/2026), thư mục đó chứa symlink/trạng thái server/
+    # external repos và lớn hơn nhiều giới hạn cache Codemagic (3GB tài
+    # khoản cá nhân, 10GB team, giữ tối đa 14 ngày, chỉ sinh từ build
+    # THÀNH CÔNG đầu tiên — build fail không nuôi cache). Hai đường cũ
+    # $HOME/.cache/bazel (đường Linux) và /private/var/tmp/_bazel_containerhost
+    # (Bazel <=8, sai user) không chứa gì trên máy Bazel 9 nên cache cũ
+    # coi như không có. Disk cache bị cap GC 2G, repository cache bị tỉa
+    # còn <=768MB ở bước cuối để tổng < 3GB kể cả tài khoản cá nhân.
     cache:
       cache_paths:
-        - $HOME/.cache/bazel
-        - /private/var/tmp/_bazel_containerhost
+        - $HOME/Library/Caches/swiftgram-bazel/disk-cache
+        - $HOME/Library/Caches/swiftgram-bazel/repository-cache
     scripts:
       # Cổng rẻ nhất chạy trước: sai nhánh/thiếu file repo gốc/lỗi tĩnh bắt được
       # trong vài giây, không tốn 1-2 giờ build Bazel mới chết (bài học 10-*).
@@ -42,6 +54,18 @@ workflows:
             fi
           done
           python3 scripts/swiftgram-muse-preflight.py
+      - name: Kiểm chứng cache Bazel đã khôi phục (restore/size)
+        script: |
+          set -euo pipefail
+          # Codemagic khôi phục cache_paths TRƯỚC script đầu tiên; thư mục
+          # có nội dung ở đây = cache đã restore, rỗng/thiếu = build lạnh
+          # (lần đầu, cache hết hạn 14 ngày, hoặc build trước chưa thành
+          # công nên chưa sinh cache). Tạo sẵn thư mục để cache_paths luôn
+          # tồn tại lúc Codemagic thu cache, kể cả build chết trước Bazel.
+          for d in "$HOME/Library/Caches/swiftgram-bazel/disk-cache" "$HOME/Library/Caches/swiftgram-bazel/repository-cache"; do
+            mkdir -p "$d"
+            echo "Cache Bazel khôi phục: $d — dung lượng $(du -sh "$d" | cut -f1), $(find "$d" -type f | wc -l | tr -d ' ') file"
+          done
       - name: Kiểm tra secrets
         script: |
           set -euo pipefail
@@ -193,7 +217,14 @@ workflows:
           export APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')
           export BUILD_NUMBER=$(( $(git rev-list --count HEAD) + BUILD_NUMBER_OFFSET ))
           # Giới hạn song song: máy m2 ít RAM, td/CMake + Bazel chạy hết lõi dễ OOM (exit 2).
-          printf '\nbuild --jobs=4\nbuild --local_resources=memory=6144\n' >> .bazelrc
+          # Cache ổn định: disk_cache (kết quả action, cap GC 2G) +
+          # repository_cache (archive external đã tải) đúng hai đường trong
+          # cache.cache_paths — lệch một ký tự là Codemagic cache thư mục
+          # rỗng còn Bazel ghi chỗ khác (preflight chặn). Đường tuyệt đối
+          # expand từ $HOME lúc chạy, không đoán user máy build.
+          printf '\nbuild --jobs=4\nbuild --local_resources=memory=6144\nbuild --disk_cache=%s/Library/Caches/swiftgram-bazel/disk-cache\nbuild --experimental_disk_cache_gc_max_size=2G\ncommon --repository_cache=%s/Library/Caches/swiftgram-bazel/repository-cache\n' "$HOME" "$HOME" >> .bazelrc
+          echo "Cờ cache Bazel đã ghi vào .bazelrc:"
+          grep -E 'disk_cache|repository_cache' .bazelrc
           export CMAKE_BUILD_PARALLEL_LEVEL=2
           set +e
           python3 -u build-system/Make/Make.py \
@@ -209,6 +240,12 @@ workflows:
           grep -n -i -E "error:|fatal|killed|out of memory|no space|exit 2" build.log | head -60 || true
           echo "=== 120 dòng cuối ==="
           tail -120 build.log
+          # Kiểm chứng cache có ăn thật không: dòng tổng kết processes của
+          # Bazel ghi số action lấy từ disk cache (vd "123 processes: 100
+          # disk cache hit, 23 internal"). Không thấy dòng này = chưa kết
+          # luận được hit, xem dung lượng cache ở bước cuối.
+          echo "=== Cache Bazel hit (từ build.log) ==="
+          grep -i -E "disk cache hit|processes:" build.log | tail -5 || echo "Không thấy dòng processes/disk cache hit trong build.log — cache chưa ăn hoặc Make.py không in tổng kết Bazel."
           if [ "$BUILD_RC" -ne 0 ]; then exit "$BUILD_RC"; fi
           ls -la build/artifacts/
           test -f build/artifacts/Swiftgram.ipa
@@ -310,6 +347,63 @@ workflows:
           print('Kiểm tra extension gửi file/thông báo + Face ID + biểu tượng trong IPA slim OK')
           PYEOF
           ls -lh build/artifacts/
+      - name: Tỉa + báo cáo dung lượng cache Bazel trước khi Codemagic thu cache
+        script: |
+          set -euo pipefail
+          # Giới hạn cache Codemagic: 3GB (cá nhân) / 10GB (team) mỗi
+          # workflow, vượt là cache không thu được. Disk cache đã cap GC
+          # 2G bằng cờ Bazel (GC chạy lúc Bazel rảnh nên chưa chắc kịp
+          # trước khi máy tắt — vì vậy vẫn đo và cảnh báo ở đây, KHÔNG tự
+          # xoá file trong disk cache vì xoá lẻ làm hỏng tham chiếu
+          # action-cache -> CAS). Repository cache xoá lẻ an toàn (thiếu
+          # thì tải lại) nên tỉa file cũ nhất còn <=768MB. Bước này không
+          # được giết build đã ra IPA: lỗi tỉa chỉ cảnh báo.
+          python3 - <<'PYEOF'
+          import os, pathlib
+          home = pathlib.Path.home()
+          disk = home / "Library/Caches/swiftgram-bazel/disk-cache"
+          repo = home / "Library/Caches/swiftgram-bazel/repository-cache"
+          def total_bytes(root):
+              total = 0
+              for dirpath, _dirs, files in os.walk(root):
+                  for name in files:
+                      try:
+                          total += os.path.getsize(os.path.join(dirpath, name))
+                      except OSError:
+                          pass
+              return total
+          try:
+              cap = 768 * 1048576
+              entries = []
+              for dirpath, _dirs, files in os.walk(repo):
+                  for name in files:
+                      path = os.path.join(dirpath, name)
+                      try:
+                          entries.append((os.path.getmtime(path), os.path.getsize(path), path))
+                      except OSError:
+                          pass
+              entries.sort()
+              size = sum(e[1] for e in entries)
+              pruned = 0
+              for _mtime, file_size, path in entries:
+                  if size <= cap:
+                      break
+                  try:
+                      os.remove(path)
+                      size -= file_size
+                      pruned += 1
+                  except OSError:
+                      pass
+              if pruned:
+                  print(f"Đã tỉa {pruned} file repository cache cũ nhất để còn <=768MB.")
+          except Exception as exc:
+              print(f"CẢNH BÁO cache: tỉa repository cache lỗi ({exc}) — IPA không ảnh hưởng, kiểm tra dung lượng dưới đây.")
+          disk_mb = total_bytes(disk) / 1048576
+          repo_mb = total_bytes(repo) / 1048576
+          print(f"Dung lượng cache Bazel sẽ thu: disk-cache {disk_mb:.0f} MB + repository-cache {repo_mb:.0f} MB = {disk_mb + repo_mb:.0f} MB (giới hạn Codemagic 3072 MB cá nhân / 10240 MB team, giữ 14 ngày).")
+          if disk_mb + repo_mb > 3072:
+              print("CẢNH BÁO cache: tổng vượt 3GB — tài khoản cá nhân sẽ không thu được cache này; giảm cap GC disk cache hoặc nâng team rồi sửa cả preflight.")
+          PYEOF
     artifacts:
       - /Users/Shared/telegram-ios/build/artifacts/Swiftgram-slim.ipa
       - /Users/Shared/telegram-ios/build/artifacts/Swiftgram.ipa

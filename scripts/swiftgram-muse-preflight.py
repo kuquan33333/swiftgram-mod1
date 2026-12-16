@@ -1020,6 +1020,18 @@ def check(root):
                 f"import Postbox (type của Postbox, TelegramCore không "
                 f"re-export) — thêm import Postbox + khai "
                 f"submodules/Postbox/AllowedImporters.txt")
+        # (c) mapError trên Signal<T, NoError>: NoError là enum rỗng nên
+        # thân closure không bao giờ chạy, Swift cảnh báo "will never be
+        # executed" -> lỗi warnings-as-errors (SGBusinessIntegration:215,
+        # Codemagic 16/12/2026). Nâng kênh lỗi phải chuyển tiếp
+        # next/completed qua Signal { subscriber in ... } putNext/
+        # putCompletion, không mapError.
+        if re.search(r"\bmapError\s*\{\s*\(?\s*(?:\w+|_)\s*:\s*NoError\b", clean):
+            errors.append(
+                f"{src_rel} dùng mapError với tham số NoError — NoError là "
+                f"enum rỗng, thân closure không bao giờ chạy (will never be "
+                f"executed) và warnings-as-errors sẽ chết biên dịch; chuyển "
+                f"tiếp next/completed qua Signal {{ subscriber in ... }}")
 
     total_files = sum(len(m["files"]) for m in modules.values())
     return errors, warnings, infos, total_files, min_ios
@@ -1102,11 +1114,35 @@ def check_codemagic(yaml_text, warnings, root=None):
                 errors.append("codemagic.yaml: triggering push thiếu branch_patterns giới hạn 'swiftgram-muse' "
                               "— mọi push sẽ tự kích build dài")
         cache_paths = [str(p) for p in ((wf.get("cache") or {}).get("cache_paths") or [])]
-        if not any("bazel" in p for p in cache_paths):
-            errors.append("codemagic.yaml: cache.cache_paths thiếu cache Bazel (build lạnh rất lâu)")
+        # Cache Bazel chỉ đúng khi cache_paths khớp ĐÚNG hai đường ổn định
+        # mà cờ --disk_cache/--repository_cache trong .bazelrc trỏ tới.
+        # Đường cũ $HOME/.cache/bazel (Linux) và /private/var/tmp/_bazel_*
+        # (Bazel <=8) rỗng trên máy Bazel 9 (output base thật ở
+        # ~/Library/Caches/bazel/_bazel_builder/<hash>, log 16/12/2026)
+        # nên cache không bao giờ ăn. Cấm cache output base
+        # (Library/Caches/bazel, _bazel_*) vì chứa symlink/trạng thái
+        # server và vượt giới hạn Codemagic 3GB cá nhân/10GB team.
+        expected_cache_paths = [
+            "$HOME/Library/Caches/swiftgram-bazel/disk-cache",
+            "$HOME/Library/Caches/swiftgram-bazel/repository-cache",
+        ]
+        for expected in expected_cache_paths:
+            if expected not in cache_paths:
+                errors.append(
+                    f"codemagic.yaml: cache.cache_paths thiếu '{expected}' — "
+                    f"phải khớp cờ disk_cache/repository_cache ghi vào .bazelrc, "
+                    f"lệch đường là Codemagic cache thư mục rỗng")
         for p in cache_paths:
             if "ci-configuration" in p or "TELEGRAM" in p:
                 errors.append(f"codemagic.yaml: cache_paths chứa '{p}' — cấm cache file chứa secret")
+            if ".cache/bazel" in p or "_bazel_" in p or "/private/var/tmp" in p \
+                    or p.rstrip("/").endswith("Library/Caches/bazel") \
+                    or "DerivedData" in p:
+                errors.append(
+                    f"codemagic.yaml: cache_paths chứa '{p}' — đường cache Bazel sai/"
+                    f"output base khổng lồ (Bazel 9 macOS: output base ở "
+                    f"~/Library/Caches/bazel/_bazel_builder/<hash>, cấm cache; "
+                    f"chỉ cache swiftgram-bazel/disk-cache + repository-cache)")
         artifacts = [str(a) for a in (wf.get("artifacts") or [])]
         if not any(a.endswith("build/artifacts/Swiftgram.ipa") for a in artifacts):
             errors.append("codemagic.yaml: artifacts thiếu …/build/artifacts/Swiftgram.ipa (khớp --outputBuildArtifactsPath)")
@@ -1205,6 +1241,13 @@ def check_codemagic(yaml_text, warnings, root=None):
         ("NSFaceIDUsageDescription", "verify Face ID trong IPA slim cuối, không chỉ trong inject"),
         ("must_keep", "cổng hậu slim so appex Share/Notification gốc vs slim, không đoán tên cứng"),
         ("BUILD_NUMBER_OFFSET", "validate build_number_offset là số trước khi cộng build number"),
+        ("--disk_cache=%s/Library/Caches/swiftgram-bazel/disk-cache", "cờ disk_cache trỏ đúng đường trong cache_paths"),
+        ("--repository_cache=%s/Library/Caches/swiftgram-bazel/repository-cache", "cờ repository_cache trỏ đúng đường trong cache_paths"),
+        ("--experimental_disk_cache_gc_max_size=2G", "cap GC disk cache 2G để tổng cache dưới giới hạn Codemagic 3GB cá nhân"),
+        ("Cache Bazel khôi phục:", "log kiểm chứng restore/size cache trước build"),
+        ("disk cache hit", "log kiểm chứng cache hit từ tổng kết processes của Bazel trong build.log"),
+        ("Dung lượng cache Bazel sẽ thu:", "báo cáo size disk+repository cache trước khi Codemagic thu cache"),
+        ("768 * 1048576", "tỉa repository cache còn <=768MB để tổng cache < 3GB"),
     ]
     for needle, why in required:
         if needle not in code_text:
@@ -1231,11 +1274,23 @@ def check_codemagic(yaml_text, warnings, root=None):
         ("metal --version", "python3 -u build-system/Make/Make.py", "verify Metal Toolchain trước build Bazel"),
         ("/usr/local/bin/ccache", "python3 -u build-system/Make/Make.py", "shim ccache/sysctl phải đặt trước build Bazel (genrule td)"),
         ("git submodule update --init --recursive", "python3 -u build-system/Make/Make.py", "submodule phải init trước build"),
+        ("Cache Bazel khôi phục:", "python3 -u build-system/Make/Make.py", "log restore/size cache phải trước build Bazel (sau build là cache đã bị ghi đè, không chứng minh được restore)"),
     ]
     for first, second, why in order_pairs:
         first_at, second_at = code_text.find(first), code_text.find(second)
         if first_at != -1 and second_at != -1 and first_at > second_at:
             errors.append(f"codemagic.yaml: '{first}' phải đứng trước '{second}' — {why}")
+    # Mọi cờ cache Bazel trong script phải trỏ đúng hai đường ổn định:
+    # thêm một cờ --disk_cache/--repository_cache lạc đường (output base,
+    # ~/.cache/bazel kiểu Linux, /private/var/tmp) là cache_paths thu
+    # thư mục rỗng còn Bazel ghi chỗ khác.
+    for flag, suffix in (("--disk_cache=", "swiftgram-bazel/disk-cache"),
+                         ("--repository_cache=", "swiftgram-bazel/repository-cache")):
+        for found in re.findall(re.escape(flag) + r"([^\s'\"\\]+)", code_text):
+            if not found.endswith(suffix):
+                errors.append(
+                    f"codemagic.yaml: cờ {flag}{found} trỏ sai đường — phải kết thúc "
+                    f"'{suffix}' khớp cache.cache_paths, cấm output base/đường Linux/Bazel cũ")
     inject_at = code_text.find("scripts/inject-alternate-icons.py")
     slim_at = code_text.find("scripts/slim-ipa.py")
     if inject_at != -1 and slim_at != -1 and inject_at > slim_at:
@@ -1569,6 +1624,33 @@ def self_test(root):
             'module_name = "SGBusinessCore",',
             'module_name = "SGBusinessCoreKhac",', 1))
 
+    def mutate_map_error_no_error(dst):
+        p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
+        p.write_text(p.read_text() + (
+            "\nprivate func sgMapErrorNoErrorProbe(_ signal: Signal<Int, NoError>)"
+            " -> Signal<Int, SGGroupTransportError> {\n"
+            "    signal |> mapError { (_: NoError) -> SGGroupTransportError in\n"
+            "        .ambiguous(\"probe\")\n    }\n}\n"))
+
+    def mutate_cache_path_linux(dst):
+        # Đường cache cũ kiểu Linux: rỗng trên máy macOS Bazel 9.
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "- $HOME/Library/Caches/swiftgram-bazel/disk-cache",
+            "- $HOME/.cache/bazel", 1))
+
+    def mutate_cache_path_output_base(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "- $HOME/Library/Caches/swiftgram-bazel/repository-cache",
+            "- $HOME/Library/Caches/bazel/_bazel_builder", 1))
+
+    def mutate_disk_cache_flag_wrong(dst):
+        p = dst / "codemagic.yaml"
+        p.write_text(p.read_text().replace(
+            "--disk_cache=%s/Library/Caches/swiftgram-bazel/disk-cache",
+            "--disk_cache=%s/.cache/bazel-disk", 1))
+
     def mutate_overlay_missing_dep(dst):
         p = dst / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD"
         p.write_text(p.read_text().replace(
@@ -1622,6 +1704,10 @@ def self_test(root):
         ("artifacts chứa ci-configuration.json phải FAIL", mutate_artifact_secret, 1, "cấm xuất artifact"),
         ("lỗi cú pháp bash trong script phải FAIL", mutate_bash_syntax, 1, "lỗi cú pháp bash"),
         ("inject chạy sau slim phải FAIL", mutate_inject_after_slim, 1, "TRƯỚC slim-ipa.py"),
+        ("mapError tham số NoError (will never be executed) phải FAIL", mutate_map_error_no_error, 1, "mapError với tham số NoError"),
+        ("cache_paths đường Linux $HOME/.cache/bazel phải FAIL", mutate_cache_path_linux, 1, "swiftgram-bazel/disk-cache"),
+        ("cache_paths output base _bazel_builder phải FAIL", mutate_cache_path_output_base, 1, "output base khổng lồ"),
+        ("cờ --disk_cache trỏ sai đường phải FAIL", mutate_disk_cache_flag_wrong, 1, "trỏ sai đường"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory(prefix="sg-preflight-selftest-") as tmp:

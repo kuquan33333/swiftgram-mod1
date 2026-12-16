@@ -208,11 +208,22 @@ final class SGTelegramNativeGroupEngine: SGTelegramGroupEngine, @unchecked Senda
         }
     }
 
+    /// Nâng `Signal<T, NoError>` lên kênh lỗi `SGGroupTransportError`.
+    /// Không dùng `mapError`: `NoError` là enum rỗng (không có giá trị
+    /// nào) nên thân closure mapError không bao giờ chạy được, Swift
+    /// cảnh báo "will never be executed" và warnings-as-errors biến
+    /// thành lỗi biên dịch (Codemagic 16/12/2026, dòng 215). Chỉ
+    /// chuyển tiếp next/completed qua `Signal { subscriber in ... }`
+    /// + `putNext`/`putCompletion` (API SwiftSignalKit đã dùng trong
+    /// AppDelegate.swift của overlay này); kênh lỗi không có đường
+    /// phát nào vì signal gốc không thể lỗi theo kiểu.
     private func noError<T>(
         _ signal: Signal<T, NoError>
     ) -> Signal<T, SGGroupTransportError> {
-        signal |> mapError { (_: NoError) -> SGGroupTransportError in
-            .ambiguous("engine-signal-error")
+        Signal { subscriber in
+            signal.start(
+                next: { subscriber.putNext($0) },
+                completed: { subscriber.putCompletion() })
         }
     }
 
