@@ -29,6 +29,11 @@ MUSE_MODULES = [
 ]
 # File upstream Muse có sửa: chỉ kiểm import có dep tương ứng, không quét API/trùng tên.
 LINK_ONLY_MODULES = ["SGSettingsUI"]
+# PostboxImportCheck chỉ áp cho code Business MỚI của Muse. Module Swiftgram
+# gốc (SGTranslate, SGTelegramUIExtensions, ChatControllerImplExtension, ...)
+# import Postbox từ upstream và đã nằm trong AllowedImporters của repo gốc —
+# quét cả Swiftgram/ sẽ flag oan và chết preflight (build 87eed7d, 16/12/2026).
+POSTBOX_BUSINESS_MODULES = MUSE_MODULES + ["SGPeerInfoRows"]
 # Module Muse phải được adapter SGBusinessApp link (trừ chính adapter).
 ADAPTER_MUST_LINK = [m for m in MUSE_MODULES if m != "SGBusinessApp"]
 
@@ -152,12 +157,32 @@ def check(root):
         if name in MUSE_MODULES and not files:
             errors.append(f"Module {name} không có file Swift nào trong staging/repo")
 
-    # PostboxImportCheck: code moi khong duoc import Postbox (dung TelegramEngine wrappers)
-    for swift_path in sorted(root.rglob("*.swift")):
+    # PostboxImportCheck: chỉ code Business mới không được import Postbox
+    # (dùng TelegramEngine wrappers). Upstream Swiftgram/TelegramUI import
+    # Postbox hợp lệ; file đã khai trong submodules/Postbox/AllowedImporters.txt
+    # cũng được phép, khớp đúng cổng PostboxImportCheck của repo gốc.
+    allowed_importers = set()
+    allowed_file = root / "submodules/Postbox/AllowedImporters.txt"
+    if allowed_file.exists():
+        for line in allowed_file.read_text(errors="ignore").splitlines():
+            entry = line.strip()
+            if entry and not entry.startswith("#"):
+                allowed_importers.add(entry.lstrip("./"))
+    postbox_candidates = set()
+    for name in POSTBOX_BUSINESS_MODULES:
+        mod_dir = swiftgram / name
+        if mod_dir.exists():
+            postbox_candidates.update(mod_dir.rglob("*.swift"))
+    # File tích hợp Business nằm ngoài Swiftgram/ (vd TelegramUI/SGBusinessIntegration.swift)
+    for swift_path in root.rglob("SGBusiness*.swift"):
+        postbox_candidates.add(swift_path)
+    for swift_path in sorted(postbox_candidates):
         rel_path = swift_path.relative_to(root).as_posix()
-        if rel_path.startswith("Swiftgram/") or "SGBusiness" in rel_path:
-            if re.search(r"^import Postbox\b", swift_path.read_text(errors="ignore"), re.M):
-                errors.append(f"{rel_path} import Postbox (PostboxImportCheck) - dung EnginePeer/TelegramEngine wrappers")
+        if rel_path in allowed_importers:
+            continue
+        if re.search(r"^\s*(?:@\w+\s+)*import\s+Postbox\b",
+                     swift_path.read_text(errors="ignore"), re.M):
+            errors.append(f"{rel_path} import Postbox (PostboxImportCheck) - dung EnginePeer/TelegramEngine wrappers")
     min_ios = min(min_os_values) if min_os_values else 15.0
     if not min_os_values:
         errors.append("Không module nào khai minimum_os_version — deployment target không rõ")
@@ -762,6 +787,30 @@ def self_test(root):
             "    }\n"
             "}\n"))
 
+    def mutate_postbox_business_module(dst):
+        p = dst / "Swiftgram/SGBusinessCore/Sources/Policy.swift"
+        p.write_text("import Postbox\n" + p.read_text())
+
+    def mutate_postbox_integration(dst):
+        p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
+        p.write_text("import Postbox\n" + p.read_text())
+
+    def mutate_postbox_upstream_swiftgram(dst):
+        # Module Swiftgram gốc import Postbox là upstream hợp lệ, không flag oan.
+        p = dst / "Swiftgram/SGTranslate/Sources/SGTranslate.swift"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("import Postbox\npublic struct SGTranslateUpstreamProbe {}\n")
+
+    def mutate_postbox_allowed_importer(dst):
+        # Dùng file tích hợp (ngoài kiểm import-vs-dep của module) để tách
+        # đúng cổng Postbox: đã khai AllowedImporters thì không flag.
+        p = dst / "submodules/TelegramUI/Sources/SGBusinessIntegration.swift"
+        p.write_text("import Postbox\n" + p.read_text())
+        allowed = dst / "submodules/Postbox/AllowedImporters.txt"
+        allowed.parent.mkdir(parents=True, exist_ok=True)
+        allowed.write_text(
+            "# fixture\nsubmodules/TelegramUI/Sources/SGBusinessIntegration.swift\n")
+
     def mutate_build_slash_comment(dst):
         p = dst / "Swiftgram/SGBusinessCore/BUILD"
         p.write_text(p.read_text() + "\n// comment kieu Swift, Starlark khong nhan\n")
@@ -858,6 +907,10 @@ def self_test(root):
         ("codemagic bỏ bước inject Face ID/biểu tượng phải FAIL", mutate_no_inject_step, 1, "inject-alternate-icons.py"),
         ("NSLock trực tiếp trong async func phải FAIL", mutate_nslock_async, 1, "NSLock trực tiếp trong async func"),
         ("comment // trong BUILD phải FAIL", mutate_build_slash_comment, 1, "comment //"),
+        ("import Postbox trong module Business phải FAIL", mutate_postbox_business_module, 1, "import Postbox (PostboxImportCheck)"),
+        ("import Postbox trong SGBusinessIntegration phải FAIL", mutate_postbox_integration, 1, "SGBusinessIntegration.swift import Postbox"),
+        ("import Postbox module Swiftgram gốc phải PASS", mutate_postbox_upstream_swiftgram, 0, "PREFLIGHT OK"),
+        ("import Postbox đã khai AllowedImporters phải PASS", mutate_postbox_allowed_importer, 0, "PREFLIGHT OK"),
         ("xcode không nháy (float YAML) phải FAIL", mutate_xcode_unquoted, 1, 'chuỗi "27.1"'),
         ("pin Xcode lệch versions.json phải FAIL", mutate_versions_mismatch, 1, "lệch versions.json"),
         ("max_build_duration 60 phải FAIL", mutate_duration_low, 1, "max_build_duration=60"),
